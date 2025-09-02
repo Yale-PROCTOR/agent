@@ -1,0 +1,24 @@
+diff --git a/execute_code/executable_commands.sh b/execute_code/executable_commands.sh
+index 2bc53bf..c9a0bcf 100644
+--- a/execute_code/executable_commands.sh
++++ b/execute_code/executable_commands.sh
+@@ -28,5 +28,5 @@ else
+ fi
+ 
+ # move results into output directory and transfer ownership
+-mv /tmp/$target_name/* $2
+-chown -R "$newuid:$newgid" $2
++# mv /tmp/$target_name/* $2
++# chown -R "$newuid:$newgid" $2
+diff --git a/execute_code/harness_commands.sh b/execute_code/harness_commands.sh
+index e87e087..c12648a 100644
+--- a/execute_code/harness_commands.sh
++++ b/execute_code/harness_commands.sh
+@@ -25,5 +25,5 @@ else
+ fi
+ 
+ # move results into output directory and transfer ownership
+-mv /tmp/$target_name/* $2
+-chown -R "$newuid:$newgid" $2 
++# mv /tmp/$target_name/* $2
++# chown -R "$newuid:$newgid" $2
