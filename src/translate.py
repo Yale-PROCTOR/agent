@@ -1,11 +1,14 @@
+from tools import create_clippy_tool, create_editor_tool
+from clippy import run_clippy, format
 from openai_agent import OpenAIAgent
 from contextlib import ExitStack
-from agent import BaseAgent
+from os import environ, chdir
 from utils import getLogger
+from agent import BaseAgent
 from pathlib import Path
 from time import time
-from os import getenv
 import argparse
+import json
 
 logger = getLogger(__name__)
 
@@ -14,18 +17,25 @@ def translate(
     project_dir: Path,
     res_dir: Path,
     agent: BaseAgent,
+    lint_to_group_json: dict,
     custom_tools: list[str],
     mcp_tools: list[str],
+    timeout: int = 300,
 ):
+    llm_out = res_dir / "llm_response.txt"
+
     project_id = project_dir.name
-    project_source_dir = project_dir / "project"
+    chdir(project_dir)
+    manifest = "Cargo.toml"
 
-    project_translation = res_dir / "translation"
-    project_translation.mkdir(parents=True, exist_ok=True)
-
-    llm_out = project_translation / "llm_response.txt"
-
-    available_tools = {}
+    available_tools = {
+        "clippy_tool": create_clippy_tool(
+            manifest,
+            lint_to_group_json,
+            timeout,
+        ),
+        "editor": create_editor_tool(),
+    }
 
     tools = []
 
@@ -48,8 +58,15 @@ def translate(
         else:
             mcp_clients.append(agent.mcp_clients[name])
 
-    prompt = agent.create_prompt_from_project_dir(
-        project_source_dir,
+    initial_lints_dct, err = run_clippy(manifest, lint_to_group_json, timeout)
+    if err:
+        logger.critical(f"Error during initial lints: {err}")
+        return
+    else:
+        initial_lints = format(initial_lints_dct)
+
+    prompt = agent.create_prompt_from_lints(
+        initial_lints,
         custom_tool_names,
     )
 
@@ -97,7 +114,7 @@ def get_parser():
     parser.add_argument(
         "--res_dir",
         type=Path,
-        default="./results",
+        default=Path("./results"),
         help="the results directory",
     )
 
@@ -152,7 +169,7 @@ def get_agent_from_args(args):
 
     if agent_type == "openai":
         if not args.api_key:
-            args.api_key = getenv("OPENAI_API_KEY", None)
+            args.api_key = environ.get("OPENAI_API_KEY", None)
             if not args.api_key:
                 logger.critical("--api_key is required for the openai type")
                 exit(1)
@@ -181,14 +198,26 @@ if __name__ == "__main__":
 
     project_dir = args.project_dir
 
-    res_dir = args.res_dir
+    res_dir = Path(args.res_dir).absolute()
     res_dir.mkdir(parents=True, exist_ok=True)
 
     custom_tools = args.custom_tools
     mcp_tools = args.mcp_tools
 
+    json_dir = Path(environ.get("CLIPPY_CONF_DIR", "."))
+    lint_to_group_json = json_dir / "clippy_lint_to_group.json"
+    with open(lint_to_group_json, "rt") as fd:
+        lint_to_group_dct = json.load(fd)
+
     st = time()
 
-    translate(project_dir, res_dir, agent, custom_tools, mcp_tools)
+    translate(
+        project_dir,
+        res_dir,
+        agent,
+        lint_to_group_dct,
+        custom_tools,
+        mcp_tools,
+    )
 
     logger.info(f"Total Time: {time() - st:.2f}s")

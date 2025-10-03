@@ -12,7 +12,7 @@ _empty_logging_format = "%(message)s"
 def getLogger(
     name: str,
     empty_format: bool = False,
-    level: str = "DEBUG",
+    level: str = "INFO",
 ) -> logging.Logger:
     logger = logging.getLogger(name)
     logger.setLevel(level)

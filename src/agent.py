@@ -4,7 +4,6 @@ from strands.tools.mcp import MCPClient
 from strands.agent import AgentResult
 from utils import getLogger
 from typing import Self
-from pathlib import Path
 import re
 
 logger = getLogger(__name__)
@@ -223,30 +222,47 @@ class BaseAgent:
     }
 
     _system_prompt = """\
-    TODO
-
-    You are allowed to respond only in the following format and do not forget
-    to include all opening and closing XML tags in your response:
-        <reasoning>
-        TODO
-        </reasoning>
-        <answer>
-        TODO
-        </answer>
-        """
+You are an expert in analyzing Rust code and improving its idiomaticity.
+The Clippy tool is responsible for providing the necessary lints that need
+to be resolved. Your role is to try to resolve as many clippy lints as
+possible by rewriting only the necessary parts of the source code."""
 
     custom_tool_prompts = {
-        "tool_1": (
-            """TODO"""
+        "clippy_tool": (
+            """\
+    - Use the `clippy_tool` in order to find the remaining lints that
+    need to be resolved. The goal is to resolve all of them.
+
+    - Additionally, pay attention to the possible rustc error messages
+    that might arise due to the proposed changes. The final code should
+    be compiled successfully.
+
+    - In the end, always invoke the `clippy_tool` one last time, in order
+    to verify that there are no other errors or lints left to be resolved.
+    """
         ),
-        "tool_2": (
-            """TODO"""
+        "editor": (
+            """\
+    - Use the `editor` tool to make the appropriate changes in the
+    source code files. Usually the files that need change will be in
+    the `src` directory.
+
+    - Follow the instructions of the lints that `clippy_tool` provides
+    in order to focus only on the most important code fragments that
+    need to be changed. In this way, you should use the `editor` tool
+    to read only the necessary parts of the file.
+
+    - Since the current working directory contains the project, the path
+    arguments to the `editor` tool should start with nothing or `./`.
+    For example use either `src/main.rs` or `./src/main.rs`. Do not use a
+    leading `/`. For example `/src/main.rs` is wrong, because it changes
+    the project directory to `/`."""
         ),
     }
 
-    def create_prompt_from_project_dir(
+    def create_prompt_from_lints(
         self,
-        project_dir: Path,
+        initial_lints: str,
         custom_tool_names: list[str],
     ):
         def prompt_from_tool_names(tool_names):
@@ -260,42 +276,35 @@ class BaseAgent:
                 if name not in available_tools:
                     logger.warning(f"Provided unavailable tool: {name}")
                 else:
-                    tool_prompts += "\n\n" + self.custom_tool_prompts[name]
+                    tool_prompts += f"\n{self.custom_tool_prompts[name]}\n"
 
             if not tool_prompts:
                 return ""
 
-            return f"""
-        <tool_usage>
-        You are given a series of tools, which you can use to aid
-        your search. You can call them as many times as you want.
-        Perform the search according to the following instructions:
-        {tool_prompts}
-        </tool_usage>
-        """
+            return f"""\
+<tool_usage>
+You are given a series of tools, which you can use to aid
+your repair. You can call them as many times as you want.
+Perform the repair according to the following instructions:
+{tool_prompts}
+</tool_usage>"""
 
-        return f"""
-        <instructions>
-        TODO
+        # whole prompt
+        return f"""\
+<instructions>
+The current working directory contains a Rust project that doesn't
+conform to clippy lints. The source code files that need to be changed
+are located in the `src` directory. You need to resolve all the
+lints that clippy provides, thus improving the idiomaticity of the
+Rust code.
 
-        {prompt_from_tool_names(custom_tool_names)}
+{prompt_from_tool_names(custom_tool_names)}
 
-        TODO
-        </instructions>
+Start from the following errors and lints:
 
-        <formatting>
-        TODO
+{initial_lints}
 
-        Here is an example of the correct output format:
-        <example>
-        TODO
-        </example>
-        </formatting>
-
-        <instructions>
-        TODO
-        </instructions>
-        """
+</instructions>"""
 
     def query(
         self,

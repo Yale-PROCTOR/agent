@@ -1,31 +1,56 @@
-from clippy import run_clippy
+from clippy import run_clippy, format
+from strands_tools import editor
+from strands.tools import tool
 from utils import getLogger
-from pathlib import Path
-from os import getenv
-import json
+from os import environ
 
 
 logger = getLogger(__name__)
 
 
-def clippy_tool(
+def create_clippy_tool(
     manifest: str,
     lint_to_group_dct: dict,
-    timeout: int = 120,
-) -> tuple[dict, str]:
-    """TODO"""
-    return run_clippy(manifest, lint_to_group_dct, timeout)
+    timeout: int,
+):
+    @tool
+    def clippy_tool() -> tuple[str, str]:
+        """
+        Run clippy on the current Rust project.
+
+        Use this tool to check for remaining lints and compilation errors.
+
+        By default, clippy uses the Rust compiler to compile the project,
+        which means that rustc errors are included in the output as well.
+
+        Returns:
+            A tuple of two strings:
+                1) A string with all the rustc error messages and clippy lints.
+                The messages are numbered and tagged in the following format:
+                    - for rustc:  [rustc][level][code]
+                    - for clippy: [clippy][group][lint]
+                They also contain the specific file and lines that you can
+                use to focus on the specific code fragments.
+
+                2) An optional error message indicating that the clippy
+                invocation went wrong. If it is present, it provides useful
+                information about the error.
+        """
+        dct, err = run_clippy(manifest, lint_to_group_dct, timeout)
+        return format(dct), err
+
+    return clippy_tool
+
+
+def create_editor_tool():
+    environ.setdefault("BYPASS_TOOL_CONSENT", "true")
+    return editor
 
 
 if __name__ == "__main__":
     from sys import argv
+    from os import chdir
 
-    manifest = argv[1]
-
-    json_dir = Path(getenv("CLIPPY_CONF_DIR", "."))
-    lint_to_group_json = json_dir / "clippy_lint_to_group.json"
-    with open(lint_to_group_json, "rt") as fd:
-        lint_to_group_dct = json.load(fd)
-
-    res = clippy_tool(manifest, lint_to_group_dct)
-    logger.info(f"Clippy: {res}")
+    source_dir = argv[1]
+    chdir(source_dir)
+    print(editor.editor(command="view", path="src/main.rs"))

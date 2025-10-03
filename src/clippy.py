@@ -7,6 +7,24 @@ import os
 logger = getLogger(__name__)
 
 
+def format(dct: dict):
+    res = ""
+    idx = 1
+
+    for key_0, dict_0 in dct.items():
+        for key_1, dict_1 in dict_0.items():
+            for key_2, list_2 in dict_1.items():
+                for dict_3 in list_2:
+                    content = dict_3["rendered"]
+                    res += (
+                        f"{idx}) [{key_0}][{key_1}][{key_2}]\n"
+                        f"{content}\n"
+                    )
+                    idx += 1
+
+    return res
+
+
 def run_clippy(
     manifest: str,
     lint_to_group_dct: dict,
@@ -17,8 +35,8 @@ def run_clippy(
     The dictionary is of the format:
     {
         "rustc": {
-            "error": {
-                "concrete": [{}, ...],
+            "level": {
+                "code": [{}, ...],
             }
         },
         "clippy": {
@@ -75,25 +93,25 @@ def run_clippy(
         dct = json.loads(line)
 
         if dct["reason"] != "compiler-message":
-            # print(f"Other: {dct}\n")
+            logger.debug(f"Other: {dct}\n")
             continue
 
         msg = dct.get("message", {})
         if not msg:
             continue
-        # print(f"\nmsg: {dct}\n")
+        logger.debug(f"\nmessage: {dct}\n")
 
         rendered = msg.get("rendered", "")
-        # print(f"\n> rendered: {rendered}\n")
+        logger.debug(f"\n> rendered: {rendered}\n")
 
         level = msg.get("level", "")
-        # print(f"\n> level: {level}\n")
+        logger.debug(f"\n> level: {level}\n")
 
         code_dct = msg.get("code", {})
         if not code_dct:
             continue
 
-        # print(f"\n> code_dict: {code_dct}\n")
+        logger.debug(f"\n> code_dict: {code_dct}\n")
         kind = code_dct.get("code", "")
 
         info_dct = {"rendered": rendered}
@@ -150,8 +168,8 @@ if __name__ == "__main__":
     with open(args.clippy_lint_to_group_json) as fd:
         lint_to_group_dct = json.load(fd)
 
-    results, error = run_clippy(args.manifest, lint_to_group_dct)
+    dct, error = run_clippy(args.manifest, lint_to_group_dct)
     if error:
-        print(error)
+        logger.error(error)
     else:
-        print(json.dumps(results, indent=4))
+        logger.info("\n" + format(dct))
