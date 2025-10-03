@@ -53,6 +53,8 @@ UNSAFETY_DIR=/usr/unsafety
 IDIOMATICITY_DIR=/usr/measure
 EXEC_CODE_DIR=/usr/execute_code_scripts
 
+curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+
 apt-get update && apt-get install -y \
     build-essential \
     llvm \
@@ -64,7 +66,8 @@ apt-get update && apt-get install -y \
     python3 \
     python3-venv \
     git \
-    linux-perf
+    linux-perf \
+    nodejs
 
 rustup default 1.87.0
 rustup component add clippy
