@@ -36,14 +36,15 @@ available_port() {
 }
 
 start_vllm() {
-    vllm_log="vllm_server.log"
+    res_dir="${1}"
+    port="${2}"
+    model_id="${3}"
+
+    vllm_log="${res_dir}/vllm_server.log"
     host="localhost"
-    gpu_mem_util="0.8"
+    gpu_mem_util="0.9"
     max_model_len="30000"
     tool_call_parser="hermes"
-
-    port="${1}"
-    model_id="${2}"
 
     echo "starting vllm"
     conda activate vllm
@@ -67,7 +68,7 @@ start_vllm() {
             exit 1
         else
             echo "waiting for vllm to connect to ${host}:${port}"
-            sleep 30
+            sleep 10
         fi
     done
 
@@ -108,7 +109,7 @@ run_in_apptainer() {
     apptainer exec \
         --overlay "${apptainer_overlay}" \
         --containall \
-        --mount type=bind,src="${code_dir}",dst="${code_dir}",ro \
+        --mount type=bind,src="${code_dir}",dst="${code_dir}" \
         --mount type=bind,src="${source_dir}",dst="${source_dir}" \
         --pwd "$(pwd -P)" \
         "${apptainer_sif}" \
@@ -133,7 +134,7 @@ run_on() {
     case "${agent_host}" in
         local_openai)
             port=$(available_port)
-            start_vllm "${port}" "${model_id}"
+            start_vllm "${res_dir}" "${port}" "${model_id}"
             VLLM_PID=$!
 
             agent_type="openai"
