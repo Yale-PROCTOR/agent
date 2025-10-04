@@ -16,10 +16,7 @@ def format(dct: dict):
             for key_2, list_2 in dict_1.items():
                 for dict_3 in list_2:
                     content = dict_3["rendered"]
-                    res += (
-                        f"{idx}) [{key_0}][{key_1}][{key_2}]\n"
-                        f"{content}\n"
-                    )
+                    res += f"{idx}) [{key_0}][{key_1}][{key_2}]\n{content}\n"
                     idx += 1
 
     return res
@@ -29,6 +26,7 @@ def run_clippy(
     manifest: str,
     lint_to_group_dct: dict,
     timeout: int = 120,
+    fix: bool = False,
 ) -> tuple[dict[str, dict[str, dict[str, list[dict[str, any]]]]], str]:
     """
     Returns a tuple of a dictionary and an error message.
@@ -65,6 +63,7 @@ def run_clippy(
         "json",
         "--manifest-path",
         manifest,
+        *(["--fix", "--allow-no-vcs", "--allow-dirty"] if fix else []),
         "--",
         "-A",
         "clippy::all",
@@ -129,11 +128,14 @@ def run_clippy(
             rustc_msgs[level].setdefault(kind, [])
             rustc_msgs[level][kind].append(info_dct)
 
-    lint_counts = {
-        "rustc": rustc_msgs,
-        "clippy": clippy_msgs,
-    }
-    return lint_counts, ""
+    ret = {}
+    if rustc_msgs:
+        ret["rustc"] = rustc_msgs
+
+    if clippy_msgs:
+        ret["clippy"] = clippy_msgs
+
+    return ret, ""
 
 
 def get_parser():

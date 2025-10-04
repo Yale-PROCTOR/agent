@@ -17,7 +17,7 @@ def translate(
     project_dir: Path,
     res_dir: Path,
     agent: BaseAgent,
-    lint_to_group_json: dict,
+    lint_to_group_dct: dict,
     custom_tools: list[str],
     mcp_tools: list[str],
     timeout: int = 300,
@@ -31,7 +31,7 @@ def translate(
     available_tools = {
         "clippy_tool": create_clippy_tool(
             manifest,
-            lint_to_group_json,
+            lint_to_group_dct,
             timeout,
         ),
         "editor": create_editor_tool(),
@@ -58,9 +58,17 @@ def translate(
         else:
             mcp_clients.append(agent.mcp_clients[name])
 
-    initial_lints_dct, err = run_clippy(manifest, lint_to_group_json, timeout)
+    initial_lints_dct, err = run_clippy(
+        manifest=manifest,
+        lint_to_group_dct=lint_to_group_dct,
+        timeout=timeout,
+        fix=True,
+    )
     if err:
-        logger.critical(f"Error during initial lints: {err}")
+        logger.critical(f"Error during initial clippy fix: {err}")
+        return
+    elif not initial_lints_dct:
+        logger.info("Initial clippy fix resolved everything")
         return
     else:
         initial_lints = format(initial_lints_dct)
