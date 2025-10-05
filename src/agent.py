@@ -123,15 +123,9 @@ class AgentResponse:
         indent=4,
     ) -> str:
         if "text" in content_dct:
-            text = content_dct["text"]
-
-            pair_pat = r"\('(.*)', '(.*)'\)"
-            match = re.match(pair_pat, text, re.DOTALL)
-            if match:
-                g1, g2 = match.groups()
-                return f"(\n{g1},\n{g2}\n)"
-            else:
-                return text
+            raw_text = content_dct["text"]
+            text = raw_text.encode().decode("unicode-escape")
+            return text
 
         elif "toolUse" in content_dct:
             prefix = indent * " "

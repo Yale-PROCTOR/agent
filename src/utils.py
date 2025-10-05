@@ -28,6 +28,15 @@ def getLogger(
     return logger
 
 
+def setLevel(
+    logger: logging.Logger,
+    level: str,
+):
+    logger.setLevel(level)
+    for hdl in logger.handlers:
+        hdl.setLevel(level)
+
+
 def addFileHandler(
     logger: logging.Logger,
     file: str,

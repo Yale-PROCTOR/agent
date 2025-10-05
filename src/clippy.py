@@ -1,4 +1,4 @@
-from utils import getLogger
+from utils import getLogger, setLevel
 import subprocess
 import argparse
 import json
@@ -25,7 +25,7 @@ def format(dct: dict):
 def run_clippy(
     manifest: str,
     lint_to_group_dct: dict,
-    timeout: int = 120,
+    timeout: int = 300,
     fix: bool = False,
 ) -> tuple[dict[str, dict[str, dict[str, list[dict[str, any]]]]], str]:
     """
@@ -45,8 +45,63 @@ def run_clippy(
     }
     """
 
-    rustc_msgs = {}
-    clippy_msgs = {}
+    def collect_lints(out_channel: str) -> dict:
+        rustc_msgs = {}
+        clippy_msgs = {}
+
+        for line in out_channel.split("\n"):
+            if not line.startswith("{"):
+                continue
+
+            dct = json.loads(line)
+
+            if dct["reason"] != "compiler-message":
+                logger.debug(f"Other:\n{dct}\n")
+                continue
+
+            msg = dct.get("message") or {}
+            rendered = msg.get("rendered") or "nothing"
+            level = msg.get("level") or "unknown"
+            code_dct = msg.get("code") or {}
+            kind = code_dct.get("code") or "unknown"
+
+            logger.debug(
+                f"message:\n{dct}\n"
+                f"> rendered:\n{rendered}\n"
+                f"> level: {level}\n"
+                f"> code_dct: {code_dct}\n"
+                f"> kind: {kind}\n"
+            )
+
+            info_dct = {"rendered": rendered}
+
+            if kind.startswith("clippy::"):
+                lint = kind.removeprefix("clippy::")
+                group = lint_to_group_dct[lint]
+
+                clippy_msgs.setdefault(group, {})
+                clippy_msgs[group].setdefault(lint, [])
+
+                msg_list = clippy_msgs[group][lint]
+                if info_dct not in msg_list:
+                    msg_list.append(info_dct)
+
+            else:
+                rustc_msgs.setdefault(level, {})
+                rustc_msgs[level].setdefault(kind, [])
+
+                msg_list = rustc_msgs[level][kind]
+                if info_dct not in msg_list:
+                    msg_list.append(info_dct)
+
+        ret = {}
+        if rustc_msgs:
+            ret["rustc"] = rustc_msgs
+
+        if clippy_msgs:
+            ret["clippy"] = clippy_msgs
+
+        return ret
 
     clippy_lint_args = (
         ("-D", "correctness"),
@@ -79,63 +134,11 @@ def run_clippy(
             capture_output=True,
             text=True,
         )
+        return collect_lints(res.stdout), ""
+
     except Exception as e:
-        logger.error(f"stdout during clippy:\n{e.stdout}")
-        logger.error(f"stderr during clippy:\n{e.stderr}")
         logger.error("Exception occured during clippy", exc_info=e)
-        return {}, str(e)
-
-    for line in res.stdout.split("\n"):
-        if not line.startswith("{"):
-            continue
-
-        dct = json.loads(line)
-
-        if dct["reason"] != "compiler-message":
-            logger.debug(f"Other: {dct}\n")
-            continue
-
-        msg = dct.get("message", {})
-        if not msg:
-            continue
-        logger.debug(f"\nmessage: {dct}\n")
-
-        rendered = msg.get("rendered", "")
-        logger.debug(f"\n> rendered: {rendered}\n")
-
-        level = msg.get("level", "")
-        logger.debug(f"\n> level: {level}\n")
-
-        code_dct = msg.get("code", {})
-        if not code_dct:
-            continue
-
-        logger.debug(f"\n> code_dict: {code_dct}\n")
-        kind = code_dct.get("code", "")
-
-        info_dct = {"rendered": rendered}
-
-        if kind.startswith("clippy::"):
-            lint = kind.removeprefix("clippy::")
-            group = lint_to_group_dct[lint]
-
-            clippy_msgs.setdefault(group, {})
-            clippy_msgs[group].setdefault(lint, [])
-            clippy_msgs[group][lint].append(info_dct)
-
-        else:
-            rustc_msgs.setdefault(level, {})
-            rustc_msgs[level].setdefault(kind, [])
-            rustc_msgs[level][kind].append(info_dct)
-
-    ret = {}
-    if rustc_msgs:
-        ret["rustc"] = rustc_msgs
-
-    if clippy_msgs:
-        ret["clippy"] = clippy_msgs
-
-    return ret, ""
+        return collect_lints(e.stdout), str(e)
 
 
 def get_parser():
@@ -148,8 +151,13 @@ def get_parser():
         "--manifest",
         required=True,
         type=str,
-        default="/tmp/src/Cargo.toml",
         help="the Cargo.toml file of the project",
+    )
+
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="use clippy fix",
     )
 
     json_dir = os.getenv("CLIPPY_CONF_DIR", ".")
@@ -160,6 +168,12 @@ def get_parser():
         help="the json file with lint to group mappings",
     )
 
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="enable debug logging",
+    )
+
     return parser
 
 
@@ -167,11 +181,15 @@ if __name__ == "__main__":
     parser = get_parser()
     args = parser.parse_args()
 
+    if args.debug:
+        setLevel(logger, "DEBUG")
+
     with open(args.clippy_lint_to_group_json) as fd:
         lint_to_group_dct = json.load(fd)
 
-    dct, error = run_clippy(args.manifest, lint_to_group_dct)
-    if error:
-        logger.error(error)
-    else:
-        logger.info("\n" + format(dct))
+    dct, error = run_clippy(
+        manifest=args.manifest,
+        lint_to_group_dct=lint_to_group_dct,
+        fix=args.fix,
+    )
+    logger.info(f"dct:\n{format(dct)}\nerror:\n{error}")

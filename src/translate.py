@@ -24,7 +24,7 @@ def translate(
 ):
     llm_out = res_dir / "llm_response.txt"
 
-    project_id = project_dir.name
+    project_id = project_dir.as_posix()
     chdir(project_dir)
     manifest = "Cargo.toml"
 
