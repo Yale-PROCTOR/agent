@@ -56,7 +56,7 @@ start_vllm() {
         --gpu_memory_utilization "${gpu_mem_util}" \
         --max_model_len "${max_model_len}" \
         --enable-auto-tool-choice --tool-call-parser "${tool_call_parser}" \
-        "${model_id}" >> "${vllm_log}" 2>&1 &
+        "${model_id}" > "${vllm_log}" 2>&1 &
 
     VLLM_PID=$!
 
@@ -94,14 +94,11 @@ run_in_apptainer() {
     source_dir="$(realpath ${1})"
     code_dir="$(dirname $(pwd -P))"
 
-    apptainer_venv="../apptainer/venv"
-    apptainer_sif="../apptainer/apptainer.sif"
-    apptainer_overlay="../apptainer/apptainer_ext3.img"
-    mnt_source_dir="/tmp/src/"
-    mnt_code_dir="/tmp/code/"
+    apptainer_venv="${code_dir}/apptainer/venv"
+    apptainer_sif="${code_dir}/apptainer/apptainer.sif"
+    apptainer_overlay="${code_dir}/apptainer/apptainer_ext3.img"
 
     script="
-        \$(cd ${source_dir} && rustup component add clippy)
         source ${apptainer_venv}/bin/activate
         ${@:2}
     "
@@ -116,14 +113,30 @@ run_in_apptainer() {
         bash -c "${script}"
 }
 
+copy_rust_project() {
+    source_dir="${1}"
+    dest_dir="${2}"
+    mkdir -p "${dest_dir}"
+
+    for item in $(ls -A -I "target" "${source_dir}"); do
+        cp -r "${source_dir}/${item}" "${dest_dir}"
+    done
+}
+
 run_on() {
     postfix="${1}"
-    project_dir="${2}"
+    original_project_dir="${2}"
     agent_host="${3}"
     model_id="${4}"
 
-    project_name=$(basename "${project_dir}")
-    res_dir="results/${agent_host}/${model_id//\//--}/${project_name}${postfix}"
+    model_norm="${model_id//\//--}"
+    model_norm="${model_norm//:/.}"
+
+    project_dir="${original_project_dir}_${model_norm}"
+    copy_rust_project "${original_project_dir}" "${project_dir}"
+
+    project_name=$(basename "${original_project_dir%/translation}")
+    res_dir="results/${agent_host}/${model_norm}/${project_name}${postfix}"
     mkdir -p "${res_dir}"
 
     out_log="${res_dir}/log.out"
