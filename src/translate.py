@@ -1,5 +1,5 @@
 from tools import create_clippy_tool, create_editor_tool
-from clippy import run_clippy, format
+from clippy import run_clippy, format, rustup_add_clippy
 from openai_agent import OpenAIAgent
 from contextlib import ExitStack
 from os import environ, chdir
@@ -23,14 +23,13 @@ def translate(
     timeout: int = 300,
 ):
     llm_out = res_dir / "llm_response.txt"
-
     project_id = project_dir.as_posix()
+
     chdir(project_dir)
-    manifest = "Cargo.toml"
+    rustup_add_clippy()
 
     available_tools = {
         "clippy_tool": create_clippy_tool(
-            manifest,
             lint_to_group_dct,
             timeout,
         ),
@@ -59,7 +58,6 @@ def translate(
             mcp_clients.append(agent.mcp_clients[name])
 
     initial_lints_dct, err = run_clippy(
-        manifest=manifest,
         lint_to_group_dct=lint_to_group_dct,
         timeout=timeout,
         fix=True,

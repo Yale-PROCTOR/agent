@@ -9,7 +9,6 @@ logger = getLogger(__name__)
 
 
 def create_clippy_tool(
-    manifest: str,
     lint_to_group_dct: dict,
     timeout: int,
 ):
@@ -36,7 +35,7 @@ def create_clippy_tool(
                 invocation went wrong. If it is present, it provides useful
                 information about the error.
         """
-        dct, err = run_clippy(manifest, lint_to_group_dct, timeout)
+        dct, err = run_clippy(lint_to_group_dct, timeout)
         return format(dct), err
 
     return clippy_tool

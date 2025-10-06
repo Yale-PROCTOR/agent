@@ -7,6 +7,22 @@ import os
 logger = getLogger(__name__)
 
 
+def rustup_add_clippy(timeout: int = 300):
+    try:
+        subprocess.run(
+            ["rustup", "component", "add", "clippy"],
+            timeout=timeout,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    except Exception as e:
+        logger.error("Exception occured during rustup add clippy", exc_info=e)
+        logger.error(f"stdout: {e.stdout}")
+        logger.error(f"stderr: {e.stderr}")
+
+
 def format(dct: dict):
     res = ""
     idx = 1
@@ -16,19 +32,20 @@ def format(dct: dict):
             for key_2, list_2 in dict_1.items():
                 for dict_3 in list_2:
                     content = dict_3["rendered"]
-                    res += f"{idx}) [{key_0}][{key_1}][{key_2}]\n{content}\n"
+                    res += f"{idx}) [{key_0}][{key_1}][{key_2}]\n{content}\n\n"
                     idx += 1
 
     return res
 
 
 def run_clippy(
-    manifest: str,
     lint_to_group_dct: dict,
     timeout: int = 300,
     fix: bool = False,
 ) -> tuple[dict[str, dict[str, dict[str, list[dict[str, any]]]]], str]:
     """
+    Runs clippy in the current directory, which needs to be a Rust project.
+
     Returns a tuple of a dictionary and an error message.
     The dictionary is of the format:
     {
@@ -60,7 +77,7 @@ def run_clippy(
                 continue
 
             msg = dct.get("message") or {}
-            rendered = msg.get("rendered") or "nothing"
+            rendered = msg.get("rendered").strip() or "nothing"
             level = msg.get("level") or "unknown"
             code_dct = msg.get("code") or {}
             kind = code_dct.get("code") or "unknown"
@@ -85,6 +102,11 @@ def run_clippy(
                 msg_list = clippy_msgs[group][lint]
                 if info_dct not in msg_list:
                     msg_list.append(info_dct)
+
+            # skip one-line errors/warnings
+            elif rendered.count("\n") == 0:
+                logger.debug(f"Skipping: {rendered}")
+                continue
 
             else:
                 rustc_msgs.setdefault(level, {})
@@ -116,8 +138,6 @@ def run_clippy(
         "clippy",
         "--message-format",
         "json",
-        "--manifest-path",
-        manifest,
         *(["--fix", "--allow-no-vcs", "--allow-dirty"] if fix else []),
         "--",
         "-A",
@@ -136,6 +156,10 @@ def run_clippy(
         )
         return collect_lints(res.stdout), ""
 
+    except subprocess.CalledProcessError as e:
+        logger.warning(f"Clippy terminated with return code: {e.returncode}")
+        return collect_lints(e.stdout), str(e.stderr.strip())
+
     except Exception as e:
         logger.error("Exception occured during clippy", exc_info=e)
         return collect_lints(e.stdout), str(e)
@@ -148,10 +172,10 @@ def get_parser():
     )
 
     parser.add_argument(
-        "--manifest",
+        "--project_dir",
         required=True,
         type=str,
-        help="the Cargo.toml file of the project",
+        help="the directory of the Rust project",
     )
 
     parser.add_argument(
@@ -178,6 +202,8 @@ def get_parser():
 
 
 if __name__ == "__main__":
+    from os import chdir
+
     parser = get_parser()
     args = parser.parse_args()
 
@@ -187,9 +213,12 @@ if __name__ == "__main__":
     with open(args.clippy_lint_to_group_json) as fd:
         lint_to_group_dct = json.load(fd)
 
+    chdir(args.project_dir)
+    rustup_add_clippy()
+
     dct, error = run_clippy(
-        manifest=args.manifest,
         lint_to_group_dct=lint_to_group_dct,
         fix=args.fix,
     )
-    logger.info(f"dct:\n{format(dct)}\nerror:\n{error}")
+
+    logger.info(f"\ndct:\n{format(dct)}\nerror:\n{error}")
