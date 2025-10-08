@@ -1,8 +1,11 @@
 Bootstrap: docker
-From: rust:bookworm
+From: ubuntu:latest
 
 %environment
 export SHELL=/bin/bash
+export CARGO_HOME=/usr/local/cargo
+export RUSTUP_HOME=/usr/local/rustup
+export PATH="${CARGO_HOME}/bin:${PATH}"
 
 export UNSAFETY_DIR=/usr/unsafety
 export IDIOMATICITY_DIR=/usr/measure
@@ -53,10 +56,10 @@ UNSAFETY_DIR=/usr/unsafety
 IDIOMATICITY_DIR=/usr/measure
 EXEC_CODE_DIR=/usr/execute_code_scripts
 
-curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
-
 apt-get update && apt-get install -y \
     build-essential \
+    curl \
+    netcat-openbsd \
     llvm \
     clang \
     libclang-dev \
@@ -65,9 +68,19 @@ apt-get update && apt-get install -y \
     pkg-config \
     python3 \
     python3-venv \
-    git \
-    linux-perf \
-    nodejs
+    python3-dev \
+    git
+
+apt-get install -y linux-tools-generic
+ln -s "$(find /usr/lib/linux-tools/*/perf | head -1)" /usr/local/bin/perf
+
+curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+apt-get install -y nodejs
+
+export CARGO_HOME=/usr/local/cargo
+export RUSTUP_HOME=/usr/local/rustup
+export PATH="${CARGO_HOME}/bin:${PATH}"
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 
 rustup default 1.87.0
 rustup component add clippy

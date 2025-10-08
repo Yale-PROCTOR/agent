@@ -46,8 +46,9 @@ if [[ ! -d "${APPTAINER_VENV}" ]]; then
         python3 -m venv venv
         source venv/bin/activate
         pip install -r ../requirements.txt
+        pip install vllm
     "
-    apptainer exec "${APPTAINER_SIF}" bash -c "${script}"
+    apptainer exec --nv "${APPTAINER_SIF}" bash -c "${script}"
     echo "Created ${APPTAINER_VENV}"
 else
     echo "Found ${APPTAINER_VENV}"
