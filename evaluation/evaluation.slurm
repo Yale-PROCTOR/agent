@@ -5,17 +5,11 @@
 #SBATCH --mail-type=ALL
 
 #SBATCH --job-name=evaluation
-#SBATCH --time=48:00:00
+#SBATCH --time=5:00:00
 #SBATCH --partition=gpu_h200
 #SBATCH --gpus=h200:1
 #SBATCH --mem=100G
-#SBATCH --cpus-per-task=4
-
-source ~/.bashrc
-
-module purge
-module load miniconda
-conda activate proctor
+#SBATCH --cpus-per-task=2
 
 export TOKENIZERS_PARALLELISM=true
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
@@ -39,15 +33,14 @@ start_vllm() {
     res_dir="${1}"
     port="${2}"
     model_id="${3}"
+    tool_call_parser="${4}"
 
     vllm_log="${res_dir}/vllm_server.log"
     host="localhost"
     gpu_mem_util="0.9"
     max_model_len="30000"
-    tool_call_parser="hermes"
 
     echo "starting vllm"
-    conda activate vllm
 
     # --enable-reasoning --reasoning-parser deepseek_r1 \
 
@@ -56,7 +49,8 @@ start_vllm() {
         --gpu_memory_utilization "${gpu_mem_util}" \
         --max_model_len "${max_model_len}" \
         --enable-auto-tool-choice --tool-call-parser "${tool_call_parser}" \
-        "${model_id}" > "${vllm_log}" 2>&1 &
+        "${model_id}" \
+        > "${vllm_log}" 2>&1 &
 
     VLLM_PID=$!
 
@@ -73,7 +67,6 @@ start_vllm() {
     done
 
     echo "vllm is connected"
-    conda deactivate
 
     # return the process id of vllm as exit status
     return "${VLLM_PID}"
@@ -90,29 +83,6 @@ stop_vllm() {
     echo "vllm has shut down"
 }
 
-run_in_apptainer() {
-    source_dir="$(realpath ${1})"
-    code_dir="$(dirname $(pwd -P))"
-
-    apptainer_venv="${code_dir}/apptainer/venv"
-    apptainer_sif="${code_dir}/apptainer/apptainer.sif"
-    apptainer_overlay="${code_dir}/apptainer/apptainer_ext3.img"
-
-    script="
-        source ${apptainer_venv}/bin/activate
-        ${@:2}
-    "
-
-    apptainer exec \
-        --overlay "${apptainer_overlay}" \
-        --containall \
-        --mount type=bind,src="${code_dir}",dst="${code_dir}" \
-        --mount type=bind,src="${source_dir}",dst="${source_dir}" \
-        --pwd "$(pwd -P)" \
-        "${apptainer_sif}" \
-        bash -c "${script}"
-}
-
 copy_rust_project() {
     source_dir="${1}"
     dest_dir="${2}"
@@ -124,7 +94,7 @@ copy_rust_project() {
 }
 
 run_on() {
-    postfix="${1}"
+    postfix="${1//-/}"
     original_project_dir="${2}"
     agent_host="${3}"
     model_id="${4}"
@@ -146,24 +116,24 @@ run_on() {
 
     case "${agent_host}" in
         local_openai)
+            tool_call_parser="${5}"
             port=$(available_port)
-            start_vllm "${res_dir}" "${port}" "${model_id}"
+            start_vllm "${res_dir}" "${port}" "${model_id}" "${tool_call_parser}"
             VLLM_PID=$!
 
             agent_type="openai"
             base_url="http://localhost:${port}/v1"
             api_key="None"
-            rest_args="${@:5}"
+            rest_args="${@:6}"
 
-            run_in_apptainer "${project_dir}" \
-                python3 "${pyfile}" \
-                    --agent_type "${agent_type}" \
-                    --model_id "${model_id}" \
-                    --base_url "${base_url}" \
-                    --api_key "${api_key}" \
-                    --project_dir "${project_dir}" \
-                    --res_dir "${res_dir}" \
-                    ${rest_args} \
+            python3 "${pyfile}" \
+                --agent_type "${agent_type}" \
+                --model_id "${model_id}" \
+                --base_url "${base_url}" \
+                --api_key "${api_key}" \
+                --project_dir "${project_dir}" \
+                --res_dir "${res_dir}" \
+                ${rest_args} \
                 > "${out_log}" 2> "${err_log}"
 
             stop_vllm "${VLLM_PID}"
@@ -175,15 +145,14 @@ run_on() {
             api_key="${OPENAI_API_KEY}"
             rest_args="${@:6}"
 
-            run_in_apptainer "${project_dir}" \
-                python3 "${pyfile}" \
-                    --agent_type "${agent_type}" \
-                    --model_id "${model_id}" \
-                    --base_url "${base_url}" \
-                    --api_key "${api_key}" \
-                    --project_dir "${project_dir}" \
-                    --res_dir "${res_dir}" \
-                    ${rest_args} \
+            python3 "${pyfile}" \
+                --agent_type "${agent_type}" \
+                --model_id "${model_id}" \
+                --base_url "${base_url}" \
+                --api_key "${api_key}" \
+                --project_dir "${project_dir}" \
+                --res_dir "${res_dir}" \
+                ${rest_args} \
                 > "${out_log}" 2> "${err_log}"
         ;;
 
@@ -193,5 +162,6 @@ run_on() {
     esac
 }
 
-# run_on "" project_dir local_openai model
-# run_on "" project_dir remote_openai model base_url
+run_on "${@}"
+# run_on "-" project_dir local_openai model tool_call_parser
+# run_on "-" project_dir remote_openai model base_url

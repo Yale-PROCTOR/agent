@@ -1,0 +1,50 @@
+#!/bin/bash
+
+#SBATCH --output=logs/%x-%j_%A_%a.out
+#SBATCH --error=logs/%x-%j_%A_%a.err
+#SBATCH --mail-type=ALL
+
+#SBATCH --job-name=evaluation_in_apptainer
+#SBATCH --time=5:00:00
+#SBATCH --partition=gpu_h200
+#SBATCH --gpus=h200:1
+#SBATCH --mem=100G
+#SBATCH --cpus-per-task=2
+
+run_in_apptainer() {
+    source_dir="$(realpath ${1})"
+    code_dir="$(dirname $(pwd -P))"
+
+    HOME_CACHE="${HOME}/.cache"
+    HF_HOME="$(realpath ${HF_HOME})"
+
+    apptainer_venv="${code_dir}/apptainer/venv"
+    apptainer_sif="${code_dir}/apptainer/apptainer.sif"
+    apptainer_overlay="${code_dir}/apptainer/apptainer_ext3.img"
+
+    script="
+        export HF_HOME=${HF_HOME}
+        source ${apptainer_venv}/bin/activate
+        ${@:2}
+    "
+
+    apptainer exec \
+        --nv \
+        --overlay "${apptainer_overlay}" \
+        --containall \
+        --bind "${HOME_CACHE}" \
+        --bind "${HF_HOME}" \
+        --bind "${code_dir}" \
+        --bind "${source_dir}" \
+        --pwd "$(pwd -P)" \
+        "${apptainer_sif}" \
+        bash -c "${script}"
+}
+
+run_on() {
+    project_dir="${2}"
+    run_in_apptainer "${project_dir}" ./evaluation.slurm "${@}"
+}
+
+# run_on "" project_dir local_openai model tool_call_parser
+# run_on "" project_dir remote_openai model base_url
