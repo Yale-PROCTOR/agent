@@ -240,8 +240,7 @@ possible by rewriting only the necessary parts of the source code."""
     be compiled successfully.
 
     - In the end, always invoke the `clippy_tool` one last time, in order
-    to verify that there are no other errors or lints left to be resolved.
-    """
+    to verify that there are no other errors or lints left to be resolved."""
         ),
         "editor": (
             """\
@@ -249,16 +248,23 @@ possible by rewriting only the necessary parts of the source code."""
     source code files. Usually the files that need change will be in
     the `src` directory.
 
-    - Follow the instructions of the lints that `clippy_tool` provides
-    in order to focus only on the most important code fragments that
-    need to be changed. In this way, you should use the `editor` tool
-    to read only the necessary parts of the file.
-
     - Since the current working directory contains the project, the path
     arguments to the `editor` tool should start with nothing or `./`.
     For example use either `src/main.rs` or `./src/main.rs`. Do not use a
-    leading `/`. For example `/src/main.rs` is wrong, because it changes
-    the project directory to `/`."""
+    leading `/`, because it changes the project directory.
+
+    - Use the file and line numbers included in the clippy errors and lints.
+    For example if you see: `--> src/main.rs 42:17`, this means that the
+    lint refers to file `src/main.rs` at line `42` and column `17`.
+    Additionally, notice the code snippets that are provided, since these
+    provide more information about the surrounding context of the lint.
+    Use these instead of making redundant calls to the `editor` tool to view
+    the same snippets or find the line number of specific content.
+
+    - If one of your changes introduce any unexpected errors or lints,
+    you **should use** the `undo_edit` command to undo the last change
+    you made, instead of trying to fix that.
+    """
         ),
     }
 
@@ -278,7 +284,7 @@ possible by rewriting only the necessary parts of the source code."""
                 if name not in available_tools:
                     logger.warning(f"Provided unavailable tool: {name}")
                 else:
-                    tool_prompts += f"\n{self.custom_tool_prompts[name]}\n"
+                    tool_prompts += f"{self.custom_tool_prompts[name]}\n"
 
             if not tool_prompts:
                 return ""
@@ -299,10 +305,48 @@ conform to clippy lints. The source code files that need to be changed
 are located in the `src` directory. You need to resolve all the
 lints that clippy provides, thus improving the idiomaticity of the
 Rust code.
+</instructions>
 
 {prompt_from_tool_names(custom_tool_names)}
 
-Start from the following errors and lints:
+<examples>
+
+Here are some examples to help you with certain lints:
+
+<missing_safety_doc>
+The safety doc should be placed **immediately before** the function signature;
+**not inside the function body as in python**. If it is placed anywhere else,
+then the clippy lint will persist.
+
+For example, if the function signature is at line 42:
+
+pub unsafe fn calculate(mut sum: i32) -> i32 {{
+    ...
+}}
+
+Using the `insert` command with `insert_line=41`:
+(41 is the line right before the signature line 42)
+
+/// Line that briefly describes the function.
+///
+/// # Safety
+///
+/// Lines the descibe the preconditions and assumptions about the function
+/// arguments that users need to adhere to before calling the function.
+pub unsafe fn calculate(mut sum: i32) -> i32 {{
+    ...
+}}
+
+Remember, the safety doc needs to be outside the function and immediately
+before the function signature!
+</missing_safety_doc>
+
+
+</examples>
+
+<instructions>
+The initial clippy response is following, so start resolving those
+errors and lints first:
 
 {initial_lints}
 
