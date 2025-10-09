@@ -94,7 +94,7 @@ def run_clippy(
 
             if kind.startswith("clippy::"):
                 lint = kind.removeprefix("clippy::")
-                group = lint_to_group_dct[lint]
+                group = lint_to_group_dct.get(lint, "unknown")
 
                 clippy_msgs.setdefault(group, {})
                 clippy_msgs[group].setdefault(lint, [])
