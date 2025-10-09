@@ -1,3 +1,4 @@
 strands-agents[openai]
 strands-agents-tools
 func_timeout
+beautifulsoup4
