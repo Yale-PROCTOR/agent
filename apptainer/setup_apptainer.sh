@@ -28,17 +28,18 @@ if ! git diff | diff -q "../${REPO_PATCH}" -; then
 fi
 cd ..
 
-if [[ ! -f "${CLIPPY_LG_JSON}" || ! -f "${CLIPPY_GL_JSON}" ]]; then
-    python3 "${CLIPPY_PY}"
-else
-    echo "Found ${CLIPPY_LG_JSON} and ${CLIPPY_GL_JSON}"
-fi
-
 if [[ ! -f "${APPTAINER_SIF}" ]]; then
     apptainer build "${APPTAINER_SIF}" "${APPTAINER_DEF}"
     echo "${APPTAINER_SIF}" built successfully
 else
     echo "Found ${APPTAINER_SIF}"
+fi
+
+if [[ ! -f "${APPTAINER_OVERLAY}" ]]; then
+    apptainer overlay create --sparse --size 5120 "${APPTAINER_OVERLAY}"
+    echo "Created ${APPTAINER_OVERLAY}"
+else
+    echo "Found ${APPTAINER_OVERLAY}"
 fi
 
 if [[ ! -d "${APPTAINER_VENV}" ]]; then
@@ -54,11 +55,14 @@ else
     echo "Found ${APPTAINER_VENV}"
 fi
 
-if [[ ! -f "${APPTAINER_OVERLAY}" ]]; then
-    apptainer overlay create --sparse --size 5120 "${APPTAINER_OVERLAY}"
-    echo "Created ${APPTAINER_OVERLAY}"
+if [[ ! -f "${CLIPPY_LG_JSON}" || ! -f "${CLIPPY_GL_JSON}" ]]; then
+    script="
+        source venv/bin/activate
+        python3 ${CLIPPY_PY}
+    "
+    apptainer exec --nv "${APPTAINER_SIF}" bash -c "${script}"
 else
-    echo "Found ${APPTAINER_OVERLAY}"
+    echo "Found ${CLIPPY_LG_JSON} and ${CLIPPY_GL_JSON}"
 fi
 
 echo "Setup successful"
