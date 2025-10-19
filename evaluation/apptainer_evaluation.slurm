@@ -46,5 +46,20 @@ run_on() {
     run_in_apptainer "${project_dir}" ./evaluation.slurm "${@}"
 }
 
+run_idiomaticity() {
+    project_dir="${2}"
+    script="
+    cd ${project_dir}
+    rustup component add clippy
+    python3 /usr/measure/take_measurements.py \
+        --manifest Cargo.toml \
+        --output idiomaticity.json \
+        --debug \
+        --uid $(id -u) \
+        --gid $(id -g)
+    "
+    run_in_apptainer "${project_dir}" "${script}"
+}
+
 # run_on "" project_dir local_openai model tool_call_parser
 # run_on "" project_dir remote_openai model base_url
