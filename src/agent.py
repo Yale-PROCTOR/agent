@@ -47,23 +47,27 @@ class AgentResponse:
                 logger.warning(f"Found message with different role: {message}")
 
     @staticmethod
-    def create_empty_response(
+    def create_partial_response(
         content: str = "-",
+        partial_session_messages: list[dict] = None,
+        partial_metrics: dict = None,
         agent_name: str = "Agent",
     ) -> Self:
         message = {
             "content": [{"text": f"No response received: {content}"}],
-            "role": "assistant",
+            "role": "user",
         }
+        session_messages = partial_session_messages or [message]
+        metrics = partial_metrics or EventLoopMetrics()
 
         return AgentResponse(
             agent_result=AgentResult(
                 stop_reason="end_turn",
-                message=message,
-                metrics=EventLoopMetrics(),
+                message=session_messages[-1],
+                metrics=metrics,
                 state=None,
             ),
-            session_messages=[message],
+            session_messages=session_messages,
             agent_name=agent_name,
         )
 
@@ -359,4 +363,4 @@ errors and lints first:
         timeout_sec: float = None,
         *kwargs,
     ) -> AgentResponse:
-        return AgentResponse.create_empty_response()
+        return AgentResponse.create_partial_response()

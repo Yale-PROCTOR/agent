@@ -1,7 +1,8 @@
 from strands.models.openai import OpenAIModel
-from utils import getLogger, TimeoutFunction
 from agent import BaseAgent, AgentResponse
+from func_timeout import func_timeout
 from strands.agent import Agent
+from utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -28,19 +29,19 @@ class OpenAIAgent(BaseAgent):
         prompt: str,
         tools: list = None,
         timeout_sec: float = 1800.0,
-        **kwargs,
+        **params,
     ) -> AgentResponse:
         tools = tools or []
 
         model_config = {
             "base_url": self.base_url,
             "api_key": self.api_key,
-            **kwargs,
         }
 
         model = OpenAIModel(
             client_args=model_config,
             model_id=self.model_id,
+            params=params,
         )
 
         agent = Agent(
@@ -54,27 +55,23 @@ class OpenAIAgent(BaseAgent):
             return agent(prompt)
 
         try:
-            agent_result, error_msg = TimeoutFunction.call_for(
-                timeout_sec=timeout_sec,
+            agent_result = func_timeout(
+                timeout=timeout_sec,
                 func=query_agent,
-                args=(prompt,),
+                args=(prompt,)
             )
 
-            if error_msg:
-                return AgentResponse.create_empty_response(
-                    content=error_msg,
-                    agent_name=self.name,
-                )
-            else:
-                return AgentResponse(
-                    agent_result=agent_result,
-                    session_messages=agent.messages,
-                    agent_name=self.name,
-                )
+            return AgentResponse(
+                agent_result=agent_result,
+                session_messages=agent.messages,
+                agent_name=self.name,
+            )
 
         except Exception as e:
             logger.error(f"Exception during {self.name} query: {e}")
-            return AgentResponse.create_empty_response(
+            return AgentResponse.create_partial_response(
                 content=str(e),
+                partial_session_messages=agent.messages,
+                partial_metrics=agent.event_loop_metrics,
                 agent_name=self.name,
             )
