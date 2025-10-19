@@ -12,7 +12,7 @@
 #SBATCH --cpus-per-task=2
 
 run_in_apptainer() {
-    source_dir="$(realpath ${1})"
+    source_dir_dir="$(realpath $(dirname ${1}))"
     code_dir="$(dirname $(pwd -P))"
 
     HOME_CACHE="${HOME}/.cache"
@@ -35,7 +35,7 @@ run_in_apptainer() {
         --bind "${HOME_CACHE}" \
         --bind "${HF_HOME}" \
         --bind "${code_dir}" \
-        --bind "${source_dir}" \
+        --bind "${source_dir_dir}" \
         --pwd "$(pwd -P)" \
         "${apptainer_sif}" \
         bash -c "${script}"
