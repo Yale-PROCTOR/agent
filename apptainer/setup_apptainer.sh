@@ -6,10 +6,6 @@ APPTAINER_SIF="apptainer.sif"
 APPTAINER_VENV="venv"
 APPTAINER_OVERLAY="apptainer_ext3.img"
 
-CLIPPY_PY="create_clippy_lint_map.py"
-CLIPPY_LG_JSON="clippy_lint_to_group.json"
-CLIPPY_GL_JSON="clippy_group_to_lint.json"
-
 set -e
 
 if [[ ! -d "${REPO_DIR}" ]]; then
@@ -44,8 +40,8 @@ fi
 
 if [[ ! -d "${APPTAINER_VENV}" ]]; then
     script="
-        python3 -m venv venv
-        source venv/bin/activate
+        python3 -m venv ${APPTAINER_VENV}
+        source ${APPTAINER_VENV}/bin/activate
         pip install -r ../requirements.txt
         pip install vllm
     "
@@ -53,16 +49,6 @@ if [[ ! -d "${APPTAINER_VENV}" ]]; then
     echo "Created ${APPTAINER_VENV}"
 else
     echo "Found ${APPTAINER_VENV}"
-fi
-
-if [[ ! -f "${CLIPPY_LG_JSON}" || ! -f "${CLIPPY_GL_JSON}" ]]; then
-    script="
-        source venv/bin/activate
-        python3 ${CLIPPY_PY}
-    "
-    apptainer exec --nv "${APPTAINER_SIF}" bash -c "${script}"
-else
-    echo "Found ${CLIPPY_LG_JSON} and ${CLIPPY_GL_JSON}"
 fi
 
 echo "Setup successful"

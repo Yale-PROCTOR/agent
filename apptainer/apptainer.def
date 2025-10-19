@@ -42,8 +42,7 @@ cp "${REPO_DIR}/idiomaticity/take_measurements.py" "${IDIOMATICITY_DIR}"
 
 mkdir -p "${CLIPPY_CONF_DIR}"
 cp "${REPO_DIR}/idiomaticity/clippy.toml" "${CLIPPY_CONF_DIR}"
-cp "./clippy_lint_to_group.json" "${CLIPPY_CONF_DIR}"
-cp "./clippy_group_to_lint.json" "${CLIPPY_CONF_DIR}"
+cp "./create_clippy_lint_map.py" "${CLIPPY_CONF_DIR}"
 
 mkdir -p "${EXEC_CODE_DIR}"
 cp "${REPO_DIR}/execute_code/executable_commands.sh" "${EXEC_CODE_DIR}"
@@ -55,6 +54,7 @@ cp "${REPO_DIR}/execute_code/harness_commands.sh" "${EXEC_CODE_DIR}"
 UNSAFETY_DIR=/usr/unsafety
 IDIOMATICITY_DIR=/usr/measure
 EXEC_CODE_DIR=/usr/execute_code_scripts
+CLIPPY_CONF_DIR="/usr/clippy"
 
 apt-get update && apt-get install -y \
     build-essential \
@@ -69,6 +69,8 @@ apt-get update && apt-get install -y \
     python3 \
     python3-venv \
     python3-dev \
+    python3-requests \
+    python3-bs4 \
     git
 
 apt-get install -y linux-tools-generic
@@ -89,3 +91,7 @@ cargo install --path "${UNSAFETY_DIR}" --root "${UNSAFETY_DIR}"
 chmod +x "${IDIOMATICITY_DIR}/take_measurements.py"
 chmod +x "${EXEC_CODE_DIR}/executable_commands.sh"
 chmod +x "${EXEC_CODE_DIR}/harness_commands.sh"
+
+cd "${CLIPPY_CONF_DIR}"
+python3 create_clippy_lint_map.py
+cd -
