@@ -1,7 +1,14 @@
 REPO_DIR="pipeline-automation"
 REPO_PATCH="pipeline-automation.patch"
+
 APPTAINER_DEF="apptainer.def"
 APPTAINER_SIF="apptainer.sif"
+APPTAINER_VENV="venv"
+APPTAINER_OVERLAY="apptainer_ext3.img"
+
+CLIPPY_PY="create_clippy_lint_map.py"
+CLIPPY_LG_JSON="clippy_lint_to_group.json"
+CLIPPY_GL_JSON="clippy_group_to_lint.json"
 
 set -e
 
@@ -10,17 +17,49 @@ if [[ ! -d "${REPO_DIR}" ]]; then
     cd "${REPO_DIR}"
     git apply -vvv "../${REPO_PATCH}"
     cd ..
+else
+    echo "Found ${REPO_DIR}"
 fi
 
 cd "${REPO_DIR}"
 if ! git diff | diff -q "../${REPO_PATCH}" -; then
-    echo "The repo was not patched correctly"
+    echo "${REPO_DIR} was not patched correctly"
     exit 1
 fi
 cd ..
 
-apptainer build "${APPTAINER_SIF}" "${APPTAINER_DEF}"
+if [[ ! -f "${CLIPPY_LG_JSON}" || ! -f "${CLIPPY_GL_JSON}" ]]; then
+    python3 "${CLIPPY_PY}"
+else
+    echo "Found ${CLIPPY_LG_JSON} and ${CLIPPY_GL_JSON}"
+fi
 
-echo "${APPTAINER_SIF}" built successfully
+if [[ ! -f "${APPTAINER_SIF}" ]]; then
+    apptainer build "${APPTAINER_SIF}" "${APPTAINER_DEF}"
+    echo "${APPTAINER_SIF}" built successfully
+else
+    echo "Found ${APPTAINER_SIF}"
+fi
+
+if [[ ! -d "${APPTAINER_VENV}" ]]; then
+    script="
+        python3 -m venv venv
+        source venv/bin/activate
+        pip install -r ../requirements.txt
+    "
+    apptainer exec "${APPTAINER_SIF}" bash -c "${script}"
+    echo "Created ${APPTAINER_VENV}"
+else
+    echo "Found ${APPTAINER_VENV}"
+fi
+
+if [[ ! -f "${APPTAINER_OVERLAY}" ]]; then
+    apptainer overlay create --sparse --size 5120 "${APPTAINER_OVERLAY}"
+    echo "Created ${APPTAINER_OVERLAY}"
+else
+    echo "Found ${APPTAINER_OVERLAY}"
+fi
+
+echo "Setup successful"
 
 set +e

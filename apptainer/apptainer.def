@@ -7,6 +7,7 @@ export SHELL=/bin/bash
 export UNSAFETY_DIR=/usr/unsafety
 export IDIOMATICITY_DIR=/usr/measure
 export EXEC_CODE_DIR=/usr/execute_code_scripts
+export CLIPPY_CONF_DIR=/usr/clippy
 
 export MNT_SOURCE_DIR=/tmp/src
 export MNT_HARNESS_SOURCE_DIR=/tmp/harness_src
@@ -24,6 +25,7 @@ REPO_DIR="pipeline-automation"
 UNSAFETY_DIR="${APPTAINER_ROOTFS}/usr/unsafety"
 IDIOMATICITY_DIR="${APPTAINER_ROOTFS}/usr/measure"
 EXEC_CODE_DIR="${APPTAINER_ROOTFS}/usr/execute_code_scripts"
+CLIPPY_CONF_DIR="${APPTAINER_ROOTFS}/usr/clippy"
 
 if [ ! -d "${REPO_DIR}" ]; then
     echo "Directory not found: ${REPO_DIR}"
@@ -34,7 +36,11 @@ cp -r "${REPO_DIR}/evaluate_unsafe_usage/measure_unsafety" "${UNSAFETY_DIR}"
 
 mkdir -p "${IDIOMATICITY_DIR}"
 cp "${REPO_DIR}/idiomaticity/take_measurements.py" "${IDIOMATICITY_DIR}"
-cp "${REPO_DIR}/idiomaticity/clippy.toml" "${IDIOMATICITY_DIR}"
+
+mkdir -p "${CLIPPY_CONF_DIR}"
+cp "${REPO_DIR}/idiomaticity/clippy.toml" "${CLIPPY_CONF_DIR}"
+cp "./clippy_lint_to_group.json" "${CLIPPY_CONF_DIR}"
+cp "./clippy_group_to_lint.json" "${CLIPPY_CONF_DIR}"
 
 mkdir -p "${EXEC_CODE_DIR}"
 cp "${REPO_DIR}/execute_code/executable_commands.sh" "${EXEC_CODE_DIR}"
@@ -56,6 +62,7 @@ apt-get update && apt-get install -y \
     libssl-dev \
     pkg-config \
     python3 \
+    python3-venv \
     git \
     linux-perf
 
@@ -66,96 +73,3 @@ cargo install --path "${UNSAFETY_DIR}" --root "${UNSAFETY_DIR}"
 chmod +x "${IDIOMATICITY_DIR}/take_measurements.py"
 chmod +x "${EXEC_CODE_DIR}/executable_commands.sh"
 chmod +x "${EXEC_CODE_DIR}/harness_commands.sh"
-
-%runscript
-#!/bin/bash
-
-MODE="${1}"
-
-
-check_mount() {
-    if ! mountpoint -q "${1}"; then
-        echo "${1} should be mounted"
-        exit 1
-    fi
-}
-
-
-case "${MODE}" in
-    unsafety)
-        check_mount "${MNT_SOURCE_DIR}"
-        exec "${UNSAFETY_DIR}/bin/measure_unsafety" "${@:2}"
-    ;;
-
-    idiomaticity)
-        check_mount "${MNT_SOURCE_DIR}"
-        exec "${IDIOMATICITY_DIR}/take_measurements.py" "${@:2}"
-    ;;
-
-    compilation)
-        check_mount "${MNT_SOURCE_DIR}"
-        check_mount "${MNT_BUILD_DIR}"
-
-        TARGET="${2}"
-
-        case "${TARGET}" in
-            executable)
-                cd "${MNT_SOURCE_DIR}"
-                cargo install \
-                    --path . \
-                    --target-dir "${MNT_BUILD_DIR}" \
-                    --root "${MNT_BUILD_DIR}"
-            ;;
-
-            library)
-                check_mount "${MNT_HARNESS_SOURCE_DIR}"
-                check_mount "${MNT_HARNESS_BUILD_DIR}"
-
-                cd "${MNT_SOURCE_DIR}"
-                cargo build \
-                    --manifest-path ./Cargo.toml \
-                    --release \
-                    --target-dir "${MNT_BUILD_DIR}"
-
-                cd "${MNT_HARNESS_BUILD_DIR}"
-                cmake "${MNT_HARNESS_SOURCE_DIR}" \
-                    -DLIBRARY_LOCATION="${MNT_BUILD_DIR}/release" \
-                    && make
-            ;;
-
-            *)
-                echo "Unknown target '${TARGET}'"
-                exit 1
-            ;;
-        esac
-    ;;
-
-    testing)
-        TARGET="${2}"
-
-        case "${TARGET}" in
-            executable)
-                check_mount "${MNT_BUILD_DIR}"
-                exec "${EXEC_CODE_DIR}/executable_commands.sh" "${@:3}"
-            ;;
-
-            library)
-                check_mount "${MNT_HARNESS_BUILD_DIR}"
-                exec "${EXEC_CODE_DIR}/harness_commands.sh" "${@:3}"
-            ;;
-
-            *)
-                echo "Unknown target '${TARGET}'"
-                exit 1
-            ;;
-        esac
-    ;;
-
-    *)
-        echo "Unknown mode: '${MODE}'"
-        exit 1
-    ;;
-esac
-
-
-
