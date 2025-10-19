@@ -1,0 +1,307 @@
+from strands.telemetry import metrics_to_string, EventLoopMetrics
+from mcp import stdio_client, StdioServerParameters
+from strands.tools.mcp import MCPClient
+from strands.agent import AgentResult
+from utils import getLogger
+from typing import Self
+from pathlib import Path
+import re
+
+logger = getLogger(__name__)
+
+
+class AgentResponse:
+    def __init__(
+        self,
+        agent_result: AgentResult,
+        session_messages: list[dict],
+        agent_name: str = "Agent",
+    ):
+        self.agent_name = agent_name
+
+        self.stop_reason = str(agent_result.stop_reason)
+        self.metrics = agent_result.metrics
+        self.tool_use_ids_names = {}
+
+        self.answers = self._extract_answers(str(agent_result))
+
+        self.trace = ""
+        self.user_trace = ""
+        self.assistant_trace = ""
+
+        for message in session_messages:
+            role = message.get("role", "No role")
+
+            start_sep, end_sep = self._get_separators(role)
+            formatted_msg = self._format_message(message)
+
+            formatted_msg_with_seps = (
+                f"{start_sep}\n\n{formatted_msg}\n\n{end_sep}"
+            )
+
+            self.trace += f"{formatted_msg_with_seps}\n\n"
+            if role == "user":
+                self.user_trace += f"{formatted_msg}\n\n"
+            elif role == "assistant":
+                self.assistant_trace += f"{formatted_msg}\n\n"
+            else:
+                logger.warning(f"Found message with different role: {message}")
+
+    @staticmethod
+    def create_empty_response(
+        content: str = "-",
+        agent_name: str = "Agent",
+    ) -> Self:
+        message = {
+            "content": [{"text": f"No response received: {content}"}],
+            "role": "assistant",
+        }
+
+        return AgentResponse(
+            agent_result=AgentResult(
+                stop_reason="end_turn",
+                message=message,
+                metrics=EventLoopMetrics(),
+                state=None,
+            ),
+            session_messages=[message],
+            agent_name=agent_name,
+        )
+
+    def _extract_answers(self, response: str):
+        answers = []
+
+        # find shortest match with ?
+        answer_pattern = r"<answer>(.*?)</answer>"
+
+        # find longest match without ?
+        zero_eq_pattern = r"TODO"
+
+        # Search only inside answer tags
+        logger.info("Extracting answers between answer tags")
+        for xml_match in re.findall(answer_pattern, response, re.DOTALL):
+            for equation in re.findall(zero_eq_pattern, xml_match):
+                answers.append(equation)
+
+        # If no answers found, search in whole response
+        if not answers:
+            logger.info("Extracting answers from the whole response")
+            for equation in re.findall(zero_eq_pattern, response):
+                answers.append(equation)
+
+        return answers
+
+    def _get_separators(
+        self,
+        title: str,
+        sep: str = "=",
+        max_sep_len: int = 100,
+    ) -> tuple[str, str]:
+        start_pre = f"{10 * sep} {title}: start "
+        start_post = (max_sep_len - len(start_pre)) * sep
+        start_sep = start_pre + start_post
+
+        end_pre = f"{10 * sep} {title}: end "
+        end_post = (max_sep_len - len(end_pre)) * sep
+        end_sep = end_pre + end_post
+
+        return start_sep, end_sep
+
+    def _format_message(self, message: dict) -> str:
+        try:
+            return "\n\n".join(
+                map(self._format_message_content_dct, message["content"])
+            )
+
+        except Exception as e:
+            msg = f"Error formatting message:\n {message}\n {e}"
+            logger.error(msg)
+            return msg
+
+    def _format_message_content_dct(
+        self,
+        content_dct: dict,
+        indent=4,
+    ) -> str:
+        if "text" in content_dct:
+            return content_dct["text"]
+
+        elif "toolUse" in content_dct:
+            prefix = indent * " "
+            name = content_dct["toolUse"]["name"]
+            input_dct = content_dct["toolUse"]["input"]
+
+            toolUseId = content_dct["toolUse"]["toolUseId"]
+            self.tool_use_ids_names[toolUseId] = name
+
+            msg = f"Tool Use `{name}` with args:"
+            for arg, val in input_dct.items():
+                msg += f"\n{prefix}{arg}: {val}"
+
+            return msg
+
+        elif "toolResult" in content_dct:
+            prefix = indent * " "
+            toolUseId = content_dct["toolResult"]["toolUseId"]
+            name = self.tool_use_ids_names.get(toolUseId, "???")
+            status = content_dct["toolResult"]["status"]
+            content_dcts = content_dct["toolResult"]["content"]
+
+            msg = f"Tool Result `{name}`:"
+            msg += f"\n{prefix}status: {status}"
+            msg += f"\n{prefix}content:"
+            for inner_dct in content_dcts:
+                inner_content = self._format_message_content_dct(
+                    content_dct=inner_dct,
+                    indent=2 * indent,
+                )
+
+                msg += f"\n{prefix}{prefix}{inner_content}"
+
+            return msg
+
+        elif "reasoningContent" in content_dct:
+            start_sep, end_sep = self._get_separators(
+                title="thinking",
+                sep="-",
+            )
+            content = content_dct["reasoningContent"]["reasoningText"]["text"]
+            return f"{start_sep}\n\n{content}\n\n{end_sep}"
+
+        else:
+            start_sep, end_sep = self._get_separators(
+                title="unformatted",
+                sep="-",
+            )
+            return f"{start_sep}\n\n{content_dct}\n\n{end_sep}"
+
+    def to_string(self, with_trace: bool = True):
+        answer_str = "\n".join(self.answers)
+        metrics_str = metrics_to_string(self.metrics)
+        trace_str = self.trace if with_trace else "... redacted ..."
+
+        return (
+            f"{self.agent_name} Response:\n\n"
+            f"===Stop Reason===\n{self.stop_reason}\n\n"
+            f"===Metrics===\n{metrics_str}\n\n"
+            f"===Trace===\n{trace_str}\n\n"
+            f"===Answers===\n{answer_str}\n\n"
+        )
+
+    def get_trace(self) -> str:
+        return self.trace
+
+    def get_user_trace(self) -> str:
+        return self.user_trace
+
+    def get_assistant_trace(self) -> str:
+        return self.assistant_trace
+
+    def get_answers(self) -> list[str]:
+        return self.answers
+
+    def get_stop_reason(self) -> str:
+        return self.stop_reason
+
+    def get_metrics(self) -> dict:
+        return self.metrics
+
+
+class BaseAgent:
+    mcp_clients = {
+        "sequential_thinking": MCPClient(
+            lambda: stdio_client(
+                StdioServerParameters(
+                    command="npx",
+                    args=[
+                        "-y",
+                        "@modelcontextprotocol/server-sequential-thinking",
+                    ],
+                )
+            )
+        )
+    }
+
+    _system_prompt = """\
+    TODO
+
+    You are allowed to respond only in the following format and do not forget
+    to include all opening and closing XML tags in your response:
+        <reasoning>
+        TODO
+        </reasoning>
+        <answer>
+        TODO
+        </answer>
+        """
+
+    custom_tool_prompts = {
+        "tool_1": (
+            """TODO"""
+        ),
+        "tool_2": (
+            """TODO"""
+        ),
+    }
+
+    def create_prompt_from_project_dir(
+        self,
+        project_dir: Path,
+        custom_tool_names: list[str],
+    ):
+        def prompt_from_tool_names(tool_names):
+            if not custom_tool_names:
+                return ""
+
+            available_tools = list(self.custom_tool_prompts.keys())
+            tool_prompts = ""
+
+            for name in tool_names:
+                if name not in available_tools:
+                    logger.warning(f"Provided unavailable tool: {name}")
+                else:
+                    tool_prompts += "\n\n" + self.custom_tool_prompts[name]
+
+            if not tool_prompts:
+                return ""
+
+            return f"""
+        <tool_usage>
+        You are given a series of tools, which you can use to aid
+        your search. You can call them as many times as you want.
+        Perform the search according to the following instructions:
+        {tool_prompts}
+        </tool_usage>
+        """
+
+        return f"""
+        <instructions>
+        TODO
+
+        {prompt_from_tool_names(custom_tool_names)}
+
+        TODO
+        </instructions>
+
+        <formatting>
+        TODO
+
+        Here is an example of the correct output format:
+        <example>
+        TODO
+        </example>
+        </formatting>
+
+        <instructions>
+        TODO
+        </instructions>
+        """
+
+    def query(
+        self,
+        prompt: str,
+        tools: list = None,
+        timeout_sec: float = None,
+        *kwargs,
+    ) -> AgentResponse:
+        return AgentResponse.create_empty_response()
