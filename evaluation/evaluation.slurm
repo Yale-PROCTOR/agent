@@ -14,7 +14,6 @@
 source ~/.bashrc
 
 module purge
-module load nodejs
 module load miniconda
 conda activate proctor
 
@@ -90,6 +89,32 @@ stop_vllm() {
     echo "vllm has shut down"
 }
 
+run_in_apptainer() {
+    source_dir="$(realpath ${1})"
+    code_dir="$(dirname $(pwd -P))"
+
+    apptainer_venv="../apptainer/venv"
+    apptainer_sif="../apptainer/apptainer.sif"
+    apptainer_overlay="../apptainer/apptainer_ext3.img"
+    mnt_source_dir="/tmp/src/"
+    mnt_code_dir="/tmp/code/"
+
+    script="
+        \$(cd ${source_dir} && rustup component add clippy)
+        source ${apptainer_venv}/bin/activate
+        ${@:2}
+    "
+
+    apptainer exec \
+        --overlay "${apptainer_overlay}" \
+        --containall \
+        --mount type=bind,src="${code_dir}",dst="${code_dir}",ro \
+        --mount type=bind,src="${source_dir}",dst="${source_dir}" \
+        --pwd "$(pwd -P)" \
+        "${apptainer_sif}" \
+        bash -c "${script}"
+}
+
 run_on() {
     postfix="${1}"
     project_dir="${2}"
@@ -116,14 +141,15 @@ run_on() {
             api_key="None"
             rest_args="${@:5}"
 
-            python3 "${pyfile}" \
-                --agent_type "${agent_type}" \
-                --model_id "${model_id}" \
-                --base_url "${base_url}" \
-                --api_key "${api_key}" \
-                --project_dir "${project_dir}" \
-                --res_dir "${res_dir}" \
-                ${rest_args} \
+            run_in_apptainer "${project_dir}" \
+                python3 "${pyfile}" \
+                    --agent_type "${agent_type}" \
+                    --model_id "${model_id}" \
+                    --base_url "${base_url}" \
+                    --api_key "${api_key}" \
+                    --project_dir "${project_dir}" \
+                    --res_dir "${res_dir}" \
+                    ${rest_args} \
                 > "${out_log}" 2> "${err_log}"
 
             stop_vllm "${VLLM_PID}"
@@ -135,14 +161,15 @@ run_on() {
             api_key="${OPENAI_API_KEY}"
             rest_args="${@:6}"
 
-            python3 "${pyfile}" \
-                --agent_type "${agent_type}" \
-                --model_id "${model_id}" \
-                --base_url "${base_url}" \
-                --api_key "${api_key}" \
-                --project_dir "${project_dir}" \
-                --res_dir "${res_dir}" \
-                ${rest_args} \
+            run_in_apptainer "${project_dir}" \
+                python3 "${pyfile}" \
+                    --agent_type "${agent_type}" \
+                    --model_id "${model_id}" \
+                    --base_url "${base_url}" \
+                    --api_key "${api_key}" \
+                    --project_dir "${project_dir}" \
+                    --res_dir "${res_dir}" \
+                    ${rest_args} \
                 > "${out_log}" 2> "${err_log}"
         ;;
 
