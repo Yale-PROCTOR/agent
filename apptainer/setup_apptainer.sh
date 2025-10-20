@@ -6,6 +6,9 @@ APPTAINER_SIF="apptainer.sif"
 APPTAINER_VENV="venv"
 APPTAINER_OVERLAY="apptainer_ext3.img"
 
+STRANDS_DIR=$(find "${APPTAINER_VENV}/lib" -type d -name strands)
+STRANDS_PATCH="strands.patch"
+
 set -e
 
 if [[ ! -d "${REPO_DIR}" ]]; then
@@ -49,6 +52,15 @@ if [[ ! -d "${APPTAINER_VENV}" ]]; then
     echo "Created ${APPTAINER_VENV}"
 else
     echo "Found ${APPTAINER_VENV}"
+fi
+
+if [[ ! -f "${STRANDS_DIR}/${STRANDS_PATCH}" ]]; then
+    cp "${STRANDS_PATCH}" "${STRANDS_DIR}"
+    cd "${STRANDS_DIR}"
+    patch --strip 1 --forward --input "${STRANDS_PATCH}"
+    echo "Applied ${STRANDS_PATCH} in ${STRANDS_DIR}"
+else
+    echo "Found ${STRANDS_PATCH} in ${STRANDS_DIR}"
 fi
 
 echo "Setup successful"
