@@ -11,6 +11,7 @@ _empty_logging_format = "%(message)s"
 
 def getLogger(
     name: str,
+    format: str = _default_logging_format,
     empty_format: bool = False,
     level: str = "INFO",
 ) -> logging.Logger:
@@ -20,7 +21,7 @@ def getLogger(
     ch = logging.StreamHandler()
     ch.setLevel(level)
     formatter = logging.Formatter(
-        _empty_logging_format if empty_format else _default_logging_format
+        _empty_logging_format if empty_format else format
     )
     ch.setFormatter(formatter)
     logger.addHandler(ch)

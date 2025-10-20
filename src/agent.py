@@ -125,10 +125,12 @@ class AgentResponse:
         self,
         content_dct: dict,
         indent=4,
+        unicode_escape=False,
     ) -> str:
         if "text" in content_dct:
-            raw_text = content_dct["text"]
-            text = raw_text.encode().decode("unicode-escape")
+            text = content_dct["text"]
+            if unicode_escape:
+                text = text.encode().decode("unicode-escape")
             return text
 
         elif "toolUse" in content_dct:
@@ -151,6 +153,7 @@ class AgentResponse:
             name = self.tool_use_ids_names.get(toolUseId, "???")
             status = content_dct["toolResult"]["status"]
             content_dcts = content_dct["toolResult"]["content"]
+            unicode_escape = name == "clippy_tool"
 
             msg = f"Tool Result `{name}`:"
             msg += f"\n{prefix}status: {status}"
@@ -159,6 +162,7 @@ class AgentResponse:
                 inner_content = self._format_message_content_dct(
                     content_dct=inner_dct,
                     indent=2 * indent,
+                    unicode_escape=unicode_escape,
                 )
 
                 msg += f"\n{prefix}{prefix}{inner_content}"
