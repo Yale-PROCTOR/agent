@@ -1,3 +1,4 @@
+from conversation_manager import CustomSlidingWindowConversationManager
 from strands.models.openai import OpenAIModel
 from agent import BaseAgent, AgentResponse
 from func_timeout import func_timeout
@@ -44,15 +45,20 @@ class OpenAIAgent(BaseAgent):
             params=params,
         )
 
+        conversation_manager = CustomSlidingWindowConversationManager()
         agent = Agent(
             model=model,
             system_prompt=self._system_prompt,
             tools=tools,
             callback_handler=None,
+            conversation_manager=conversation_manager,
         )
 
         def query_agent(prompt):
             return agent(prompt)
+
+        def get_messages(agent):
+            return conversation_manager.removed_messages + agent.messages
 
         try:
             agent_result = func_timeout(
@@ -63,7 +69,7 @@ class OpenAIAgent(BaseAgent):
 
             return AgentResponse(
                 agent_result=agent_result,
-                session_messages=agent.messages,
+                session_messages=get_messages(agent),
                 agent_name=self.name,
             )
 
@@ -71,7 +77,7 @@ class OpenAIAgent(BaseAgent):
             logger.error(f"Exception during {self.name} query: {e}")
             return AgentResponse.create_partial_response(
                 content=str(e),
-                partial_session_messages=agent.messages,
+                partial_session_messages=get_messages(agent),
                 partial_metrics=agent.event_loop_metrics,
                 agent_name=self.name,
             )
