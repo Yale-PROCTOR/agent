@@ -12,14 +12,6 @@ export IDIOMATICITY_DIR=/usr/measure
 export EXEC_CODE_DIR=/usr/execute_code_scripts
 export CLIPPY_CONF_DIR=/usr/clippy
 
-export MNT_SOURCE_DIR=/tmp/src
-export MNT_HARNESS_SOURCE_DIR=/tmp/harness_src
-
-export MNT_BUILD_DIR=/usr/execute_code
-export MNT_HARNESS_BUILD_DIR=/usr/execute_code/build
-
-export MNT_OUT_DIR=/tmp/out
-
 
 %setup -c /bin/bash
 
@@ -84,7 +76,6 @@ export RUSTUP_HOME=/usr/local/rustup
 export PATH="${CARGO_HOME}/bin:${PATH}"
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 
-rustup default 1.87.0
 rustup component add clippy
 
 cargo install --path "${UNSAFETY_DIR}" --root "${UNSAFETY_DIR}"
