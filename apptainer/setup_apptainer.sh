@@ -1,31 +1,29 @@
+#!/bin/bash
+
+set -e
+
+REPO_URL="git@github.com:actyp/pipeline-automation.git"
 REPO_DIR="pipeline-automation"
-REPO_PATCH="pipeline-automation.patch"
 
 APPTAINER_DEF="apptainer.def"
 APPTAINER_SIF="apptainer.sif"
 APPTAINER_VENV="venv"
 APPTAINER_OVERLAY="apptainer_ext3.img"
 
-STRANDS_DIR=$(find "${APPTAINER_VENV}/lib" -type d -name strands)
-STRANDS_PATCH="strands.patch"
-
-set -e
-
 if [[ ! -d "${REPO_DIR}" ]]; then
-    git clone "git@github.com:DARPA-TRACTOR-Program/${REPO_DIR}.git"
+    git clone "${REPO_URL}"
     cd "${REPO_DIR}"
-    git apply -vvv "../${REPO_PATCH}"
+    git checkout updates
     cd ..
 else
     echo "Found ${REPO_DIR}"
+    cd "${REPO_DIR}"
+    if ! git pull | grep 'Already up to date.'; then
+        echo "Updated ${REPO_DIR}"
+        rm "${APPTAINER_SIF}"
+    fi
+    cd ..
 fi
-
-cd "${REPO_DIR}"
-if ! git diff | diff -q "../${REPO_PATCH}" -; then
-    echo "${REPO_DIR} was not patched correctly"
-    exit 1
-fi
-cd ..
 
 if [[ ! -f "${APPTAINER_SIF}" ]]; then
     apptainer build "${APPTAINER_SIF}" "${APPTAINER_DEF}"
@@ -53,6 +51,9 @@ if [[ ! -d "${APPTAINER_VENV}" ]]; then
 else
     echo "Found ${APPTAINER_VENV}"
 fi
+
+STRANDS_DIR=$(find "${APPTAINER_VENV}/lib" -type d -name strands)
+STRANDS_PATCH="strands.patch"
 
 if [[ ! -f "${STRANDS_DIR}/${STRANDS_PATCH}" ]]; then
     cp "${STRANDS_PATCH}" "${STRANDS_DIR}"
