@@ -93,7 +93,7 @@ copy_rust_project() {
     done
 }
 
-run_on() {
+run_translation() {
     postfix="${1//-/}"
     original_project_dir="${2}"
     agent_host="${3}"
@@ -102,7 +102,7 @@ run_on() {
     model_norm="${model_id//\//--}"
     model_norm="${model_norm//:/.}"
 
-    project_dir="${original_project_dir}_${model_norm}"
+    project_dir="${original_project_dir}_${model_norm}${postfix}"
     copy_rust_project "${original_project_dir}" "${project_dir}"
 
     project_name=$(basename "${original_project_dir%/translation}")
@@ -162,6 +162,65 @@ run_on() {
     esac
 }
 
-run_on "${@}"
-# run_on "-" project_dir local_openai model tool_call_parser
-# run_on "-" project_dir remote_openai model base_url
+run_idiomaticity() {
+    postfix="${1//-/}"
+    original_project_dir="${2}"
+    model_id="${3}"
+
+    model_norm="${model_id//\//--}"
+    model_norm="${model_norm//:/.}"
+
+    project_dir="${original_project_dir}_${model_norm}${postfix}"
+    out_file="${project_dir}/results/idiomaticity.json"
+
+    python3 /usr/measure/take_measurements.py \
+        --manifest "${project_dir}/Cargo.toml" \
+        --output "${out_file}" \
+        --debug \
+        --uid $(id -u) \
+        --gid $(id -g)
+}
+
+run_unsafety() {
+    postfix="${1//-/}"
+    original_project_dir="${2}"
+    model_id="${3}"
+
+    model_norm="${model_id//\//--}"
+    model_norm="${model_norm//:/.}"
+
+    project_dir="${original_project_dir}_${model_norm}${postfix}"
+    out_file="${project_dir}/results/unsafety.json"
+
+    /usr/unsafety/bin/measure_unsafety \
+        "${project_dir}" \
+        2>&1 | tee "${out_file}"
+}
+
+mode="${1}"
+case "${mode}" in
+    translation)
+        run_translation "${@:2}"
+        exit 0
+    ;;
+
+    idiomaticity)
+        run_idiomaticity "${@:2}"
+        exit 0
+    ;;
+
+    unsafety)
+        run_unsafety "${@:2}"
+        exit 0
+    ;;
+
+    *)
+        echo "Running as main"
+    ;;
+esac
+
+# main content here
+# run_translation "-" project_dir local_openai model tool_call_parser
+# run_translation "-" project_dir remote_openai model base_url
+# run_idiomaticity "-" project_dir model
+# run_unsafety "-" project_dir model
