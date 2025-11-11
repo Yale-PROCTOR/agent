@@ -1,10 +1,11 @@
-from strands.telemetry import metrics_to_string, EventLoopMetrics
-from mcp import stdio_client, StdioServerParameters
-from strands.tools.mcp import MCPClient
-from strands.agent import AgentResult
-from utils import getLogger
 from typing import Self
-import re
+
+from mcp import StdioServerParameters, stdio_client
+from strands.agent import AgentResult
+from strands.telemetry import EventLoopMetrics, metrics_to_string
+from strands.tools.mcp import MCPClient
+
+from utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -22,8 +23,6 @@ class AgentResponse:
         self.metrics = agent_result.metrics
         self.tool_use_ids_names = {}
 
-        self.answers = self._extract_answers(str(agent_result))
-
         self.trace = ""
         self.user_trace = ""
         self.assistant_trace = ""
@@ -34,9 +33,7 @@ class AgentResponse:
             start_sep, end_sep = self._get_separators(role)
             formatted_msg = self._format_message(message)
 
-            formatted_msg_with_seps = (
-                f"{start_sep}\n\n{formatted_msg}\n\n{end_sep}"
-            )
+            formatted_msg_with_seps = f"{start_sep}\n\n{formatted_msg}\n\n{end_sep}"
 
             self.trace += f"{formatted_msg_with_seps}\n\n"
             if role == "user":
@@ -70,29 +67,6 @@ class AgentResponse:
             session_messages=session_messages,
             agent_name=agent_name,
         )
-
-    def _extract_answers(self, response: str):
-        answers = []
-
-        # find shortest match with ?
-        answer_pattern = r"<answer>(.*?)</answer>"
-
-        # find longest match without ?
-        zero_eq_pattern = r"TODO"
-
-        # Search only inside answer tags
-        logger.info("Extracting answers between answer tags")
-        for xml_match in re.findall(answer_pattern, response, re.DOTALL):
-            for equation in re.findall(zero_eq_pattern, xml_match):
-                answers.append(equation)
-
-        # If no answers found, search in whole response
-        if not answers:
-            logger.info("Extracting answers from the whole response")
-            for equation in re.findall(zero_eq_pattern, response):
-                answers.append(equation)
-
-        return answers
 
     def _get_separators(
         self,
@@ -185,7 +159,6 @@ class AgentResponse:
             return f"{start_sep}\n\n{content_dct}\n\n{end_sep}"
 
     def to_string(self, with_trace: bool = True):
-        answer_str = "\n".join(self.answers)
         metrics_str = metrics_to_string(self.metrics)
         trace_str = self.trace if with_trace else "... redacted ..."
 
@@ -194,7 +167,6 @@ class AgentResponse:
             f"===Stop Reason===\n{self.stop_reason}\n\n"
             f"===Metrics===\n{metrics_str}\n\n"
             f"===Trace===\n{trace_str}\n\n"
-            f"===Answers===\n{answer_str}\n\n"
         )
 
     def get_trace(self) -> str:
@@ -205,9 +177,6 @@ class AgentResponse:
 
     def get_assistant_trace(self) -> str:
         return self.assistant_trace
-
-    def get_answers(self) -> list[str]:
-        return self.answers
 
     def get_stop_reason(self) -> str:
         return self.stop_reason
