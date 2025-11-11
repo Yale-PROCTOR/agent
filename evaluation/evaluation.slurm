@@ -105,14 +105,12 @@ run_translation() {
     project_dir="${original_project_dir}_${model_norm}${postfix}"
     copy_rust_project "${original_project_dir}" "${project_dir}"
 
-    project_name=$(basename "${original_project_dir%/translation}")
+    project_name="${original_project_dir#*Public-Tests/}"
     res_dir="results/${agent_host}/${model_norm}/${project_name}${postfix}"
     mkdir -p "${res_dir}"
 
     out_log="${res_dir}/log.out"
     err_log="${res_dir}/log.err"
-
-    pyfile="../src/translate.py"
 
     case "${agent_host}" in
         local_openai)
@@ -126,7 +124,7 @@ run_translation() {
             api_key="None"
             rest_args="${@:6}"
 
-            python3 "${pyfile}" \
+            python3 ../src/translate.py \
                 --agent_type "${agent_type}" \
                 --model_id "${model_id}" \
                 --base_url "${base_url}" \
@@ -145,7 +143,7 @@ run_translation() {
             api_key="${OPENAI_API_KEY}"
             rest_args="${@:6}"
 
-            python3 "${pyfile}" \
+            python3 ../src/translate.py \
                 --agent_type "${agent_type}" \
                 --model_id "${model_id}" \
                 --base_url "${base_url}" \
@@ -170,7 +168,10 @@ run_idiomaticity() {
     model_norm="${model_id//\//--}"
     model_norm="${model_norm//:/.}"
 
-    project_dir="${original_project_dir}_${model_norm}${postfix}"
+    model_part="_${model_norm}"
+    [[ -z "${model_norm}" ]] && model_part=""
+
+    project_dir="${original_project_dir}${model_part}${postfix}"
     out_file="${project_dir}/results/idiomaticity.json"
 
     python3 /usr/measure/take_measurements.py \
@@ -189,12 +190,26 @@ run_unsafety() {
     model_norm="${model_id//\//--}"
     model_norm="${model_norm//:/.}"
 
-    project_dir="${original_project_dir}_${model_norm}${postfix}"
+    model_part="_${model_norm}"
+    [[ -z "${model_norm}" ]] && model_part=""
+
+    project_dir="${original_project_dir}${model_part}${postfix}"
     out_file="${project_dir}/results/unsafety.json"
 
     /usr/unsafety/bin/measure_unsafety \
         "${project_dir}" \
         2>&1 | tee "${out_file}"
+}
+
+run_clippy_fix() {
+    original_project_dir="${1}"
+
+    project_dir="${original_project_dir}_clippy_fix"
+    copy_rust_project "${original_project_dir}" "${project_dir}"
+
+    python3 ../src/clippy.py \
+        --project_dir "${project_dir}" \
+        --fix
 }
 
 mode="${1}"
@@ -211,6 +226,11 @@ case "${mode}" in
 
     unsafety)
         run_unsafety "${@:2}"
+        exit 0
+    ;;
+
+    clippy_fix)
+        run_clippy_fix "${@:2}"
         exit 0
     ;;
 

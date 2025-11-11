@@ -5,7 +5,7 @@
 #SBATCH --mail-type=ALL
 
 #SBATCH --job-name=evaluation_in_apptainer
-#SBATCH --time=5:00:00
+#SBATCH --time=48:00:00
 #SBATCH --partition=gpu_h200
 #SBATCH --gpus=h200:1
 #SBATCH --mem=100G
@@ -54,6 +54,11 @@ run_idiomaticity() {
 run_unsafety() {
     project_dir="${2}"
     run_in_apptainer "${project_dir}" ./evaluation.slurm unsafety "${@}"
+}
+
+run_clippy_fix() {
+    project_dir="${1}"
+    run_in_apptainer "${project_dir}" ./evaluation.slurm clippy_fix "${@}"
 }
 
 # run_translation "-" project_dir local_openai model tool_call_parser
