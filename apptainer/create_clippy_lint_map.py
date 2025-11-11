@@ -1,6 +1,7 @@
-from bs4 import BeautifulSoup
-import requests
 import json
+
+import requests
+from bs4 import BeautifulSoup
 
 url = "https://rust-lang.github.io/rust-clippy/master/index.html"
 resp = requests.get(url)
