@@ -1,7 +1,7 @@
 from clippy import run_clippy, format
-from strands_tools import editor
 from strands.tools import tool
 from utils import getLogger
+from editor import editor
 from os import environ
 
 
@@ -42,7 +42,7 @@ def create_clippy_tool(
 
 
 def create_editor_tool():
-    environ.setdefault("BYPASS_TOOL_CONSENT", "true")
+    environ["BYPASS_TOOL_CONSENT"] = "true"
     return editor
 
 
@@ -52,4 +52,6 @@ if __name__ == "__main__":
 
     source_dir = argv[1]
     chdir(source_dir)
-    print(editor.editor(command="view", path="src/main.rs"))
+    print(editor(command="view", path="src/main.rs", view_range=[10, 20]))
+    print(editor(command="view", path="src/none.rs", view_range=[0, 5]))
+    print(editor(command="view", path="Cargo.toml"))
