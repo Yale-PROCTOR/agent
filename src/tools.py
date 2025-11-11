@@ -1,9 +1,10 @@
-from clippy import run_clippy, format
-from strands.tools import tool
-from utils import getLogger
-from editor import editor
 from os import environ
 
+from strands.tools import tool
+
+from clippy import format, run_clippy
+from editor import editor
+from utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -47,8 +48,8 @@ def create_editor_tool():
 
 
 if __name__ == "__main__":
-    from sys import argv
     from os import chdir
+    from sys import argv
 
     source_dir = argv[1]
     chdir(source_dir)

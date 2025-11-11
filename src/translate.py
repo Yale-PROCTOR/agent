@@ -1,14 +1,15 @@
-from tools import create_clippy_tool, create_editor_tool
-from clippy import run_clippy, format, rustup_add_clippy
-from openai_agent import OpenAIAgent
-from contextlib import ExitStack
-from os import environ, chdir
-from utils import getLogger
-from agent import BaseAgent
-from pathlib import Path
-from time import time
 import argparse
 import json
+from contextlib import ExitStack
+from os import chdir, environ
+from pathlib import Path
+from time import time
+
+from agent import BaseAgent
+from clippy import format, run_clippy, rustup_add_clippy
+from openai_agent import OpenAIAgent
+from tools import create_clippy_tool, create_editor_tool
+from utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -165,7 +166,7 @@ def get_parser():
         nargs="*",
         default=[],
         help="specify which mcp tools to use, "
-             f"available: {list(BaseAgent.mcp_clients.keys())}",
+        f"available: {list(BaseAgent.mcp_clients.keys())}",
     )
 
     return parser

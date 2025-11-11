@@ -1,16 +1,15 @@
-from strands.types.exceptions import ContextWindowOverflowException
-from strands.agent import SlidingWindowConversationManager
 from typing import Any, Optional, override
-from strands.agent import Agent
+
+from strands.agent import Agent, SlidingWindowConversationManager
+from strands.types.exceptions import ContextWindowOverflowException
+
 from utils import getLogger
 
 logger = getLogger(__name__)
 
 
 class CustomSlidingWindowConversationManager(SlidingWindowConversationManager):
-    def __init__(
-        self, window_size: int = 20, should_truncate_results: bool = True
-    ):
+    def __init__(self, window_size: int = 20, should_truncate_results: bool = True):
         super().__init__(window_size, should_truncate_results)
         self.removed_messages = []
 
@@ -24,9 +23,11 @@ class CustomSlidingWindowConversationManager(SlidingWindowConversationManager):
         if len(messages) > self.window_size:
             trim_index = len(messages) - self.window_size
 
-        logger.info(f"reduce context: "
-                    f"initial trim_index: {trim_index} | "
-                    f"initial msgs: {len(messages)}")
+        logger.info(
+            f"reduce context: "
+            f"initial trim_index: {trim_index} | "
+            f"initial msgs: {len(messages)}"
+        )
 
         # Find the next valid trim_index
         while trim_index < len(messages):
@@ -66,6 +67,8 @@ class CustomSlidingWindowConversationManager(SlidingWindowConversationManager):
         self.removed_messages += messages[:trim_index]
         messages[:] = messages[trim_index:]
 
-        logger.info(f"reduce context: "
-                    f"final trim_index: {trim_index} | "
-                    f"final msgs: {len(messages)}")
+        logger.info(
+            f"reduce context: "
+            f"final trim_index: {trim_index} | "
+            f"final msgs: {len(messages)}"
+        )

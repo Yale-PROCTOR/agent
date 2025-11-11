@@ -1,8 +1,9 @@
-from conversation_manager import CustomSlidingWindowConversationManager
-from strands.models.openai import OpenAIModel
-from agent import BaseAgent, AgentResponse
 from func_timeout import func_timeout
 from strands.agent import Agent
+from strands.models.openai import OpenAIModel
+
+from agent import AgentResponse, BaseAgent
+from conversation_manager import CustomSlidingWindowConversationManager
 from utils import getLogger
 
 logger = getLogger(__name__)
@@ -21,9 +22,7 @@ class OpenAIAgent(BaseAgent):
         self.base_url = base_url
         self.api_key = api_key
 
-        logger.info(
-            f"Initializing {self.name}: {self.model_id} @ {self.base_url}"
-        )
+        logger.info(f"Initializing {self.name}: {self.model_id} @ {self.base_url}")
 
     def query(
         self,
@@ -64,7 +63,7 @@ class OpenAIAgent(BaseAgent):
             agent_result = func_timeout(
                 timeout=timeout_sec,
                 func=query_agent,
-                args=(prompt,)
+                args=(prompt,),
             )
 
             return AgentResponse(

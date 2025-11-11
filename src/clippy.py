@@ -1,8 +1,9 @@
-from utils import getLogger, setLevel
-import subprocess
 import argparse
 import json
 import os
+import subprocess
+
+from utils import getLogger, setLevel
 
 logger = getLogger(__name__)
 

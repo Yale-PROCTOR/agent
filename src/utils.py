@@ -1,11 +1,10 @@
-from func_timeout import func_timeout, FunctionTimedOut
-from typing import Optional
-from pathlib import Path
 import logging
+from pathlib import Path
+from typing import Optional
 
-_default_logging_format = (
-    "%(asctime)s [%(levelname)s] (%(process)d): %(message)s"
-)
+from func_timeout import FunctionTimedOut, func_timeout
+
+_default_logging_format = "%(asctime)s [%(levelname)s] (%(process)d): %(message)s"
 _empty_logging_format = "%(message)s"
 
 
@@ -20,9 +19,7 @@ def getLogger(
 
     ch = logging.StreamHandler()
     ch.setLevel(level)
-    formatter = logging.Formatter(
-        _empty_logging_format if empty_format else format
-    )
+    formatter = logging.Formatter(_empty_logging_format if empty_format else format)
     ch.setFormatter(formatter)
     logger.addHandler(ch)
 
