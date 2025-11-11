@@ -86,7 +86,7 @@ def translate(
                 mcp_tools = mcp_client.list_tools_sync()
                 tools.extend(mcp_tools)
 
-            response = agent.query(prompt, tools)
+            response = agent.query(prompt, tools, temperature=0)
 
         logger.info(response.to_string(with_trace=False))
 
@@ -163,8 +163,9 @@ def get_parser():
     parser.add_argument(
         "--mcp_tools",
         nargs="*",
-        default=list(BaseAgent.mcp_clients.keys()),
-        help="specify which mcp tools to use",
+        default=[],
+        help="specify which mcp tools to use, "
+             f"available: {list(BaseAgent.mcp_clients.keys())}",
     )
 
     return parser
