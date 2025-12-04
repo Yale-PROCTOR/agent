@@ -19,7 +19,7 @@ available_port() {
     last_port=8100
 
     for port in $(seq "${first_port}" "${last_port}"); do
-        if ! $( (echo >"/dev/tcp/localhost/${port}") > /dev/null 2>&1 ); then
+        if ! (echo >"/dev/tcp/localhost/${port}") >/dev/null 2>&1; then
             echo "${port}"
             return 0
         fi
@@ -50,14 +50,13 @@ start_vllm() {
         --max_model_len "${max_model_len}" \
         --enable-auto-tool-choice --tool-call-parser "${tool_call_parser}" \
         "${model_id}" \
-        > "${vllm_log}" 2>&1 &
+        >"${vllm_log}" 2>&1 &
 
     VLLM_PID=$!
 
     # wait for the vllm server to connect
-    until $(nc -z "${host}" "${port}" 2> /dev/null)
-    do
-        if ! $(kill -0 "${VLLM_PID}" 2> /dev/null); then
+    until nc -z "${host}" "${port}" 2>/dev/null; do
+        if ! kill -0 "${VLLM_PID}" 2>/dev/null; then
             echo "vllm terminated abruptly"
             exit 1
         else
@@ -88,9 +87,10 @@ copy_rust_project() {
     dest_dir="${2}"
     mkdir -p "${dest_dir}"
 
-    for item in $(ls -A -I "target" "${source_dir}"); do
-        cp -r "${source_dir}/${item}" "${dest_dir}"
-    done
+    find "${source_dir}" -mindepth 1 -maxdepth 1 -name "target" -prune -o -print0 |
+        while IFS= read -r -d $'\0' item; do
+            cp -r "${item}" "${dest_dir}"
+        done
 }
 
 run_translation() {
@@ -113,49 +113,49 @@ run_translation() {
     err_log="${res_dir}/log.err"
 
     case "${agent_host}" in
-        local_openai)
-            tool_call_parser="${5}"
-            port=$(available_port)
-            start_vllm "${res_dir}" "${port}" "${model_id}" "${tool_call_parser}"
-            VLLM_PID=$!
+    local_openai)
+        tool_call_parser="${5}"
+        port=$(available_port)
+        start_vllm "${res_dir}" "${port}" "${model_id}" "${tool_call_parser}"
+        VLLM_PID=$!
 
-            agent_type="openai"
-            base_url="http://localhost:${port}/v1"
-            api_key="None"
-            rest_args="${@:6}"
+        agent_type="openai"
+        base_url="http://localhost:${port}/v1"
+        api_key="None"
+        rest_args=("${@:6}")
 
-            python3 ../src/translate.py \
-                --agent_type "${agent_type}" \
-                --model_id "${model_id}" \
-                --base_url "${base_url}" \
-                --api_key "${api_key}" \
-                --project_dir "${project_dir}" \
-                --res_dir "${res_dir}" \
-                ${rest_args} \
-                > "${out_log}" 2> "${err_log}"
+        python3 ../src/translate.py \
+            --agent_type "${agent_type}" \
+            --model_id "${model_id}" \
+            --base_url "${base_url}" \
+            --api_key "${api_key}" \
+            --project_dir "${project_dir}" \
+            --res_dir "${res_dir}" \
+            "${rest_args[@]}" \
+            >"${out_log}" 2>"${err_log}"
 
-            stop_vllm "${VLLM_PID}"
+        stop_vllm "${VLLM_PID}"
         ;;
 
-        remote_openai)
-            agent_type="openai"
-            base_url="${5}"
-            api_key="${OPENAI_API_KEY}"
-            rest_args="${@:6}"
+    remote_openai)
+        agent_type="openai"
+        base_url="${5}"
+        api_key="${OPENAI_API_KEY}"
+        rest_args=("${@:6}")
 
-            python3 ../src/translate.py \
-                --agent_type "${agent_type}" \
-                --model_id "${model_id}" \
-                --base_url "${base_url}" \
-                --api_key "${api_key}" \
-                --project_dir "${project_dir}" \
-                --res_dir "${res_dir}" \
-                ${rest_args} \
-                > "${out_log}" 2> "${err_log}"
+        python3 ../src/translate.py \
+            --agent_type "${agent_type}" \
+            --model_id "${model_id}" \
+            --base_url "${base_url}" \
+            --api_key "${api_key}" \
+            --project_dir "${project_dir}" \
+            --res_dir "${res_dir}" \
+            "${rest_args[@]}" \
+            >"${out_log}" 2>"${err_log}"
         ;;
 
-        *)
-            echo "Unsupported agent host: ${agent_host}"
+    *)
+        echo "Unsupported agent host: ${agent_host}"
         ;;
     esac
 }
@@ -174,12 +174,12 @@ run_idiomaticity() {
     project_dir="${original_project_dir}${model_part}${postfix}"
     out_file="${project_dir}/results/idiomaticity.json"
 
-    python3 /usr/measure/take_measurements.py \
+    measure_idiomaticity \
         --manifest "${project_dir}/Cargo.toml" \
         --output "${out_file}" \
         --debug \
-        --uid $(id -u) \
-        --gid $(id -g)
+        --uid "$(id -u)" \
+        --gid "$(id -g)"
 }
 
 run_unsafety() {
@@ -196,46 +196,76 @@ run_unsafety() {
     project_dir="${original_project_dir}${model_part}${postfix}"
     out_file="${project_dir}/results/unsafety.json"
 
-    /usr/unsafety/bin/measure_unsafety \
+    measure_unsafety \
         "${project_dir}" \
         2>&1 | tee "${out_file}"
 }
 
-run_clippy_fix() {
-    original_project_dir="${1}"
+run_tests() {
+    postfix="${1//-/}"
+    original_project_dir="${2}"
+    model_id="${3}"
 
-    project_dir="${original_project_dir}_clippy_fix"
+    model_norm="${model_id//\//--}"
+    model_norm="${model_norm//:/.}"
+
+    model_part="_${model_norm}"
+    [[ -z "${model_norm}" ]] && model_part=""
+
+    project_dir="${original_project_dir}${model_part}${postfix}"
+
+    python3 ../src/tests.py --project_dir "${project_dir}"
+}
+
+run_clippy_fix() {
+    postfix="${1//-/}"
+    original_project_dir="${2}"
+    tag="_clippy_fix"
+
+    project_dir="${original_project_dir}${tag}${postfix}"
     copy_rust_project "${original_project_dir}" "${project_dir}"
 
-    python3 ../src/clippy.py \
-        --project_dir "${project_dir}" \
-        --fix
+    echo "Running clippy --fix in ${project_dir}"
+    while cargo clippy \
+        --fix \
+        --allow-no-vcs \
+        --allow-dirty \
+        --manifest-path "${project_dir}/Cargo.toml" 2>&1 |
+        tee /dev/tty |
+        grep -q "run \`cargo clippy --fix"; do
+        echo "Running nested clippy --fix"
+    done
 }
 
 mode="${1}"
 case "${mode}" in
-    translation)
-        run_translation "${@:2}"
-        exit 0
+translation)
+    run_translation "${@:2}"
+    exit 0
     ;;
 
-    idiomaticity)
-        run_idiomaticity "${@:2}"
-        exit 0
+idiomaticity)
+    run_idiomaticity "${@:2}"
+    exit 0
     ;;
 
-    unsafety)
-        run_unsafety "${@:2}"
-        exit 0
+unsafety)
+    run_unsafety "${@:2}"
+    exit 0
     ;;
 
-    clippy_fix)
-        run_clippy_fix "${@:2}"
-        exit 0
+tests)
+    run_tests "${@:2}"
+    exit 0
     ;;
 
-    *)
-        echo "Running as main"
+clippy_fix)
+    run_clippy_fix "${@:2}"
+    exit 0
+    ;;
+
+*)
+    echo "Running as main"
     ;;
 esac
 
@@ -244,3 +274,5 @@ esac
 # run_translation "-" project_dir remote_openai model base_url
 # run_idiomaticity "-" project_dir model
 # run_unsafety "-" project_dir model
+# run_tests "-" project_dir model
+# run_clippy_fix "-" project_dir
