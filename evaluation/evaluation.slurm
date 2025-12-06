@@ -12,7 +12,7 @@
 #SBATCH --cpus-per-task=2
 
 export TOKENIZERS_PARALLELISM=true
-export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export PYTORCH_ALLOC_CONF=expandable_segments:True
 
 available_port() {
     first_port=8000
@@ -50,13 +50,13 @@ start_vllm() {
         --max_model_len "${max_model_len}" \
         --enable-auto-tool-choice --tool-call-parser "${tool_call_parser}" \
         "${model_id}" \
-        >"${vllm_log}" 2>&1 &
+        &>"${vllm_log}" &
 
     VLLM_PID=$!
 
     # wait for the vllm server to connect
-    until nc -z "${host}" "${port}" 2>/dev/null; do
-        if ! kill -0 "${VLLM_PID}" 2>/dev/null; then
+    until nc -z "${host}" "${port}" &>/dev/null; do
+        if ! kill -0 "${VLLM_PID}" &>/dev/null; then
             echo "vllm terminated abruptly"
             exit 1
         else
@@ -214,7 +214,7 @@ run_tests() {
 
     project_dir="${original_project_dir}${model_part}${postfix}"
 
-    python3 ../src/tests.py --project_dir "${project_dir}"
+    python3 ../src/tests.py "${project_dir}"
 }
 
 run_clippy_fix() {
