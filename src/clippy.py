@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 
+from strands.tools import tool
+
 from utils import getLogger, setLevel
 
 logger = getLogger(__name__)
@@ -24,7 +26,7 @@ def rustup_add_clippy(timeout: int = 300):
         logger.error(f"stderr: {e.stderr}")
 
 
-def format(dct: dict):
+def format(dct: dict) -> str:
     res = ""
     idx = 1
 
@@ -163,18 +165,50 @@ def run_clippy(
 
     except Exception as e:
         logger.error("Exception occured during clippy", exc_info=e)
-        return collect_lints(e.stdout), str(e)
+        return {}, str(e)
+
+
+def create_clippy_tool(
+    lint_to_group_dct: dict,
+    timeout: int,
+):
+    @tool
+    def clippy_tool() -> tuple[str, str]:
+        """
+        Run clippy on the current Rust project.
+
+        Use this tool to check for remaining lints and compilation errors.
+
+        By default, clippy uses the Rust compiler to compile the project,
+        which means that rustc errors are included in the output as well.
+
+        Returns:
+            A tuple of two strings:
+                1) A string with all the rustc error messages and clippy lints.
+                The messages are numbered and tagged in the following format:
+                    - for rustc:  [rustc][level][code]
+                    - for clippy: [clippy][group][lint]
+                They also contain the specific file and lines that you can
+                use to focus on the specific code fragments.
+
+                2) An optional error message indicating that the clippy
+                invocation went wrong. If it is present, it provides useful
+                information about the error.
+        """
+        dct, err = run_clippy(lint_to_group_dct, timeout)
+        return format(dct), err
+
+    return clippy_tool
 
 
 def get_parser():
     parser = argparse.ArgumentParser(
-        usage="%(prog)s [options]",
+        usage="%(prog)s [options] project_dir",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
     parser.add_argument(
-        "--project_dir",
-        required=True,
+        "project_dir",
         type=str,
         help="the directory of the Rust project",
     )
@@ -222,4 +256,4 @@ if __name__ == "__main__":
         fix=args.fix,
     )
 
-    logger.info(f"\ndct:\n{format(dct)}\nerror:\n{error}")
+    print(f"\ndct:\n{format(dct)}\nerror:\n{error}")

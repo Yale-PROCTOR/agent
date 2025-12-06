@@ -207,6 +207,18 @@ to be resolved. Your role is to try to resolve as many clippy lints as
 possible by rewriting only the necessary parts of the source code."""
 
     custom_tool_prompts = {
+        "compile_tool": (
+            """\
+    - Use the `compile_tool` in order to find the remaining rustc warnings and
+    errors that need to be resolved. The goal is to resolve all of them.
+
+    - Most times, the rustc issues are the same reported using the `clippy_tool`,
+    because they both use `rustc` internally. Thus, there is no need to use the
+    `compile_tool` excessively.
+
+    - However, it is important in the end always to invoke the `compile_tool` one
+    last time, in order to verify that there are no other errors left."""
+        ),
         "clippy_tool": (
             """\
     - Use the `clippy_tool` in order to find the remaining lints that
@@ -219,14 +231,26 @@ possible by rewriting only the necessary parts of the source code."""
     - In the end, always invoke the `clippy_tool` one last time, in order
     to verify that there are no other errors or lints left to be resolved."""
         ),
-        "editor": (
+        "tests_tool": (
             """\
-    - Use the `editor` tool to make the appropriate changes in the
-    source code files. Usually the files that need change will be in
-    the `src` directory.
+    - Use the `tests_tool` in the beginning in order to check if there are
+    any incorrect test cases. If there are, then you do not have to
+    resolve them, because they are inherent to the initial project state.
+
+    - Use the `tests_tool` in order to check that the end-to-end
+    tests pass. In case you make a change that breaks an already passing test,
+    then refine your changes until the test succeeds.
+
+    - In the end, always invoke the `tests_tool` one last time, in order
+    to verify that there are no additional failing tests."""
+        ),
+        "editor_tool": (
+            """\
+    - Use the `editor_tool` to make the appropriate changes in the
+    source code files. The files that need change are in the `src` directory.
 
     - Since the current working directory contains the project, the path
-    arguments to the `editor` tool should start with nothing or `./`.
+    arguments to the `editor_tool` should start with nothing or `./`.
     For example use either `src/main.rs` or `./src/main.rs`. Do not use a
     leading `/`, because it changes the project directory.
 
@@ -235,12 +259,13 @@ possible by rewriting only the necessary parts of the source code."""
     lint refers to file `src/main.rs` at line `42` and column `17`.
     Additionally, notice the code snippets that are provided, since these
     provide more information about the surrounding context of the lint.
-    Use these instead of making redundant calls to the `editor` tool to view
+    Use these instead of making redundant calls to the `editor_tool` to view
     the same snippets or find the line number of specific content.
 
     - If one of your changes introduce any unexpected errors or lints,
     you **should use** the `undo_edit` command to undo the last change
-    you made, instead of trying to fix that.
+    you made, instead of trying to fix that. Be careful, however, because
+    the `undo_edit` command undoes only your last change and not any past change.
     """
         ),
     }

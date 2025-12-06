@@ -6,9 +6,11 @@ from pathlib import Path
 from time import time
 
 from agent import BaseAgent
-from clippy import format, run_clippy, rustup_add_clippy
+from clippy import create_clippy_tool, format, run_clippy, rustup_add_clippy
+from compile import create_compile_tool
+from editor import create_editor_tool
 from openai_agent import OpenAIAgent
-from tools import create_clippy_tool, create_editor_tool
+from tests import create_tests_tool
 from utils import getLogger
 
 logger = getLogger(__name__)
@@ -21,6 +23,7 @@ def translate(
     lint_to_group_dct: dict,
     custom_tools: list[str],
     mcp_tools: list[str],
+    release: bool = True,
     timeout: int = 300,
 ):
     llm_out = res_dir / "llm_response.txt"
@@ -30,11 +33,18 @@ def translate(
     rustup_add_clippy()
 
     available_tools = {
+        "compile_tool": create_compile_tool(
+            release,
+            timeout,
+        ),
         "clippy_tool": create_clippy_tool(
             lint_to_group_dct,
             timeout,
         ),
-        "editor": create_editor_tool(),
+        "tests_tool": create_tests_tool(
+            timeout,
+        ),
+        "editor_tool": create_editor_tool(),
     }
 
     tools = []
