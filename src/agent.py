@@ -206,6 +206,7 @@ The Clippy tool is responsible for providing the necessary lints that need
 to be resolved. Your role is to try to resolve as many clippy lints as
 possible by rewriting only the necessary parts of the source code."""
 
+    # include indenting
     custom_tool_prompts = {
         "compile_tool": (
             """\
@@ -270,28 +271,23 @@ possible by rewriting only the necessary parts of the source code."""
         ),
     }
 
-    def create_prompt_from_lints(
-        self,
-        initial_lints: str,
-        custom_tool_names: list[str],
-    ):
-        def prompt_from_tool_names(tool_names):
-            if not custom_tool_names:
-                return ""
+    def prompt_from_tool_names(self, tool_names):
+        if not tool_names:
+            return ""
 
-            available_tools = list(self.custom_tool_prompts.keys())
-            tool_prompts = ""
+        available_tools = list(self.custom_tool_prompts.keys())
+        tool_prompts = ""
 
-            for name in tool_names:
-                if name not in available_tools:
-                    logger.warning(f"Provided unavailable tool: {name}")
-                else:
-                    tool_prompts += f"{self.custom_tool_prompts[name]}\n"
+        for name in tool_names:
+            if name not in available_tools:
+                logger.warning(f"Provided unavailable tool: {name}")
+            else:
+                tool_prompts += f"{self.custom_tool_prompts[name]}\n"
 
-            if not tool_prompts:
-                return ""
+        if not tool_prompts:
+            return ""
 
-            return f"""\
+        return f"""\
 <tool_usage>
 You are given a series of tools, which you can use to aid
 your repair. You can call them as many times as you want.
@@ -299,6 +295,10 @@ Perform the repair according to the following instructions:
 {tool_prompts}
 </tool_usage>"""
 
+    def create_prompt(
+        self,
+        custom_tool_names: list[str],
+    ):
         # whole prompt
         return f"""\
 <instructions>
@@ -309,7 +309,7 @@ lints that clippy provides, thus improving the idiomaticity of the
 Rust code.
 </instructions>
 
-{prompt_from_tool_names(custom_tool_names)}
+{self.prompt_from_tool_names(custom_tool_names)}
 
 <examples>
 
@@ -347,11 +347,7 @@ before the function signature!
 </examples>
 
 <instructions>
-The initial clippy response is following, so start resolving those
-errors and lints first:
-
-{initial_lints}
-
+Start using the tools and resolve the errors.
 </instructions>"""
 
     def query(

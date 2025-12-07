@@ -6,7 +6,7 @@ from pathlib import Path
 from time import time
 
 from agent import BaseAgent
-from clippy import create_clippy_tool, format, run_clippy, rustup_add_clippy
+from clippy import create_clippy_tool, run_clippy, rustup_add_clippy
 from compile import create_compile_tool
 from editor import create_editor_tool
 from openai_agent import OpenAIAgent
@@ -79,13 +79,8 @@ def translate(
     elif not initial_lints_dct:
         logger.info("Initial clippy fix resolved everything")
         return
-    else:
-        initial_lints = format(initial_lints_dct)
 
-    prompt = agent.create_prompt_from_lints(
-        initial_lints,
-        custom_tool_names,
-    )
+    prompt = agent.create_prompt(custom_tool_names)
 
     logger.info(f"Starting {project_id}")
     try:
