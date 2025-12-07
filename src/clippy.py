@@ -5,7 +5,7 @@ import subprocess
 
 from strands.tools import tool
 
-from utils import getLogger, setLevel
+from utils import format_pair, getLogger, setLevel
 
 logger = getLogger(__name__)
 
@@ -38,7 +38,7 @@ def format(dct: dict) -> str:
                     res += f"{idx}) [{key_0}][{key_1}][{key_2}]\n{content}\n\n"
                     idx += 1
 
-    return res
+    return res.encode().decode("unicode-escape")
 
 
 def run_clippy(
@@ -251,9 +251,10 @@ if __name__ == "__main__":
     chdir(args.project_dir)
     rustup_add_clippy()
 
-    dct, error = run_clippy(
+    dct, err = run_clippy(
         lint_to_group_dct=lint_to_group_dct,
         fix=args.fix,
     )
 
-    print(f"\ndct:\n{format(dct)}\nerror:\n{error}")
+    pair = (format(dct), err)
+    print(format_pair(pair))

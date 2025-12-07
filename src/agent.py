@@ -127,7 +127,7 @@ class AgentResponse:
             name = self.tool_use_ids_names.get(toolUseId, "???")
             status = content_dct["toolResult"]["status"]
             content_dcts = content_dct["toolResult"]["content"]
-            unicode_escape = name == "clippy_tool"
+            unicode_escape = name in ["compile_tool", "clippy_tool", "tests_tool"]
 
             msg = f"Tool Result `{name}`:"
             msg += f"\n{prefix}status: {status}"

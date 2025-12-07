@@ -2,22 +2,27 @@ import argparse
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 from bs4 import BeautifulSoup
 from strands.tools import tool
 
-from utils import getLogger, setLevel
+from utils import format_pair, getLogger, setLevel
 
 logger = getLogger(__name__)
 
 
 def format(dct: dict) -> str:
     res = json.dumps(dct, indent=2)
-    res = res.encode().decode("unicode-escape")
-    return res
+    return res.encode().decode("unicode-escape")
 
 
 def parse_xml(xml_path: str, test_vectors_path: str) -> dict[str, any]:
+    xml_path = Path(xml_path)
+
+    if not xml_path.exists():
+        return {"error": f"File not found: {xml_path}"}
+
     with open(xml_path, "rt") as fp:
         xmlsoup = BeautifulSoup(fp, "xml")
 
@@ -89,11 +94,14 @@ def run_tests(timeout: int = 300) -> tuple[dict[str, any], str]:
 
     except subprocess.CalledProcessError as e:
         logger.warning(f"run_tests terminated with return code: {e.returncode}")
-        return e.stdout, str(e.stderr.strip())
+        return {"stdout": e.stdout}, str(e.stderr.strip())
 
     except Exception as e:
         logger.error("Exception occured during run_tests", exc_info=e)
         return {}, str(e)
+
+    finally:
+        Path(res_xml).unlink(missing_ok=True)
 
 
 def create_tests_tool(
@@ -157,6 +165,7 @@ if __name__ == "__main__":
 
     chdir(args.project_dir)
 
-    dct, error = run_tests()
+    dct, err = run_tests()
 
-    print(f"\ndct:\n{format(dct)}\nerror:\n{error}")
+    pair = (format(dct), err)
+    print(format_pair(pair))

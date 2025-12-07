@@ -58,6 +58,10 @@ def removeFileHandler(logger: logging.Logger, handler: logging.Handler):
 logger = getLogger(__name__)
 
 
+def format_pair(pair: tuple) -> str:
+    return str(pair).encode().decode("unicode-escape")
+
+
 class TimeoutFunction:
     @staticmethod
     def call_for(
