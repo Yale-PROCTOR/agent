@@ -63,12 +63,12 @@ def validate_pattern(pattern: str) -> bool:
 
 
 def format_dir_tree(path: Path) -> str:
-    items = [item.name for item in path.rglob("*") if item.is_file()]
+    items = [str(item.relative_to(path)) for item in path.rglob("*") if item.is_file()]
     return "\n".join(items)
 
 
 @tool
-def editor(
+def editor_tool(
     command: str,
     path: str,
     file_text: Optional[str] = None,
@@ -444,7 +444,7 @@ def editor(
 
 def create_editor_tool():
     os.environ["BYPASS_TOOL_CONSENT"] = "true"
-    return editor
+    return editor_tool
 
 
 if __name__ == "__main__":
@@ -453,6 +453,26 @@ if __name__ == "__main__":
     source_dir = argv[1]
     os.chdir(source_dir)
 
-    print(editor(command="view", path="src/main.rs", view_range=[10, 20]))
-    print(editor(command="view", path="src/none.rs", view_range=[0, 5]))
-    print(editor(command="view", path="Cargo.toml"))
+    def format_print(title, dct):
+        dct_str = str(dct).encode().decode("unicode-escape")
+        print(f"{title}\n{dct_str}\n\n")
+
+    format_print(
+        "view src",
+        editor_tool(command="view", path="src", view_range=[10, 20]),
+    )
+
+    format_print(
+        "view src/main.rs",
+        editor_tool(command="view", path="src/main.rs", view_range=[10, 20]),
+    )
+
+    format_print(
+        "view src/none.rs",
+        editor_tool(command="view", path="src/none.rs", view_range=[0, 5]),
+    )
+
+    format_print(
+        "view Cargo.toml",
+        editor_tool(command="view", path="Cargo.toml"),
+    )
