@@ -213,8 +213,9 @@ run_tests() {
     [[ -z "${model_norm}" ]] && model_part=""
 
     project_dir="${original_project_dir}${model_part}${postfix}"
+    tests_xml="${project_dir}/results/tests.xml"
 
-    python3 ../src/tests.py "${project_dir}"
+    run_tests "${project_dir}" "${tests_xml}" --verbose
 }
 
 run_clippy_fix() {

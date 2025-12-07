@@ -23,25 +23,33 @@ run_in_apptainer() {
 
     code_dir="$(dirname "$(pwd -P)")"
 
-    HOME_CACHE="${HOME}/.cache"
+    TMP_DIR="/tmp"
+    VAR_TMP_DIR="/var/tmp"
     HF_HOME="$(realpath "${HF_HOME}")"
+    VLLM_CACHE_ROOT="$(realpath "${VLLM_CACHE_ROOT}")"
+    VLLM_CONFIG_ROOT="$(realpath "${VLLM_CONFIG_ROOT}")"
 
     apptainer_venv="${code_dir}/apptainer/venv"
     apptainer_sif="${code_dir}/apptainer/apptainer.sif"
     apptainer_overlay="${code_dir}/apptainer/apptainer_ext3.img"
 
     script="
-        export HF_HOME=${HF_HOME}
         source ${apptainer_venv}/bin/activate
-        ${*:2}
+        ${@:2}
     "
 
     apptainer exec \
         --nv \
         --overlay "${apptainer_overlay}" \
         --containall \
-        --bind "${HOME_CACHE}" \
+        --bind "${TMP_DIR}" \
+        --bind "${VAR_TMP_DIR}" \
         --bind "${HF_HOME}" \
+        --env HF_HOME="${HF_HOME}" \
+        --bind "${VLLM_CACHE_ROOT}" \
+        --env VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT}" \
+        --bind "${VLLM_CONFIG_ROOT}" \
+        --env VLLM_CONFIG_ROOT="${VLLM_CONFIG_ROOT}" \
         --bind "${code_dir}" \
         --bind "${root_dir}" \
         --bind "${source_dir_dir}" \
