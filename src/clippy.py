@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 
 from strands.tools import tool
@@ -65,6 +66,18 @@ def run_clippy(
     }
     """
 
+    def process_rendered(msg: str) -> str:
+        pats = [
+            r"^\s* = help:.*?(\n|$)",
+            r"^\s* = note:.*?(\n|$)",
+        ]
+        new_msg = msg
+
+        for pat in pats:
+            new_msg = re.sub(pat, "", new_msg, flags=re.MULTILINE)
+
+        return new_msg
+
     def collect_lints(out_channel: str) -> dict:
         rustc_msgs = {}
         clippy_msgs = {}
@@ -93,7 +106,7 @@ def run_clippy(
                 f"> kind: {kind}\n"
             )
 
-            info_dct = {"rendered": rendered}
+            info_dct = {"rendered": process_rendered(rendered)}
 
             if kind.startswith("clippy::"):
                 lint = kind.removeprefix("clippy::")
