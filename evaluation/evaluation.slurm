@@ -201,7 +201,7 @@ run_unsafety() {
         2>&1 | tee "${out_file}"
 }
 
-run_tests() {
+run_tests_f() {
     postfix="${1//-/}"
     original_project_dir="${2}"
     model_id="${3}"
@@ -256,7 +256,7 @@ unsafety)
     ;;
 
 tests)
-    run_tests "${@:2}"
+    run_tests_f "${@:2}"
     exit 0
     ;;
 
