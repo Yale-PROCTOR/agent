@@ -89,6 +89,7 @@ def editor_tool(
     IMPORTANT ERROR PREVENTION:
     1. Command-Specific Requirements:
        - insert command: BOTH new_str AND insert_line REQUIRED
+       - insert_fun_doc command: BOTH new_str AND insert_line REQUIRED
        - str_replace: Both old_str and new_str are required
        - pattern_replace: Both pattern and new_str required
        - insert: Both new_str and insert_line required
@@ -115,43 +116,59 @@ def editor_tool(
        - Supports finding insertion points by line number or search text
        - Shows context around insertion point
 
-    5. find_line:
+    5. insert_fun_doc:
+       - Inserts a function doc comment
+       - Requires `new_str` to be the doc comment to be inserted
+       - Requires `insert_line` to be the function signature to be searched
+       - Places the doc comment on top of the function signature
+
+    6. find_line:
        - Finds line numbers matching search text
        - Supports fuzzy matching for flexible searches
        - Shows context around found line
 
-    6. undo_edit:
+    7. undo_edit:
        - Reverts to the most recent backup
        - Removes the backup file after restoration
        - Updates content cache with restored version
 
     Args:
-        command: The commands to run: `view`, `str_replace`, `pattern_replace`,
-                 `insert`, `find_line`, `undo_edit`.
+        command:
+            The commands to run: `view`, `str_replace`, `pattern_replace`, `insert`,
+            `insert_fun_doc`, `find_line`, `undo_edit`.
 
-        path: Absolute path to file or directory, e.g. `/repo/file.py` or
-              `/repo`. User paths with tilde (~) are automatically expanded.
+        path:
+            Absolute path to file or directory, e.g. `/repo/file.py` or
+            `/repo`. User paths with tilde (~) are automatically expanded.
 
-        insert_line: Required parameter of `insert` command. The `new_str`
-                     will be inserted AFTER the line `insert_line` of `path`.
-                     `insert_line` can be an integer or a string.
+        insert_line:
+            Required parameter of `insert` command: The `new_str`
+            will be inserted AFTER the line `insert_line` of `path`.
+            `insert_line` can be an integer or a string. Also, required
+            parameter of `insert_fun_doc` command, which should only
+            be the function signature string.
 
-        new_str: Required parameter containing the new string for
-                 `str_replace`, `pattern_replace` or `insert` commands.
+        new_str:
+            Required parameter containing the new string for `str_replace`,
+            `pattern_replace`, `insert`, or `insert_fun_doc` commands.
 
-        old_str: Required parameter of `str_replace` command containing the
-                 exact string to replace.
+        old_str:
+            Required parameter of `str_replace` command containing the
+            exact string to replace.
 
-        pattern: Required parameter of `pattern_replace` command containing
-                 the regex pattern to match.
+        pattern:
+            Required parameter of `pattern_replace` command containing the regex
+            pattern to match.
 
-        search_text: Text to search for in `find_line` command.
-                     Supports fuzzy matching.
+        search_text:
+            Text to search for in `find_line` command. Supports fuzzy matching.
 
-        fuzzy: Enable fuzzy matching for `find_line` command.
+        fuzzy:
+            Enable fuzzy matching for `find_line` command.
 
-        view_range: Optional parameter of `view` command when path is a file.
-                    Line range to show [start, end]. Supports negative indices.
+        view_range:
+            Optional parameter of `view` command when path is a file.
+            Line range to show [start, end]. Supports negative indices.
 
     Returns:
         Dict containing status and response content in the format:
@@ -165,26 +182,56 @@ def editor_tool(
 
     Examples:
         1. View a file from line 10 up to line 20:
-           editor(command="view", path="/path/to/file.py", view_range=[10,20])
+            editor(
+               command="view",
+               path="/path/to/file.py",
+               view_range=[10,20]
+            )
 
         2. Replace text:
-           editor(command="str_replace", path="/path/to/file.py",
-                  old_str="old", new_str="new")
+            editor(
+               command="str_replace",
+               path="/path/to/file.py",
+               old_str="old",
+               new_str="new"
+            )
 
         3. Insert after line 10:
-           editor(command="insert", path="/path/to/file.py", insert_line=10,
-                  new_str="# New line")
+            editor(
+                command="insert",
+                path="/path/to/file.py",
+                insert_line=10,
+                new_str="// New line"
+            )
 
         4. Insert after a specific text:
-           editor(command="insert", path="/path/to/file.py",
-                  insert_line="def main", new_str="    # Comment")
+            editor(
+                command="insert",
+                path="/path/to/file.py",
+                insert_line="pub fn main",
+                new_str="// comment"
+            )
 
-        5. Find a line containing text:
-           editor(command="find_line", path="/path/to/file.py",
-                  search_text="import os")
+        5. Insert function doc comment:
+            editor(
+                command="insert_fun_doc",
+                path="/path/to/file.py",
+                insert_line="pub unsafe fn foo(u: i32)",
+                new_str="/// # Safety\n/// comment 1\n/// comment 2",
+            )
 
-        6. Undo recent change:
-           editor(command="undo_edit", path="/path/to/file.py")
+        6. Find a line containing text:
+            editor(
+                command="find_line",
+                path="/path/to/file.py",
+                search_text="use foo::bar;"
+            )
+
+        7. Undo recent change:
+            editor(
+                command="undo_edit",
+                path="/path/to/file.py"
+            )
     """
     try:
         path = Path(path).expanduser()
@@ -203,6 +250,7 @@ def editor_tool(
             "str_replace",
             "pattern_replace",
             "insert",
+            "insert_fun_doc",
             "find_line",
             "undo_edit",
         ]
@@ -382,6 +430,93 @@ def editor_tool(
                 f"Inserted at line {insert_line}"
             )
 
+        elif command == "insert_fun_doc":
+            if not new_str or insert_line is None:
+                raise ValueError(
+                    "Both new_str and insert_line are required for "
+                    "insert_fun_doc command"
+                )
+            elif not isinstance(insert_line, str):
+                raise ValueError(
+                    "insert_line should be a string for insert_fun_doc command"
+                )
+
+            # Get content
+            content = get_last_content(path)
+            if content is None:
+                with open(path, "r") as f:
+                    content = f.read()
+                save_content_history(path, content)
+
+            lines = content.split("\n")
+
+            # Handle string-based line finding
+            fun_sig = insert_line
+            fun_sig_line_num = find_context_line(content, fun_sig, fuzzy)
+            if fun_sig_line_num == -1:
+                return {
+                    "status": "success",
+                    "content": [
+                        {
+                            "text": (
+                                f"Could not find function signature '{fun_sig}' "
+                                f"in {path}."
+                            )
+                        }
+                    ],
+                }
+
+            # Validate line number
+            if fun_sig_line_num < 0 or fun_sig_line_num > len(lines):
+                raise ValueError(
+                    f"Function signature's line number {fun_sig_line_num} "
+                    f"is out of range"
+                )
+
+            # Make backup
+            disable_backup = (
+                os.environ.get("EDITOR_DISABLE_BACKUP", "").lower() == "true"
+            )
+            if not disable_backup:
+                backup_path = f"{path}.bak"
+                shutil.copy2(path, backup_path)
+
+            # Find and remove possible previous doc comment
+            for line in lines[fun_sig_line_num - 1 :: -1]:
+                if line.startswith("///"):
+                    line_idx = fun_sig_line_num - 1
+                    lines.pop(line_idx)
+                    fun_sig_line_num -= 1
+                elif line.startswith("#"):
+                    # found function attribute
+                    # attributes come after the doc comment
+                    fun_sig_line_num -= 1
+                else:
+                    # doc comment ended
+                    break
+
+            # Insert and write
+            doc_comment_lines = new_str.rstrip().splitlines()
+            doc_len = len(doc_comment_lines)
+            for line in doc_comment_lines[::-1]:
+                if not line.startswith("///"):
+                    doc_comment_lines.pop(doc_len - 1)
+                    doc_len -= 1
+
+            doc_comment = "\n".join(doc_comment_lines)
+
+            lines.insert(fun_sig_line_num, doc_comment)
+            new_content = "\n".join(lines)
+            with open(path, "w") as f:
+                f.write(new_content)
+            save_content_history(path, new_content)
+
+            # Show context
+            result = (
+                f"Function doc comment insertion complete.\nFile: {path}\n"
+                f"Inserted at line {fun_sig_line_num} for function `{fun_sig}`"
+            )
+
         elif command == "find_line":
             if not search_text:
                 raise ValueError("search_text is required for find_line command")
@@ -407,8 +542,7 @@ def editor_tool(
             # Show context
             lines = content.split("\n")
 
-            result = f"Line found in file.\nFile: {
-                path}\nLine number: {line_num + 1}"
+            result = f"Line found in file.\nFile: {path}\nLine number: {line_num + 1}"
 
         elif command == "undo_edit":
             backup_path = f"{path}.bak"
@@ -475,4 +609,14 @@ if __name__ == "__main__":
     format_print(
         "view Cargo.toml",
         editor_tool(command="view", path="Cargo.toml"),
+    )
+
+    format_print(
+        "insert_fun_doc",
+        editor_tool(
+            command="insert_fun_doc",
+            path="src/main.rs",
+            insert_line="pub(crate) fn good()",
+            new_str="/// # Safety\n/// comment 1\n/// comment 2\n#[derive(debug)]\npub fn foo\n",
+        ),
     )

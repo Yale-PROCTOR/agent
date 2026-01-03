@@ -29,6 +29,11 @@ def translate(
     llm_out = res_dir / "llm_response.txt"
     project_id = project_dir.as_posix()
 
+    cargo_toml = project_dir / "Cargo.toml"
+    if not cargo_toml.exists():
+        logger.critical(f"{cargo_toml} does not exist")
+        return
+
     chdir(project_dir)
     rustup_add_clippy()
 

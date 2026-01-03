@@ -263,6 +263,10 @@ possible by rewriting only the necessary parts of the source code."""
     Use these instead of making redundant calls to the `editor_tool` to view
     the same snippets or find the line number of specific content.
 
+    - To add missing safety documentation use only the `insert_fun_doc` command.
+    Given the function signature and the doc comment, it will automatically insert
+    the doc comment saving you time and effort.
+
     - If one of your changes introduce any unexpected errors or lints,
     you **should use** the `undo_edit` command to undo the last change
     you made, instead of trying to fix that. Be careful, however, because
@@ -311,43 +315,9 @@ Rust code.
 
 {self.prompt_from_tool_names(custom_tool_names)}
 
-<examples>
-
-Here are some examples to help you with certain lints:
-
-<missing_safety_doc>
-The safety doc should be placed **immediately before** the function signature;
-**not inside the function body as in python**. If it is placed anywhere else,
-then the clippy lint will persist.
-
-For example, if the function signature is at line 42:
-
-pub unsafe fn calculate(mut sum: i32) -> i32 {{
-    ...
-}}
-
-Using the `insert` command with `insert_line=41`:
-(41 is the line right before the signature line 42)
-
-/// Line that briefly describes the function.
-///
-/// # Safety
-///
-/// Lines the descibe the preconditions and assumptions about the function
-/// arguments that users need to adhere to before calling the function.
-pub unsafe fn calculate(mut sum: i32) -> i32 {{
-    ...
-}}
-
-Remember, the safety doc needs to be outside the function and immediately
-before the function signature!
-</missing_safety_doc>
-
-
-</examples>
-
 <instructions>
-Start using the tools and resolve the errors.
+Start using the tools to resolve the clippy lints and rustc errors.
+You **MUST NOT** modify the code in any other way you are not instructed to.
 </instructions>"""
 
     def query(
