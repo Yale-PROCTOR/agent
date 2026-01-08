@@ -27,11 +27,14 @@ def rustup_add_clippy(timeout: int = 300):
         logger.error(f"stderr: {e.stderr}")
 
 
-def format(dct: dict) -> str:
+def format_readable(dct: dict) -> str:
     res = ""
     idx = 1
 
     for key_0, dict_0 in dct.items():
+        if key_0 == "cyclomatic_complexity_counts":
+            continue
+
         for key_1, dict_1 in dict_0.items():
             for key_2, list_2 in dict_1.items():
                 for dict_3 in list_2:
@@ -40,6 +43,28 @@ def format(dct: dict) -> str:
                     idx += 1
 
     return res.encode().decode("unicode-escape")
+
+
+def format_count(dct: dict, include_prefix: bool = False) -> dict:
+    res_dct = {"lints": {}}
+
+    for key_0, dict_0 in dct.items():
+        if key_0 == "cyclomatic_complexity_counts":
+            res_dct[key_0] = dict(dict_0)
+            continue
+
+        res_dct["lints"].setdefault(key_0, {})
+
+        for key_1, dict_1 in dict_0.items():
+            res_dct["lints"][key_0].setdefault(key_1, [0, {}])
+
+            for key_2, list_2 in dict_1.items():
+                cnt_2 = len(list_2)
+                res_dct["lints"][key_0][key_1][0] += cnt_2
+                pre = f"{key_0}::" if include_prefix else ""
+                res_dct["lints"][key_0][key_1][1].setdefault(pre + key_2, cnt_2)
+
+    return res_dct
 
 
 def run_clippy(
@@ -62,6 +87,9 @@ def run_clippy(
             "group": {
                 "lint": [{}, ...},
             }
+        },
+        "cyclomatic_complexity_counts": {
+            complexity: count
         }
     }
     """
@@ -79,6 +107,10 @@ def run_clippy(
         return new_msg
 
     def collect_lints(out_channel: str) -> dict:
+        cog_comp_pattern = re.compile(
+            r"^the function has a cognitive complexity of \((\d+)/0\)$"
+        )
+        cog_counts = {}
         rustc_msgs = {}
         clippy_msgs = {}
 
@@ -108,7 +140,15 @@ def run_clippy(
 
             info_dct = {"rendered": process_rendered(rendered)}
 
-            if kind.startswith("clippy::"):
+            if kind == "clippy::cognitive_complexity":
+                printed_msg = msg.get("message") or ""
+                match = cog_comp_pattern.match(printed_msg)
+                if match:
+                    cog_value = int(match.group(1))
+                    cog_counts.setdefault(cog_value, 0)
+                    cog_counts[cog_value] += 1
+
+            elif kind.startswith("clippy::"):
                 lint = kind.removeprefix("clippy::")
                 group = lint_to_group_dct.get(lint, "unknown")
 
@@ -139,6 +179,9 @@ def run_clippy(
         if clippy_msgs:
             ret["clippy"] = clippy_msgs
 
+        if cog_counts:
+            ret["cyclomatic_complexity_counts"] = cog_counts
+
         return ret
 
     clippy_lint_args = (
@@ -147,6 +190,7 @@ def run_clippy(
         ("-W", "complexity"),
         ("-W", "perf"),
         ("-W", "style"),
+        ("-W", "cognitive_complexity"),
     )
 
     args = [
@@ -209,7 +253,7 @@ def create_clippy_tool(
                 information about the error.
         """
         dct, err = run_clippy(lint_to_group_dct, timeout)
-        return format(dct), err
+        return format_readable(dct), err
 
     return clippy_tool
 
@@ -241,6 +285,19 @@ def get_parser():
     )
 
     parser.add_argument(
+        "--format",
+        default="readable_pair",
+        choices=("readable_pair", "readable", "count"),
+        help="the format of the output dictionary",
+    )
+
+    parser.add_argument(
+        "--no_prefix",
+        action="store_true",
+        help="disable the `tool::` prefix from lints (in `count` format)",
+    )
+
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="enable debug logging",
@@ -269,5 +326,15 @@ if __name__ == "__main__":
         fix=args.fix,
     )
 
-    pair = (format(dct), err)
-    print(format_pair(pair))
+    if args.format == "readable_pair":
+        pair = (format_readable(dct), err)
+        print(format_pair(pair))
+
+    elif args.format == "readable":
+        print(format_readable(dct))
+
+    elif args.format == "count":
+        print(json.dumps(format_count(dct, not args.no_prefix), indent=2))
+
+    else:
+        print(f"Unknown format: {args.format}")
