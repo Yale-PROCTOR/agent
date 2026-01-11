@@ -3,6 +3,8 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Iterable
+from itertools import islice
 
 from strands.tools import tool
 
@@ -12,6 +14,9 @@ logger = getLogger(__name__)
 
 
 def rustup_add_clippy(timeout: int = 300):
+    """
+    Runs the command to add clippy according to the current project if necessary.
+    """
     try:
         subprocess.run(
             ["rustup", "component", "add", "clippy"],
@@ -28,6 +33,9 @@ def rustup_add_clippy(timeout: int = 300):
 
 
 def format_readable(dct: dict) -> str:
+    """
+    Formats a dictionary to a readable format based only on lints and errors.
+    """
     res = ""
     idx = 1
 
@@ -45,33 +53,74 @@ def format_readable(dct: dict) -> str:
     return res.encode().decode("unicode-escape")
 
 
-def format_count(dct: dict, include_prefix: bool = False) -> dict:
-    res_dct = {"lints": {}}
+def to_count_dict(dct: dict) -> dict:
+    """
+    Converts a dictionary from raw format to count format.
+    The new dictionary contains number of lints encountered without details.
+    """
+    res_dct = {}
 
     for key_0, dict_0 in dct.items():
         if key_0 == "cyclomatic_complexity_counts":
             res_dct[key_0] = dict(dict_0)
             continue
 
-        res_dct["lints"].setdefault(key_0, {})
+        res_dct.setdefault(key_0, {})
 
         for key_1, dict_1 in dict_0.items():
-            res_dct["lints"][key_0].setdefault(key_1, [0, {}])
+            res_dct[key_0].setdefault(key_1, [0, {}])
 
             for key_2, list_2 in dict_1.items():
                 cnt_2 = len(list_2)
-                res_dct["lints"][key_0][key_1][0] += cnt_2
-                pre = f"{key_0}::" if include_prefix else ""
-                res_dct["lints"][key_0][key_1][1].setdefault(pre + key_2, cnt_2)
+                res_dct[key_0][key_1][0] += cnt_2
+                res_dct[key_0][key_1][1].setdefault(key_2, cnt_2)
 
     return res_dct
 
 
+def filter_dict(dct: dict, keys: list[str], count: int = 0) -> tuple[dict, str]:
+    """
+    Filters the raw dictionary based on the ordering of the provided keys.
+    If `count > 0` then only `count` elements are returned from the innermost value.
+
+    Returns the new dictionary and an optional error message.
+    If the keys are incompatible, an empty dictionary is returned with the
+    corresponding error message.
+    """
+    if not dct:
+        return dct, ""
+
+    out_dct = {}
+
+    dct_ptr = dct
+    out_dct_ptr = out_dct
+
+    key_len = len(keys)
+    for idx, key in enumerate(keys):
+        if key not in dct_ptr:
+            return {}, f"Incompatible key in the provided order: {key}"
+
+        value = {}
+        if idx == key_len - 1:
+            value = dct_ptr[key]
+            if isinstance(value, Iterable) and count > 0:
+                slice_len = min(len(value), count)
+                value = list(islice(value, slice_len))
+
+        out_dct_ptr[key] = value
+
+        dct_ptr = dct_ptr[key]
+        out_dct_ptr = out_dct_ptr[key]
+
+    return out_dct, ""
+
+
 def run_clippy(
     lint_to_group_dct: dict,
-    timeout: int = 300,
+    timeout: int,
     fix: bool = False,
-) -> tuple[dict[str, dict[str, dict[str, list[dict[str, any]]]]], str]:
+    ccc_counts: bool = False,
+) -> tuple[dict, str]:
     """
     Runs clippy in the current directory, which needs to be a Rust project.
 
@@ -88,7 +137,7 @@ def run_clippy(
                 "lint": [{}, ...},
             }
         },
-        "cyclomatic_complexity_counts": {
+        [optional] "cyclomatic_complexity_counts": {
             complexity: count
         }
     }
@@ -184,14 +233,16 @@ def run_clippy(
 
         return ret
 
-    clippy_lint_args = (
+    clippy_lint_args = [
         ("-D", "correctness"),
         ("-W", "suspicious"),
         ("-W", "complexity"),
         ("-W", "perf"),
         ("-W", "style"),
-        ("-W", "cognitive_complexity"),
-    )
+    ]
+
+    if ccc_counts:
+        clippy_lint_args.append(("-W", "cognitive_complexity"))
 
     args = [
         "cargo",
@@ -225,12 +276,14 @@ def run_clippy(
         return {}, str(e)
 
 
-def create_clippy_tool(
-    lint_to_group_dct: dict,
-    timeout: int,
-):
+class ClippyTools:
+    def __init__(self, lint_to_group_dct: dict, timeout: int):
+        self.lint_to_group_dct = lint_to_group_dct
+        self.timeout = timeout
+        self.dct = {}
+
     @tool
-    def clippy_tool() -> tuple[str, str]:
+    def refresh_clippy_lints_tool(self) -> tuple[str, str]:
         """
         Run clippy on the current Rust project.
 
@@ -239,9 +292,40 @@ def create_clippy_tool(
         By default, clippy uses the Rust compiler to compile the project,
         which means that rustc errors are included in the output as well.
 
+        Note: To view specific lints use the `view_clippy_lints_tool`.
+
         Returns:
             A tuple of two strings:
-                1) A string with all the rustc error messages and clippy lints.
+                1) The total counts of rustc error messages and clippy lints.
+
+                2) An optional error message indicating that the clippy
+                invocation went wrong. If it is present, it provides useful
+                information about the error.
+        """
+        dct, err = run_clippy(self.lint_to_group_dct, self.timeout)
+        if not err:
+            self.dct = dct
+
+        return json.dumps(to_count_dict(dct), indent=2), err
+
+    @tool
+    def view_clippy_lints_tool(
+        self,
+        k0: str,
+        k1: str,
+        k2: str,
+        count: int = 10,
+    ) -> tuple[str, str]:
+        """
+        Filter and view the underlying `k0::k1::k2` lints.
+
+        Use this tool to render specific lints and compilation errors.
+
+        Note: To refresh the lints use the `refresh_clippy_lints_tool`.
+
+        Returns:
+            A tuple of two strings:
+                1) The corresponding rustc error messages and clippy lints.
                 The messages are numbered and tagged in the following format:
                     - for rustc:  [rustc][level][code]
                     - for clippy: [clippy][group][lint]
@@ -252,10 +336,8 @@ def create_clippy_tool(
                 invocation went wrong. If it is present, it provides useful
                 information about the error.
         """
-        dct, err = run_clippy(lint_to_group_dct, timeout)
-        return format_readable(dct), err
-
-    return clippy_tool
+        fdct, err = filter_dict(self.dct, [k0, k1, k2])
+        return format_readable(fdct), err
 
 
 def get_parser():
@@ -286,15 +368,34 @@ def get_parser():
 
     parser.add_argument(
         "--format",
-        default="readable_pair",
-        choices=("readable_pair", "readable", "count"),
-        help="the format of the output dictionary",
+        default="readable",
+        choices=("readable", "count", "raw"),
+        help="the output format when no error occurs",
     )
 
     parser.add_argument(
-        "--no_prefix",
+        "--filter_keys",
+        nargs="+",
+        help="dict keys in the order to be filtered",
+    )
+
+    parser.add_argument(
+        "--filter_count",
+        type=int,
+        default=0,
+        help="limit the number of innermost filtered value (0 means no filter)",
+    )
+
+    parser.add_argument(
+        "--timeout",
+        default=300,
+        help="timeout (sec) of the clippy invocation",
+    )
+
+    parser.add_argument(
+        "--include_ccc",
         action="store_true",
-        help="disable the `tool::` prefix from lints (in `count` format)",
+        help="include cyclomatic_complexity_counts",
     )
 
     parser.add_argument(
@@ -309,6 +410,12 @@ def get_parser():
 if __name__ == "__main__":
     from os import chdir
 
+    def handle_err(dct, err):
+        if err:
+            pair = (format_readable(dct), err)
+            print(format_pair(pair))
+            exit(1)
+
     parser = get_parser()
     args = parser.parse_args()
 
@@ -321,20 +428,21 @@ if __name__ == "__main__":
     chdir(args.project_dir)
     rustup_add_clippy()
 
-    dct, err = run_clippy(
-        lint_to_group_dct=lint_to_group_dct,
-        fix=args.fix,
-    )
+    dct, err = run_clippy(lint_to_group_dct, args.timeout, args.fix, args.include_ccc)
+    handle_err(dct, err)
 
-    if args.format == "readable_pair":
-        pair = (format_readable(dct), err)
-        print(format_pair(pair))
+    if args.filter_keys:
+        dct, err = filter_dict(dct, args.filter_keys, args.filter_count)
+        handle_err(dct, err)
 
-    elif args.format == "readable":
+    if args.format == "readable":
         print(format_readable(dct))
 
     elif args.format == "count":
-        print(json.dumps(format_count(dct, not args.no_prefix), indent=2))
+        print(json.dumps(to_count_dict(dct), indent=2))
+
+    elif args.format == "raw":
+        print(json.dumps(dct, indent=2))
 
     else:
         print(f"Unknown format: {args.format}")
