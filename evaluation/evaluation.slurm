@@ -85,6 +85,8 @@ stop_vllm() {
 copy_rust_project() {
     source_dir="${1}"
     dest_dir="${2}"
+
+    [[ -d "${dest_dir}" ]] && rm -r "${dest_dir}"
     mkdir -p "${dest_dir}"
 
     find "${source_dir}" -mindepth 1 -maxdepth 1 -name "target" -prune -o -print0 |
@@ -105,8 +107,7 @@ run_translation() {
     project_dir="${original_project_dir}_${model_norm}${postfix}"
     copy_rust_project "${original_project_dir}" "${project_dir}"
 
-    project_name="${original_project_dir#*Public-Tests/}"
-    res_dir="results/${agent_host}/${model_norm}/${project_name}${postfix}"
+    res_dir="${project_dir}/llm"
     mkdir -p "${res_dir}"
 
     out_log="${res_dir}/log.out"
@@ -158,6 +159,14 @@ run_translation() {
         echo "Unsupported agent host: ${agent_host}"
         ;;
     esac
+
+    new_original_project_dir="${original_project_dir}_before_${model_norm}${postfix}"
+    status_json="${res_dir}/status.json"
+
+    if grep -q '"success": true' "${status_json}"; then
+        echo mv "${original_project_dir}" "${new_original_project_dir}"
+        echo mv "${project_dir}" "${original_project_dir}"
+    fi
 }
 
 run_idiomaticity() {
