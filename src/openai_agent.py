@@ -15,14 +15,14 @@ class OpenAIAgent(BaseAgent):
         model_id: str,
         base_url: str,
         api_key: str,
+        name: str = "OpenAI Agent",
     ):
-        self.name = "OpenAI Agent"
-
-        self.model_id = model_id
-        self.base_url = base_url
-        self.api_key = api_key
-
-        logger.info(f"Initializing {self.name}: {self.model_id} @ {self.base_url}")
+        super().__init__(
+            model_id=model_id,
+            base_url=base_url,
+            api_key=api_key,
+            name=name,
+        )
 
     def query(
         self,

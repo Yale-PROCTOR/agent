@@ -275,6 +275,20 @@ possible by rewriting only the necessary parts of the source code."""
         ),
     }
 
+    def __init__(
+        self,
+        model_id: str,
+        base_url: str,
+        api_key: str,
+        name: str,
+    ):
+        self.model_id = model_id
+        self.base_url = base_url
+        self.api_key = api_key
+        self.name = name
+
+        logger.info(f"Initializing {self.name}: {self.model_id} @ {self.base_url}")
+
     def prompt_from_tool_names(self, tool_names):
         if not tool_names:
             return ""

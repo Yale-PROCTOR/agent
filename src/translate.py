@@ -10,7 +10,7 @@ from clippy import create_clippy_tool, run_clippy, rustup_add_clippy
 from compile import create_compile_tool
 from editor import create_editor_tool
 from openai_agent import OpenAIAgent
-from tests import create_tests_tool
+from tests import create_tests_tool, run_tests
 from utils import getLogger
 
 logger = getLogger(__name__)
@@ -23,8 +23,8 @@ def translate(
     lint_to_group_dct: dict,
     custom_tools: list[str],
     mcp_tools: list[str],
+    timeout: int,
     release: bool = True,
-    timeout: int = 300,
 ):
     llm_out = res_dir / "llm_response.txt"
     project_id = project_dir.as_posix()
@@ -112,7 +112,50 @@ def translate(
         logger.error(f"Exception found evaluating {project_id}", exc_info=e)
 
     finally:
+        status_dct = create_status_json(
+            res_dir=res_dir,
+            model_id=agent.model_id,
+            lint_to_group_dct=lint_to_group_dct,
+            timeout=timeout,
+        )
+        logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
         logger.info(f"Ending {project_id}")
+
+
+def create_status_json(
+    res_dir: Path, model_id: str, lint_to_group_dct: dict, timeout: int
+) -> dict:
+    status_json = res_dir / "status.json"
+    status_dct = {
+        "model_id": model_id,
+        "lints_success": False,
+        "tests_success": False,
+        "success": False,
+    }
+
+    lints_dct, err = run_clippy(
+        lint_to_group_dct=lint_to_group_dct,
+        timeout=timeout,
+    )
+    if err:
+        logger.critical(f"Error during final clippy lints: {err}")
+    elif not lints_dct:
+        logger.info("Final clippy success")
+        status_dct["lints_success"] = True
+
+    tests_dct, err = run_tests(timeout=timeout)
+    if err:
+        logger.critical(f"Error during final tests: {err}")
+    elif tests_dct["errors"] + tests_dct["failures"] == 0:
+        logger.info("Final tests success")
+        status_dct["tests_success"] = True
+
+    status_dct["success"] = status_dct["lints_success"] and status_dct["tests_success"]
+
+    with open(status_json, "wt") as fp:
+        fp.write(json.dumps(status_dct) + "\n")
+
+    return status_dct
 
 
 def get_parser():
@@ -179,6 +222,11 @@ def get_parser():
         f"available: {list(BaseAgent.mcp_clients.keys())}",
     )
 
+    parser.add_argument(
+        "--timeout",
+        default=300,
+        help="specify the timeout of compile, clippy, tests tools",
+    )
     return parser
 
 
@@ -221,6 +269,7 @@ if __name__ == "__main__":
 
     custom_tools = args.custom_tools
     mcp_tools = args.mcp_tools
+    timeout = args.timeout
 
     json_dir = Path(environ.get("CLIPPY_CONF_DIR", "."))
     lint_to_group_json = json_dir / "clippy_lint_to_group.json"
@@ -230,12 +279,13 @@ if __name__ == "__main__":
     st = time()
 
     translate(
-        project_dir,
-        res_dir,
-        agent,
-        lint_to_group_dct,
-        custom_tools,
-        mcp_tools,
+        project_dir=project_dir,
+        res_dir=res_dir,
+        agent=agent,
+        lint_to_group_dct=lint_to_group_dct,
+        custom_tools=custom_tools,
+        mcp_tools=mcp_tools,
+        timeout=timeout,
     )
 
     logger.info(f"Total Time: {time() - st:.2f}s")
