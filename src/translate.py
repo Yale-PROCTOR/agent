@@ -6,7 +6,7 @@ from pathlib import Path
 from time import time
 
 from agent import BaseAgent
-from clippy import create_clippy_tool, run_clippy, rustup_add_clippy
+from clippy import ClippyTools, run_clippy, rustup_add_clippy
 from compile import create_compile_tool
 from editor import create_editor_tool
 from openai_agent import OpenAIAgent
@@ -37,18 +37,12 @@ def translate(
     chdir(project_dir)
     rustup_add_clippy()
 
+    clippy_tools = ClippyTools(lint_to_group_dct, timeout)
     available_tools = {
-        "compile_tool": create_compile_tool(
-            release,
-            timeout,
-        ),
-        "clippy_tool": create_clippy_tool(
-            lint_to_group_dct,
-            timeout,
-        ),
-        "tests_tool": create_tests_tool(
-            timeout,
-        ),
+        "compile_tool": create_compile_tool(release, timeout),
+        "refresh_clippy_lints_tool": clippy_tools.refresh_clippy_lints_tool,
+        "view_clippy_lints_tool": clippy_tools.view_clippy_lints_tool,
+        "tests_tool": create_tests_tool(timeout),
         "editor_tool": create_editor_tool(),
     }
 

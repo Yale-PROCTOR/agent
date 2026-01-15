@@ -220,17 +220,22 @@ possible by rewriting only the necessary parts of the source code."""
     - However, it is important in the end always to invoke the `compile_tool` one
     last time, in order to verify that there are no other errors left."""
         ),
-        "clippy_tool": (
+        "refresh_clippy_lints_tool": (
             """\
-    - Use the `clippy_tool` in order to find the remaining lints that
+    - Use the `refresh_clippy_lints_tool` in order to find the remaining lints that
     need to be resolved. The goal is to resolve all of them.
 
-    - Additionally, pay attention to the possible rustc error messages
-    that might arise due to the proposed changes. The final code should
-    be compiled successfully.
-
-    - In the end, always invoke the `clippy_tool` one last time, in order
+    - In the end, always invoke the `refresh_clippy_lints_tool` one last time, in order
     to verify that there are no other errors or lints left to be resolved."""
+        ),
+        "view_clippy_lints_tool": (
+            """\
+    - Use the `view_clippy_lints_tool` to focus on specific category and see the
+    actual lints.
+
+    - Pay attention to the possible rustc error messages
+    that might arise due to the proposed changes. The final code should
+    be compiled successfully."""
         ),
         "tests_tool": (
             """\
