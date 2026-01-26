@@ -38,7 +38,7 @@ start_vllm() {
     vllm_log="${res_dir}/vllm_server.log"
     host="localhost"
     gpu_mem_util="0.9"
-    max_model_len="30000"
+    max_model_len="262144"
 
     echo "starting vllm"
 
@@ -49,6 +49,8 @@ start_vllm() {
         --gpu_memory_utilization "${gpu_mem_util}" \
         --max_model_len "${max_model_len}" \
         --enable-auto-tool-choice --tool-call-parser "${tool_call_parser}" \
+        --enable-chunked-prefill \
+        --enable-prefix-caching \
         "${model_id}" \
         &>"${vllm_log}" &
 
