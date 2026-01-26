@@ -127,7 +127,12 @@ class AgentResponse:
             name = self.tool_use_ids_names.get(toolUseId, "???")
             status = content_dct["toolResult"]["status"]
             content_dcts = content_dct["toolResult"]["content"]
-            unicode_escape = name in ["compile_tool", "clippy_tool", "tests_tool"]
+            unicode_escape = name in [
+                "compile_tool",
+                "refresh_clippy_lints_tool",
+                "view_clippy_lints_tool",
+                "tests_tool",
+            ]
 
             msg = f"Tool Result `{name}`:"
             msg += f"\n{prefix}status: {status}"
@@ -213,7 +218,7 @@ possible by rewriting only the necessary parts of the source code."""
     - Use the `compile_tool` in order to find the remaining rustc warnings and
     errors that need to be resolved. The goal is to resolve all of them.
 
-    - Most times, the rustc issues are the same reported using the `clippy_tool`,
+    - Most times, the rustc issues are the same reported using the clippy tools,
     because they both use `rustc` internally. Thus, there is no need to use the
     `compile_tool` excessively.
 
@@ -226,12 +231,17 @@ possible by rewriting only the necessary parts of the source code."""
     need to be resolved. The goal is to resolve all of them.
 
     - In the end, always invoke the `refresh_clippy_lints_tool` one last time, in order
-    to verify that there are no other errors or lints left to be resolved."""
+    to verify that there are no other errors or lints left to be resolved.
+    This tool is **always right**, and you **must** follow its output. If it finds
+    lints and errors, then these exist and should be resolved.
+    """
         ),
         "view_clippy_lints_tool": (
             """\
     - Use the `view_clippy_lints_tool` to focus on specific category and see the
     actual lints.
+
+    - Use the `offset` and `count` parameters to explore as many lints as possible.
 
     - Pay attention to the possible rustc error messages
     that might arise due to the proposed changes. The final code should
@@ -329,7 +339,7 @@ The current working directory contains a Rust project that doesn't
 conform to clippy lints. The source code files that need to be changed
 are located in the `src` directory. You need to resolve all the
 lints that clippy provides, thus improving the idiomaticity of the
-Rust code.
+Rust code. You should not stop until all lints and errors are resolved.
 </instructions>
 
 {self.prompt_from_tool_names(custom_tool_names)}
