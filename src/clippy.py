@@ -78,10 +78,16 @@ def to_count_dict(dct: dict) -> dict:
     return res_dct
 
 
-def filter_dict(dct: dict, keys: list[str], count: int = 0) -> tuple[dict, str]:
+def filter_dict(
+    dct: dict,
+    keys: list[str],
+    offset: int = 0,
+    count: int = 0,
+) -> tuple[dict, str]:
     """
     Filters the raw dictionary based on the ordering of the provided keys.
-    If `count > 0` then only `count` elements are returned from the innermost value.
+    If `count > 0` then only `count` elements are returned from the innermost value
+    starting from the element at `offset`.
 
     Returns the new dictionary and an optional error message.
     If the keys are incompatible, an empty dictionary is returned with the
@@ -104,8 +110,9 @@ def filter_dict(dct: dict, keys: list[str], count: int = 0) -> tuple[dict, str]:
         if idx == key_len - 1:
             value = dct_ptr[key]
             if isinstance(value, Iterable) and count > 0:
-                slice_len = min(len(value), count)
-                value = list(islice(value, slice_len))
+                start = min(len(value), max(0, offset))
+                slice_len = max(0, count)
+                value = list(islice(value, start, slice_len))
 
         out_dct_ptr[key] = value
 
@@ -314,11 +321,13 @@ class ClippyTools:
         k0: str,
         k1: str,
         k2: str,
+        offset: int = 0,
         count: int = 10,
     ) -> tuple[str, str]:
         """
         Filter and view the underlying `k0::k1::k2` lints.
 
+        You can limit the result starting from `offset` up to `count` elements.
         Use this tool to render specific lints and compilation errors.
 
         Note: To refresh the lints use the `refresh_clippy_lints_tool`.
@@ -336,7 +345,7 @@ class ClippyTools:
                 invocation went wrong. If it is present, it provides useful
                 information about the error.
         """
-        fdct, err = filter_dict(self.dct, [k0, k1, k2])
+        fdct, err = filter_dict(self.dct, [k0, k1, k2], offset, count)
         return format_readable(fdct), err
 
 
@@ -380,10 +389,17 @@ def get_parser():
     )
 
     parser.add_argument(
+        "--filter_offset",
+        type=int,
+        default=0,
+        help="specify the starting offset of the filter",
+    )
+
+    parser.add_argument(
         "--filter_count",
         type=int,
         default=0,
-        help="limit the number of innermost filtered value (0 means no filter)",
+        help="specify the number of innermost filtered value (0 means no filter)",
     )
 
     parser.add_argument(
@@ -428,12 +444,27 @@ if __name__ == "__main__":
     chdir(args.project_dir)
     rustup_add_clippy()
 
+    clippy_tools = ClippyTools(lint_to_group_dct, args.timeout)
+    print("ClippyTools::refresh", clippy_tools.refresh_clippy_lints_tool())
+
     dct, err = run_clippy(lint_to_group_dct, args.timeout, args.fix, args.include_ccc)
     handle_err(dct, err)
 
     if args.filter_keys:
-        dct, err = filter_dict(dct, args.filter_keys, args.filter_count)
+        dct, err = filter_dict(
+            dct, args.filter_keys, args.filter_offset, args.filter_count
+        )
         handle_err(dct, err)
+        print(
+            "ClippyTools::view",
+            clippy_tools.view_clippy_lints_tool(
+                args.filter_keys[0],
+                args.filter_keys[1],
+                args.filter_keys[2],
+                args.filter_offset,
+                args.filter_count,
+            ),
+        )
 
     if args.format == "readable":
         print(format_readable(dct))
