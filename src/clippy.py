@@ -53,6 +53,45 @@ def format_readable(dct: dict) -> str:
     return res.encode().decode("unicode-escape")
 
 
+def to_file_dict(dct: dict) -> dict:
+    """
+    Converts a dictionary from raw format to file format.
+    The new dictionary groups lints by filename:
+    {
+        filename: {
+            "rustc": {
+                "level": {
+                    "code": [{}, ...],
+                }
+            },
+            "clippy": {
+                "group": {
+                    "lint": [{}, ...],
+                }
+            },
+        }
+    }
+    """
+    res_dct = {}
+
+    for key_0, dict_0 in dct.items():
+        if key_0 == "cyclomatic_complexity_counts":
+            continue
+
+        for key_1, dict_1 in dict_0.items():
+            for key_2, dict_list_2 in dict_1.items():
+                for dct in dict_list_2:
+                    filename = dct.get("filename", "unknown")
+                    res_dct.setdefault(filename, {})
+                    res_dct[filename].setdefault(key_0, {})
+                    res_dct[filename][key_0].setdefault(key_1, {})
+                    res_dct[filename][key_0][key_1].setdefault(key_2, [])
+
+                    res_dct[filename][key_0][key_1][key_2].append(dct)
+
+    return res_dct
+
+
 def to_count_dict(dct: dict) -> dict:
     """
     Converts a dictionary from raw format to count format.
@@ -141,7 +180,7 @@ def run_clippy(
         },
         "clippy": {
             "group": {
-                "lint": [{}, ...},
+                "lint": [{}, ...],
             }
         },
         [optional] "cyclomatic_complexity_counts": {
@@ -163,6 +202,7 @@ def run_clippy(
         return new_msg
 
     def collect_lints(out_channel: str) -> dict:
+        rendered_filename_pattern = re.compile(r"--> (.*):\d+:\d+")
         cog_comp_pattern = re.compile(
             r"^the function has a cognitive complexity of \((\d+)/0\)$"
         )
@@ -186,15 +226,21 @@ def run_clippy(
             code_dct = msg.get("code") or {}
             kind = code_dct.get("code") or "unknown"
 
+            filename = "unknown"
+            match = rendered_filename_pattern.search(rendered)
+            if match:
+                filename = match.group(1)
+
             logger.debug(
-                f"message:\n{dct}\n"
+                f"dictionary:\n{json.dumps(dct, indent=2)}\n"
                 f"> rendered:\n{rendered}\n"
+                f"> filename: {filename}\n"
                 f"> level: {level}\n"
                 f"> code_dct: {code_dct}\n"
                 f"> kind: {kind}\n"
             )
 
-            info_dct = {"rendered": process_rendered(rendered)}
+            info_dct = {"rendered": process_rendered(rendered), "filename": filename}
 
             if kind == "clippy::cognitive_complexity":
                 printed_msg = msg.get("message") or ""
@@ -378,7 +424,7 @@ def get_parser():
     parser.add_argument(
         "--format",
         default="readable",
-        choices=("readable", "count", "raw"),
+        choices=("readable", "count", "file", "raw"),
         help="the output format when no error occurs",
     )
 
@@ -444,9 +490,6 @@ if __name__ == "__main__":
     chdir(args.project_dir)
     rustup_add_clippy()
 
-    clippy_tools = ClippyTools(lint_to_group_dct, args.timeout)
-    print("ClippyTools::refresh", clippy_tools.refresh_clippy_lints_tool())
-
     dct, err = run_clippy(lint_to_group_dct, args.timeout, args.fix, args.include_ccc)
     handle_err(dct, err)
 
@@ -455,22 +498,15 @@ if __name__ == "__main__":
             dct, args.filter_keys, args.filter_offset, args.filter_count
         )
         handle_err(dct, err)
-        print(
-            "ClippyTools::view",
-            clippy_tools.view_clippy_lints_tool(
-                args.filter_keys[0],
-                args.filter_keys[1],
-                args.filter_keys[2],
-                args.filter_offset,
-                args.filter_count,
-            ),
-        )
 
     if args.format == "readable":
         print(format_readable(dct))
 
     elif args.format == "count":
         print(json.dumps(to_count_dict(dct), indent=2))
+
+    elif args.format == "file":
+        print(json.dumps(to_file_dict(dct), indent=2))
 
     elif args.format == "raw":
         print(json.dumps(dct, indent=2))
