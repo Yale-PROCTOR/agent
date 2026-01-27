@@ -1,7 +1,9 @@
 import argparse
 import json
+import re
 import subprocess
 
+from representation import CargoResultBase
 from strands.tools import tool
 
 from utils import format_pair, getLogger, setLevel
@@ -24,25 +26,25 @@ def format(dct: dict):
     return res.encode().decode("unicode-escape")
 
 
-def run_compile(
-    release: bool = True,
-    timeout: int = 300,
-) -> tuple[dict[str, dict[str, dict[str, list[dict[str, any]]]]], str]:
-    """
-    Runs cargo build in the current directory, which needs to be a Rust project.
+class Compile:
+    def __init__(self, release: bool, timeout: int):
+        self.release = release
+        self.timeout = timeout
 
-    Returns a tuple of a dictionary and an error message.
-    The dictionary is of the format:
-    {
-        "rustc": {
-            "level": {
-                "code": [{}, ...],
-            }
-        },
-    }
-    """
+    def _process_rendered_lints(self, msg: str) -> str:
+        pats = [
+            r"^\s* = help:.*?(\n|$)",
+            r"^\s* = note:.*?(\n|$)",
+        ]
+        new_msg = msg
 
-    def collect_lints(out_channel: str) -> dict:
+        for pat in pats:
+            new_msg = re.sub(pat, "", new_msg, flags=re.MULTILINE)
+
+        return new_msg
+
+    def _collect_lints(self, out_channel: str) -> dict:
+        rendered_filename_pattern = re.compile(r"--> (.*):\d+:\d+")
         rustc_msgs = {}
 
         for line in out_channel.split("\n"):
@@ -61,15 +63,24 @@ def run_compile(
             code_dct = msg.get("code") or {}
             kind = code_dct.get("code") or "unknown"
 
+            filename = "unknown"
+            match = rendered_filename_pattern.search(rendered)
+            if match:
+                filename = match.group(1)
+
             logger.debug(
-                f"message:\n{dct}\n"
+                f"dictionary:\n{dct}\n"
                 f"> rendered:\n{rendered}\n"
+                f"> filename: {filename}\n"
                 f"> level: {level}\n"
                 f"> code_dct: {code_dct}\n"
                 f"> kind: {kind}\n"
             )
 
-            info_dct = {"rendered": rendered}
+            info_dct = {
+                "rendered": self._process_rendered_lints(rendered),
+                "filename": filename,
+            }
 
             # skip one-line errors/warnings
             if rendered.count("\n") == 0:
@@ -90,60 +101,128 @@ def run_compile(
 
         return ret
 
-    args = [
-        "cargo",
-        "build",
-        "--message-format",
-        "json",
-        *(["--release"] if release else []),
-    ]
+    def run_compile(
+        self,
+        release: bool = None,
+        timeout: int = None,
+    ) -> tuple[CargoResultBase, str]:
+        """
+        Runs cargo build in the current directory, which needs to be a Rust project.
 
-    try:
-        res = subprocess.run(
-            args,
-            timeout=timeout,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        return collect_lints(res.stdout), ""
+        Returns a tuple of a dictionary and an error message.
+        The dictionary is of the format:
+        {
+            "rustc": {
+                "level": {
+                    "code": [{}, ...],
+                }
+            },
+        }
+        """
+        release = release or self.release
+        timeout = timeout or self.timeout
 
-    except subprocess.CalledProcessError as e:
-        logger.warning(f"Cargo build terminated with return code: {e.returncode}")
-        return collect_lints(e.stdout), str(e.stderr.strip())
+        args = [
+            "cargo",
+            "build",
+            "--message-format",
+            "json",
+            *(["--release"] if release else []),
+        ]
 
-    except Exception as e:
-        logger.error("Exception occured during cargo build", exc_info=e)
-        return {}, str(e)
+        try:
+            res = subprocess.run(
+                args,
+                timeout=timeout,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            res_base = self._collect_lints(res.stdout)
+            error = ""
+
+        except subprocess.CalledProcessError as e:
+            logger.warning(f"Cargo build terminated with return code: {e.returncode}")
+            res_base = self._collect_lints(e.stdout)
+            error = str(e.stderr.strip())
+
+        except Exception as e:
+            logger.error("Exception occured during cargo build", exc_info=e)
+            res_base = {}
+            error = str(e)
+
+        return CargoResultBase(res_base), error
 
 
-def create_compile_tool(
-    release: bool,
-    timeout: int,
-):
+class CompileTools:
+    def __init__(self, release: bool, timeout: int, filename: str):
+        self.compile = Compile(release, timeout)
+        self.filename = filename
+
     @tool
-    def compile_tool() -> tuple[str, str]:
+    def refresh_compile_lints_tool(self) -> tuple[str, str]:
         """
         Run cargo build on the current Rust project.
 
-        Use this tool to check for remaining compilation errors.
+        Use this tool to check for remaining compilation warnings and errors.
+
+        Note: To view specific lints use the `view_compile_lints_tool`.
 
         Returns:
             A tuple of two strings:
-                1) A string with all the rustc error messages.
-                The messages are numbered and tagged in the following format:
-                    [rustc][level][code]
-                They also contain the specific file and lines that you can
-                use to focus on the specific code fragments.
+                1) The total counts of rustc error messages.
 
-                2) An optional error message indicating that the cargo build
+                2) An optional error message indicating that the compile
                 invocation went wrong. If it is present, it provides useful
                 information about the error.
         """
-        dct, err = run_compile(release, timeout)
-        return format(dct), err
+        res_base, err = self.compile.run_compile()
+        res_file_base = res_base.convert_to_file_base().filter([self.filename])
+        res_file_count = res_base.convert_to_file_count().filter([self.filename])
 
-    return compile_tool
+        if not err:
+            self.res_file_base = res_file_base
+
+        return res_file_count.format_readable(), err
+
+    @tool
+    def view_compile_lints_tool(
+        self,
+        k0: str,
+        k1: str,
+        k2: str,
+        offset: int = 0,
+        count: int = 10,
+    ) -> tuple[str, str]:
+        """
+        Filter and view the underlying `k0::k1::k2` lints.
+
+        You can limit the result starting from `offset` up to `count` elements.
+        Use this tool to render specific lints and compilation errors.
+
+        Note: To refresh the lints use the `refresh_compile_lints_tool`.
+
+        Returns:
+            A tuple of two strings:
+                1) The corresponding rustc error messages.
+                The messages are numbered and tagged in the following format:
+                    [filename][rustc][level][code]
+                They also contain the specific file and lines that you can
+                use to focus on the specific code fragments.
+
+                2) An optional error message indicating that the compile
+                invocation went wrong. If it is present, it provides useful
+                information about the error.
+        """
+        if not self.res_file_base:
+            return "", "Nothing to view"
+
+        flt_res_file_base, err = self.res_file_base.filter(
+            [self.filename, k0, k1, k2],
+            offset,
+            count,
+        )
+        return flt_res_file_base.format_readable(), err
 
 
 def get_parser():
@@ -166,6 +245,45 @@ def get_parser():
     )
 
     parser.add_argument(
+        "--format",
+        default="readable",
+        choices=("base", "count", "file_base", "file_count"),
+        help="the output format when no error occurs",
+    )
+
+    parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="print the raw version of the output format when no error occurs",
+    )
+
+    parser.add_argument(
+        "--filter_keys",
+        nargs="+",
+        help="dict keys in the order to be filtered",
+    )
+
+    parser.add_argument(
+        "--filter_offset",
+        type=int,
+        default=0,
+        help="specify the starting offset of the filter",
+    )
+
+    parser.add_argument(
+        "--filter_count",
+        type=int,
+        default=0,
+        help="specify the number of innermost filtered value (0 means no filter)",
+    )
+
+    parser.add_argument(
+        "--timeout",
+        default=300,
+        help="timeout (sec) of the cargo invocation",
+    )
+
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="enable debug logging",
@@ -176,6 +294,13 @@ def get_parser():
 
 if __name__ == "__main__":
     from os import chdir
+    from representation import CargoResult
+
+    def handle_err(res: CargoResult, err: str):
+        if err:
+            pair = (res.format_readable(), err)
+            print(format_pair(pair))
+            exit(1)
 
     parser = get_parser()
     args = parser.parse_args()
@@ -184,9 +309,31 @@ if __name__ == "__main__":
     if args.debug:
         setLevel(logger, "DEBUG")
 
+    compile = Compile(release, args.timeout)
     chdir(args.project_dir)
 
-    dct, err = run_compile(release)
+    res_common, err = compile.run_compile()
+    handle_err(res_common, err)
 
-    pair = (format(dct), err)
-    print(format_pair(pair))
+    if args.format == "count":
+        res_common = res_common.convert_to_count()
+
+    elif args.format == "file_base":
+        res_common = res_common.convert_to_file_base()
+
+    elif args.format == "file_count":
+        res_common = res_common.convert_to_file_count()
+
+    if args.filter_keys:
+        res_common, err = res_common.filter(
+            args.filter_keys,
+            args.filter_offset,
+            args.filter_count,
+        )
+        handle_err(res_common, err)
+
+    if args.raw:
+        print(res_common.format_raw())
+
+    else:
+        print(res_common.format_readable())
