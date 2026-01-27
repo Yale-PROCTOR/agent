@@ -6,7 +6,7 @@ from pathlib import Path
 from time import time
 
 from agent import BaseAgent
-from clippy import ClippyTools, run_clippy, rustup_add_clippy
+from clippy import Clippy
 from compile import create_compile_tool
 from editor import create_editor_tool
 from openai_agent import OpenAIAgent
@@ -35,13 +35,14 @@ def translate(
         return
 
     chdir(project_dir)
-    rustup_add_clippy()
+    clippy = Clippy(lint_to_group_dct, timeout)
 
-    clippy_tools = ClippyTools(lint_to_group_dct, timeout)
+    clippy.rustup_add_clippy()
+
     available_tools = {
         "compile_tool": create_compile_tool(release, timeout),
-        "refresh_clippy_lints_tool": clippy_tools.refresh_clippy_lints_tool,
-        "view_clippy_lints_tool": clippy_tools.view_clippy_lints_tool,
+        "refresh_clippy_lints_tool": clippy.refresh_clippy_lints_tool,
+        "view_clippy_lints_tool": clippy.view_clippy_lints_tool,
         "tests_tool": create_tests_tool(timeout),
         "editor_tool": create_editor_tool(),
     }
@@ -67,15 +68,11 @@ def translate(
         else:
             mcp_clients.append(agent.mcp_clients[name])
 
-    initial_lints_dct, err = run_clippy(
-        lint_to_group_dct=lint_to_group_dct,
-        timeout=timeout,
-        fix=True,
-    )
+    res_base, err = clippy.run_clippy(fix=True)
     if err:
         logger.critical(f"Error during initial clippy fix: {err}")
         return
-    elif not initial_lints_dct:
+    elif res_base.is_empty():
         logger.info("Initial clippy fix resolved everything")
         return
 
@@ -127,13 +124,10 @@ def create_status_json(
         "success": False,
     }
 
-    lints_dct, err = run_clippy(
-        lint_to_group_dct=lint_to_group_dct,
-        timeout=timeout,
-    )
+    res_base, err = Clippy(lint_to_group_dct, timeout).run_clippy()
     if err:
         logger.critical(f"Error during final clippy lints: {err}")
-    elif not lints_dct:
+    elif res_base.is_empty():
         logger.info("Final clippy success")
         status_dct["lints_success"] = True
 
