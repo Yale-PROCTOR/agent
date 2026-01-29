@@ -3,10 +3,10 @@ import json
 import re
 import subprocess
 
-from representation import CargoResultBase
+from representation import CargoResultBase, print_exit_on_error
 from strands.tools import tool
 
-from utils import format_pair, getLogger, setLevel
+from utils import getLogger, setLevel
 
 logger = getLogger(__name__)
 
@@ -294,13 +294,6 @@ def get_parser():
 
 if __name__ == "__main__":
     from os import chdir
-    from representation import CargoResult
-
-    def handle_err(res: CargoResult, err: str):
-        if err:
-            pair = (res.format_readable(), err)
-            print(format_pair(pair))
-            exit(1)
 
     parser = get_parser()
     args = parser.parse_args()
@@ -313,7 +306,7 @@ if __name__ == "__main__":
     chdir(args.project_dir)
 
     res_common, err = compile.run_compile()
-    handle_err(res_common, err)
+    print_exit_on_error(res_common, err)
 
     if args.format == "count":
         res_common = res_common.convert_to_count()
@@ -330,10 +323,9 @@ if __name__ == "__main__":
             args.filter_offset,
             args.filter_count,
         )
-        handle_err(res_common, err)
+        print_exit_on_error(res_common, err)
 
     if args.raw:
         print(res_common.format_raw())
-
     else:
         print(res_common.format_readable())
