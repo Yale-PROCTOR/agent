@@ -4,111 +4,118 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from representation import TestsResult, print_exit_on_error
 from bs4 import BeautifulSoup
 from strands.tools import tool
 
-from utils import format_pair, getLogger, setLevel
+from utils import getLogger, setLevel
 
 logger = getLogger(__name__)
 
 
-def format(dct: dict) -> str:
-    res = json.dumps(dct, indent=2)
-    return res.encode().decode("unicode-escape")
+class Tests:
+    def __init__(self, timeout: int):
+        self.timeout = timeout
+
+    def _parse_xml(self, xml_path: str, test_vectors_path: str) -> dict[str, any]:
+        xml_path = Path(xml_path)
+
+        if not xml_path.exists():
+            return {"error": f"File not found: {xml_path}"}
+
+        with open(xml_path, "rt") as fp:
+            xmlsoup = BeautifulSoup(fp, "xml")
+
+        tests_attr = "tests"
+        known_attrs = ["errors", "failures", "skipped"]
+        ignore_test_names = ["configure", "build", "execution"]
+
+        ret_dct = {}
+
+        testsuites = list(xmlsoup.testsuites.find_all("testsuite"))
+        assert len(testsuites) == 1, f"Testsuites of len {len(testsuites)}"
+        testsuite = xmlsoup.testsuite
+
+        ret_dct[tests_attr] = int(testsuite[tests_attr])
+        successes = ret_dct[tests_attr]
+        for attr in known_attrs:
+            val = int(testsuite[attr])
+            ret_dct[attr] = val
+            successes -= val
+        ret_dct["successes"] = successes
+
+        for testcase in xmlsoup.testsuites.find_all("testcase"):
+            incorrect_soup = testcase.find("failure")
+            if not incorrect_soup:
+                continue
+
+            ret_dct.setdefault("incorrect_testcases", [])
+
+            test_name = testcase["name"]
+            test_vector_path = f"{test_vectors_path}/{test_name}.json"
+
+            test_dct = {
+                "name": test_name,
+                incorrect_soup.name: incorrect_soup["message"],
+            }
+
+            if test_name not in ignore_test_names:
+                with open(test_vector_path, "rt") as fp:
+                    test_vector_dct = json.load(fp)
+                    test_dct.update(test_vector_dct)
+
+            ret_dct["incorrect_testcases"].append(test_dct)
+
+        return ret_dct
+
+    def run_tests(self, timeout: int = None) -> tuple[TestsResult, str]:
+        timeout = timeout or self.timeout
+
+        script = "run_tests"
+        script_path = shutil.which(script)
+
+        if script_path is None:
+            msg = f"Internal error: Script not found in PATH: {script}"
+            logger.error(msg)
+            return "", msg
+
+        test_vectors_path = "../test_vectors"
+        res_xml = ".tests.xml"
+        args = [script_path, ".", res_xml, "--verbose"]
+
+        try:
+            subprocess.run(
+                args,
+                timeout=timeout,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            res_dct = self._parse_xml(res_xml, test_vectors_path)
+            error = ""
+
+        except subprocess.CalledProcessError as e:
+            logger.warning(f"run_tests terminated with return code: {e.returncode}")
+            res_dct = {"stdout": e.stdout}
+            error = str(e.stderr.strip())
+
+        except Exception as e:
+            logger.error("Exception occured during run_tests", exc_info=e)
+            res_dct = {}
+            error = str(e)
+
+        finally:
+            Path(res_xml).unlink(missing_ok=True)
+
+        return TestsResult(res_dct), error
 
 
-def parse_xml(xml_path: str, test_vectors_path: str) -> dict[str, any]:
-    xml_path = Path(xml_path)
+class TestsTools:
+    def __init__(self, timeout: int):
+        self.tests = Tests(timeout)
 
-    if not xml_path.exists():
-        return {"error": f"File not found: {xml_path}"}
-
-    with open(xml_path, "rt") as fp:
-        xmlsoup = BeautifulSoup(fp, "xml")
-
-    tests_attr = "tests"
-    known_attrs = ["errors", "failures", "skipped"]
-    ignore_test_names = ["configure", "build", "execution"]
-
-    ret_dct = {}
-
-    testsuites = list(xmlsoup.testsuites.find_all("testsuite"))
-    assert len(testsuites) == 1, f"Testsuites of len {len(testsuites)}"
-    testsuite = xmlsoup.testsuite
-
-    ret_dct[tests_attr] = int(testsuite[tests_attr])
-    successes = ret_dct[tests_attr]
-    for attr in known_attrs:
-        val = int(testsuite[attr])
-        ret_dct[attr] = val
-        successes -= val
-    ret_dct["successes"] = successes
-
-    for testcase in xmlsoup.testsuites.find_all("testcase"):
-        incorrect_soup = testcase.find("failure")
-        if not incorrect_soup:
-            continue
-
-        ret_dct.setdefault("incorrect_testcases", [])
-
-        test_name = testcase["name"]
-        test_vector_path = f"{test_vectors_path}/{test_name}.json"
-
-        test_dct = {
-            "name": test_name,
-            incorrect_soup.name: incorrect_soup["message"],
-        }
-
-        if test_name not in ignore_test_names:
-            with open(test_vector_path, "rt") as fp:
-                test_vector_dct = json.load(fp)
-                test_dct.update(test_vector_dct)
-
-        ret_dct["incorrect_testcases"].append(test_dct)
-
-    return ret_dct
-
-
-def run_tests(timeout: int = 300) -> tuple[dict[str, any], str]:
-    script = "run_tests"
-    script_path = shutil.which(script)
-
-    if script_path is None:
-        msg = f"Internal error: Script not found in PATH: {script}"
-        logger.error(msg)
-        return "", msg
-
-    test_vectors_path = "../test_vectors"
-    res_xml = ".tests.xml"
-    args = [script_path, ".", res_xml, "--verbose"]
-
-    try:
-        subprocess.run(
-            args,
-            timeout=timeout,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        return parse_xml(res_xml, test_vectors_path), ""
-
-    except subprocess.CalledProcessError as e:
-        logger.warning(f"run_tests terminated with return code: {e.returncode}")
-        return {"stdout": e.stdout}, str(e.stderr.strip())
-
-    except Exception as e:
-        logger.error("Exception occured during run_tests", exc_info=e)
-        return {}, str(e)
-
-    finally:
-        Path(res_xml).unlink(missing_ok=True)
-
-
-def create_tests_tool(
-    timeout: int,
-):
     @tool
-    def tests_tool() -> tuple[str, str]:
+    def tests_tool(self) -> tuple[str, str]:
         """
         Run end-to-end tests on the current Rust project.
 
@@ -127,10 +134,8 @@ def create_tests_tool(
                 invocation went wrong. If it is present, it provides useful
                 information about the error.
         """
-        dct, err = run_tests(timeout)
-        return format(dct), err
-
-    return tests_tool
+        res_tests, err = self.tests.run_tests()
+        return res_tests.format_readable(), err
 
 
 def get_parser():
@@ -143,6 +148,12 @@ def get_parser():
         "project_dir",
         type=str,
         help="the directory of the Rust project",
+    )
+
+    parser.add_argument(
+        "--timeout",
+        default=300,
+        help="timeout (sec) of the test invocation",
     )
 
     parser.add_argument(
@@ -163,9 +174,10 @@ if __name__ == "__main__":
     if args.debug:
         setLevel(logger, "DEBUG")
 
+    tests = Tests(args.timeout)
     chdir(args.project_dir)
 
-    dct, err = run_tests()
+    res_tests, err = tests.run_tests()
+    print_exit_on_error(res_tests, err)
 
-    pair = (format(dct), err)
-    print(format_pair(pair))
+    print(res_tests.format_readable())
