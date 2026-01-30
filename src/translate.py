@@ -6,12 +6,14 @@ from pathlib import Path
 from time import time
 
 from agent import BaseAgent
-from clippy import Clippy
-from compile import create_compile_tool
+from clippy import ClippyTools, Clippy
+from compile import CompileTools, Compile
 from editor import create_editor_tool
 from openai_agent import OpenAIAgent
-from tests import create_tests_tool, run_tests
+from tests import TestsTools, Tests
+from representation import CargoResultBase, TestsResult
 from utils import getLogger
+from typing import Union
 
 logger = getLogger(__name__)
 
@@ -26,8 +28,13 @@ def translate(
     timeout: int,
     release: bool = True,
 ):
-    llm_out = res_dir / "llm_response.txt"
     project_id = project_dir.as_posix()
+
+    llm_file_log_dir = res_dir / "llm_response_logs"
+    llm_file_log_dir.mkdir(parents=True, exist_ok=True)
+
+    status_logs_dir = res_dir / "status_logs"
+    status_logs_dir.mkdir(parents=True, exist_ok=True)
 
     cargo_toml = project_dir / "Cargo.toml"
     if not cargo_toml.exists():
@@ -35,110 +42,160 @@ def translate(
         return
 
     chdir(project_dir)
+
     clippy = Clippy(lint_to_group_dct, timeout)
-
     clippy.rustup_add_clippy()
-
-    available_tools = {
-        "compile_tool": create_compile_tool(release, timeout),
-        "refresh_clippy_lints_tool": clippy.refresh_clippy_lints_tool,
-        "view_clippy_lints_tool": clippy.view_clippy_lints_tool,
-        "tests_tool": create_tests_tool(timeout),
-        "editor_tool": create_editor_tool(),
-    }
-
-    tools = []
-
-    # filter custom tools
-    custom_tool_names = []
-    custom_tools = custom_tools or []
-    for name in custom_tools:
-        if name not in available_tools:
-            logger.warning(f"Provided unavailable custom tool: {name}")
-        else:
-            custom_tool_names.append(name)
-            tools.append(available_tools[name])
-
-    # filter mcp tools
-    mcp_clients = []
-    mcp_tools = mcp_tools or []
-    for name in mcp_tools:
-        if name not in agent.mcp_clients:
-            logger.warning(f"Provided unavailable mcp tool: {name}")
-        else:
-            mcp_clients.append(agent.mcp_clients[name])
 
     res_base, err = clippy.run_clippy(fix=True)
     if err:
         logger.critical(f"Error during initial clippy fix: {err}")
         return
-    elif res_base.is_empty():
+    elif res_base.is_successful():
         logger.info("Initial clippy fix resolved everything")
         return
 
-    prompt = agent.create_prompt(custom_tool_names)
+    res_file_base_dct = res_base.convert_to_file_base().res_dct
 
     logger.info(f"Starting {project_id}")
-    try:
-        st = time()
+    logger.info(f"Files to resolve: {len(res_file_base_dct)}")
 
-        with ExitStack() as stack:
-            for mcp_client in mcp_clients:
-                stack.enter_context(mcp_client)
-                mcp_tools = mcp_client.list_tools_sync()
-                tools.extend(mcp_tools)
+    for filename in res_file_base_dct:
+        file_basename = Path(filename).name
+        clippy_tools = ClippyTools(lint_to_group_dct, timeout, filename)
+        compile_tools = CompileTools(release, timeout, filename)
+        tests_tools = TestsTools(timeout)
 
-            response = agent.query(prompt, tools, temperature=0)
+        available_tools = {
+            "refresh_compile_lints_tool": compile_tools.refresh_compile_lints_tool,
+            "view_compile_lints_tool": compile_tools.view_compile_lints_tool,
+            "refresh_clippy_lints_tool": clippy_tools.refresh_clippy_lints_tool,
+            "view_clippy_lints_tool": clippy_tools.view_clippy_lints_tool,
+            "tests_tool": tests_tools.tests_tool,
+            "editor_tool": create_editor_tool(),
+        }
 
-        logger.info(response.to_string(with_trace=False))
+        tools = []
 
-        took_time = time() - st
-        logger.info(f"Took time: {took_time:.2f}s")
+        # filter custom tools
+        custom_tool_names = []
+        custom_tools = custom_tools or []
+        for name in custom_tools:
+            if name not in available_tools:
+                logger.warning(f"Provided unavailable custom tool: {name}")
+            else:
+                custom_tool_names.append(name)
+                tools.append(available_tools[name])
 
-        with open(llm_out, "w") as fd:
-            fd.write(f"{response.to_string()}\n\n")
-            fd.write(f"Took time: {took_time:.2f}s\n")
+        # filter mcp tools
+        mcp_clients = []
+        mcp_tools = mcp_tools or []
+        for name in mcp_tools:
+            if name not in agent.mcp_clients:
+                logger.warning(f"Provided unavailable mcp tool: {name}")
+            else:
+                mcp_clients.append(agent.mcp_clients[name])
 
-    except Exception as e:
-        logger.error(f"Exception found evaluating {project_id}", exc_info=e)
+        prompt = agent.create_prompt(custom_tool_names)
+        logger.info(f"Starting processing {filename}")
 
-    finally:
-        status_dct = create_status_json(
-            res_dir=res_dir,
-            model_id=agent.model_id,
-            lint_to_group_dct=lint_to_group_dct,
-            timeout=timeout,
-        )
-        logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
-        logger.info(f"Ending {project_id}")
+        try:
+            st = time()
+
+            with ExitStack() as stack:
+                for mcp_client in mcp_clients:
+                    stack.enter_context(mcp_client)
+                    mcp_tools = mcp_client.list_tools_sync()
+                    tools.extend(mcp_tools)
+
+                response = agent.query(prompt, tools, temperature=0)
+
+            # logger.info(response.to_string(with_trace=False))
+
+            took_time = time() - st
+            logger.info(f"Took time: {took_time:.2f}s")
+
+            llm_out = llm_file_log_dir / f"llm_response_{file_basename}.txt"
+            with open(llm_out, "w") as fp:
+                fp.write(f"{response.to_string()}\n\n")
+                fp.write(f"Took time: {took_time:.2f}s\n")
+
+        except Exception as e:
+            logger.error(f"Exception found evaluating {project_id}", exc_info=e)
+
+        finally:
+            status_json = status_logs_dir / f"status_{file_basename}.json"
+            status_dct = create_status_json(
+                res_dir=res_dir,
+                model_id=agent.model_id,
+                status_json=status_json,
+                filename=filename,
+                lint_to_group_dct=lint_to_group_dct,
+                timeout=timeout,
+                release=release,
+            )
+            logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
+            logger.info(f"Ending processing {filename}")
+
+        logger.info(f"Ending {project_id}\n")
 
 
 def create_status_json(
-    res_dir: Path, model_id: str, lint_to_group_dct: dict, timeout: int
+    res_dir: Path,
+    model_id: str,
+    status_json: Path,
+    filename: str,
+    lint_to_group_dct: dict,
+    timeout: int,
+    release: bool,
 ) -> dict:
-    status_json = res_dir / "status.json"
+    success_statuses = [
+        "compile_lints_success",
+        "clippy_lints_success",
+        "tests_success",
+    ]
+
     status_dct = {
         "model_id": model_id,
-        "lints_success": False,
-        "tests_success": False,
+        **{key: False for key in success_statuses},
         "success": False,
     }
 
+    def check_and_update(
+        res_common: Union[CargoResultBase, TestsResult],
+        err: str,
+        kind: str,
+        key: str,
+        filename: str = None,
+    ):
+        if err:
+            logger.critical(f"Error during final {kind}: {err}")
+            return
+
+        if filename:
+            assert isinstance(res_common, CargoResultBase)
+
+            res_common, f_err = res_common.convert_to_file_base().filter([filename])
+            if f_err:
+                logger.critical(f"Error during final {kind} filtering: {f_err}")
+                return
+
+        if not res_common.is_successful():
+            logger.warning(f"Unsuccessful final {kind}")
+
+        else:
+            logger.info(f"Successful final {kind}")
+            status_dct[key] = True
+
+    res_base, err = Compile(release, timeout).run_compile()
+    check_and_update(res_base, err, "compilation", "compile_lints_success", filename)
+
     res_base, err = Clippy(lint_to_group_dct, timeout).run_clippy()
-    if err:
-        logger.critical(f"Error during final clippy lints: {err}")
-    elif res_base.is_empty():
-        logger.info("Final clippy success")
-        status_dct["lints_success"] = True
+    check_and_update(res_base, err, "clippy", "clippy_lints_success", filename)
 
-    tests_dct, err = run_tests(timeout=timeout)
-    if err:
-        logger.critical(f"Error during final tests: {err}")
-    elif tests_dct["errors"] + tests_dct["failures"] == 0:
-        logger.info("Final tests success")
-        status_dct["tests_success"] = True
+    res_tests, err = Tests(timeout).run_tests()
+    check_and_update(res_tests, err, "tests", "tests_success")
 
-    status_dct["success"] = status_dct["lints_success"] and status_dct["tests_success"]
+    status_dct["success"] = all(status_dct[val] for val in success_statuses)
 
     with open(status_json, "wt") as fp:
         fp.write(json.dumps(status_dct) + "\n")
