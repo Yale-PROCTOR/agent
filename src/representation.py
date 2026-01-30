@@ -2,7 +2,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 import json
 from itertools import islice
-from typing import Self
 
 
 def print_exit_on_error(res: ToolResult, error: str):
@@ -29,7 +28,7 @@ class ToolResult:
         keys: list[str],
         offset: int = 0,
         count: int = 0,
-    ) -> tuple[Self, str]:
+    ) -> tuple[ToolResult, str]:
         raise NotImplementedError()
 
     def _filter_dct(
@@ -55,10 +54,18 @@ class ToolResult:
         dct_ptr = self.res_dct
         out_dct_ptr = out_dct
 
+        key_chain = []
         key_len = len(keys)
         for idx, key in enumerate(keys):
             if key not in dct_ptr:
-                return {}, f"Incompatible key in the provided order: {key}"
+                if idx == 0:
+                    # top-most not found is positive
+                    return {}, ""
+                else:
+                    key_chain_str = ".".join(key_chain)
+                    return {}, f"Found keys `{key_chain_str}`, but failed at {key}"
+
+            key_chain.append(key)
 
             values = {}
             if idx == key_len - 1:
@@ -84,7 +91,8 @@ class CargoResultBase(ToolResult):
     def __init__(self, base_dct: dict):
         super().__init__(base_dct)
         self.res_count = None
-        self.res_file = None
+        self.res_file_count = None
+        self.res_file_base = None
 
     def convert_to_count(self) -> CargoResultCount:
         # use cached version
@@ -95,24 +103,24 @@ class CargoResultBase(ToolResult):
 
     def convert_to_file_base(self) -> CargoResultFile:
         # use cached version
-        if self.res_file is None:
-            self.res_file = CargoResultFile.from_res_base(self, "file_base")
+        if self.res_file_base is None:
+            self.res_file_base = CargoResultFile.from_res_base(self, "file_base")
 
-        return self.res_file
+        return self.res_file_base
 
     def convert_to_file_count(self) -> CargoResultFile:
         # use cached version
-        if self.res_file is None:
-            self.res_file = CargoResultFile.from_res_base(self, "file_count")
+        if self.res_file_count is None:
+            self.res_file_count = CargoResultFile.from_res_base(self, "file_count")
 
-        return self.res_file
+        return self.res_file_count
 
     def filter(
         self,
         keys: list[str],
         offset: int = 0,
         count: int = 0,
-    ) -> tuple[Self, str]:
+    ) -> tuple[CargoResultBase, str]:
         new_res_dct, err = self._filter_dct(keys, offset, count)
         return CargoResultBase(new_res_dct), err
 
@@ -144,7 +152,7 @@ class CargoResultCount(ToolResult):
         super().__init__(count_dct)
 
     @staticmethod
-    def from_res_base(res_base: CargoResultBase) -> Self:
+    def from_res_base(res_base: CargoResultBase) -> CargoResultCount:
         count_dct = CargoResultCount._to_count_dct(res_base.res_dct)
         return CargoResultCount(count_dct)
 
@@ -189,7 +197,7 @@ class CargoResultCount(ToolResult):
         keys: list[str],
         offset: int = 0,
         count: int = 0,
-    ) -> tuple[Self, str]:
+    ) -> tuple[CargoResultCount, str]:
         new_count_dct, err = self._filter_dct(keys, offset, count)
         return CargoResultCount(new_count_dct), err
 
@@ -228,7 +236,7 @@ class CargoResultFile(ToolResult):
             self.proc_res_dct[filename] = inner_res.res_dct
 
     @staticmethod
-    def from_res_base(res_base: CargoResultBase, format: str) -> Self:
+    def from_res_base(res_base: CargoResultBase, format: str) -> CargoResultFile:
         file_dct = CargoResultFile._to_file_dct(res_base.res_dct)
         return CargoResultFile(file_dct, format)
 
@@ -271,12 +279,18 @@ class CargoResultFile(ToolResult):
 
         return res_dct
 
+    def is_file_base(self):
+        return self.format == "file_base"
+
+    def is_file_count(self):
+        return self.format == "file_count"
+
     def filter(
         self,
         keys: list[str],
         offset: int = 0,
         count: int = 0,
-    ) -> tuple[Self, str]:
+    ) -> tuple[CargoResultFile, str]:
         new_file_dct, err = self._filter_dct(keys, offset, count)
         return CargoResultFile(new_file_dct, self.format), err
 
@@ -296,7 +310,7 @@ class CargoResultFile(ToolResult):
 
 class TestsResult(ToolResult):
     def __init__(self, res_dct: dict):
-        super().__init_(res_dct)
+        super().__init__(res_dct)
 
     def is_successful(self) -> bool:
         assert "errors" in self.res_dct and "failures" in self.res_dct
@@ -307,7 +321,7 @@ class TestsResult(ToolResult):
         keys: list[str],
         offset: int = 0,
         count: int = 0,
-    ) -> tuple[Self, str]:
+    ) -> tuple[TestsResult, str]:
         return self, ""
 
     def format_readable(self, prefix: str = "") -> str:
