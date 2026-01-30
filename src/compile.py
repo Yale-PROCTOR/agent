@@ -158,6 +158,7 @@ class CompileTools:
     def __init__(self, release: bool, timeout: int, filename: str):
         self.compile = Compile(release, timeout)
         self.filename = filename
+        self.res_file_base = None
 
     @tool
     def refresh_compile_lints_tool(self) -> tuple[str, str]:
@@ -176,12 +177,19 @@ class CompileTools:
                 invocation went wrong. If it is present, it provides useful
                 information about the error.
         """
-        res_base, err = self.compile.run_compile()
-        res_file_base = res_base.convert_to_file_base().filter([self.filename])
-        res_file_count = res_base.convert_to_file_count().filter([self.filename])
+        res_base, err_base = self.compile.run_compile()
+        res_file_base, err_fbase = res_base.convert_to_file_base().filter(
+            [self.filename]
+        )
+        res_file_count, err_fcount = res_base.convert_to_file_count().filter(
+            [self.filename]
+        )
 
-        if not err:
-            self.res_file_base = res_file_base
+        self.res_file_base = res_file_base
+
+        err = err_base
+        if err_fcount:
+            err += f" {err_base}"
 
         return res_file_count.format_readable(), err
 
@@ -196,7 +204,17 @@ class CompileTools:
     ) -> tuple[str, str]:
         """
         Filter and view the underlying `k0::k1::k2` lints.
+        The k0, k1, k2 parameters do not contain the primary `filename` key.
 
+        Parameters for rustc:
+            - k0 = rustc
+            - k1 = level
+            - k2 = code
+
+        You can limit the result starting from `offset` up to `count` elements.
+        Use this tool to render specific lints and compilation errors.
+
+        Note: To refresh the lints use the `refresh_clippy_lints_tool`.
         You can limit the result starting from `offset` up to `count` elements.
         Use this tool to render specific lints and compilation errors.
 

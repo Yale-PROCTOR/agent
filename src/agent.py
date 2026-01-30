@@ -128,7 +128,8 @@ class AgentResponse:
             status = content_dct["toolResult"]["status"]
             content_dcts = content_dct["toolResult"]["content"]
             unicode_escape = name in [
-                "compile_tool",
+                "refresh_compile_lints_tool",
+                "view_compile_lints_tool",
                 "refresh_clippy_lints_tool",
                 "view_clippy_lints_tool",
                 "tests_tool",
@@ -213,17 +214,29 @@ possible by rewriting only the necessary parts of the source code."""
 
     # include indenting
     custom_tool_prompts = {
-        "compile_tool": (
+        "refresh_compile_lints_tool": (
             """\
-    - Use the `compile_tool` in order to find the remaining rustc warnings and
-    errors that need to be resolved. The goal is to resolve all of them.
+    - Use the `refresh_compile_lints_tool` in order to find the remaining rustc warnings
+    and errors that need to be resolved. The goal is to resolve all of them.
 
     - Most times, the rustc issues are the same reported using the clippy tools,
     because they both use `rustc` internally. Thus, there is no need to use the
-    `compile_tool` excessively.
+    `refresh_compile_lints_tool` excessively.
 
     - However, it is important in the end always to invoke the `compile_tool` one
-    last time, in order to verify that there are no other errors left."""
+    last time, in order to verify that there are no other errors left.
+    """
+        ),
+        "view_compile_lints_tool": (
+            """\
+    - Use the `view_compile_lints_tool` to focus on specific category and see the
+    actual warnings and errors.
+
+    - Use the `offset` and `count` parameters to explore as many as possible.
+
+    - Pay attention to the possible rustc error messages that might arise due
+    to the proposed changes. The final code should be compiled successfully.
+    """
         ),
         "refresh_clippy_lints_tool": (
             """\
