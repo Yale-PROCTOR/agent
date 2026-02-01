@@ -88,7 +88,7 @@ copy_rust_project() {
     source_dir="${1}"
     dest_dir="${2}"
 
-    [[ -d "${dest_dir}" ]] && rm -r "${dest_dir}"
+    [[ -d "${dest_dir}" ]] && rm -rf "${dest_dir}"
     mkdir -p "${dest_dir}"
 
     find "${source_dir}" -mindepth 1 -maxdepth 1 -name "target" -prune -o -print0 |
