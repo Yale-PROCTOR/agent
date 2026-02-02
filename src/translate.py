@@ -4,16 +4,17 @@ from contextlib import ExitStack
 from os import chdir, environ
 from pathlib import Path
 from time import time
+from typing import Union
 
 from agent import BaseAgent
-from clippy import ClippyTools, Clippy
-from compile import CompileTools, Compile
-from editor import create_editor_tool
+from clippy import Clippy, ClippyTools
+from compile import Compile, CompileTools
+from editor import EditorTools
 from openai_agent import OpenAIAgent
-from tests import TestsTools, Tests
+from prompts import create_instructions_prompt
 from representation import CargoResultBase, TestsResult
+from tests import Tests, TestsTools
 from utils import getLogger
-from typing import Union
 
 logger = getLogger(__name__)
 
@@ -65,7 +66,7 @@ def translate(
         clippy_tools = ClippyTools(lint_to_group_dct, timeout, filename)
         compile_tools = CompileTools(release, timeout, filename)
         tests_tools = TestsTools(timeout)
-        editor_tool = create_editor_tool()
+        editor_tools = EditorTools()
 
         available_tools = {
             "refresh_compile_lints": compile_tools.refresh_compile_lints,
@@ -73,7 +74,7 @@ def translate(
             "refresh_clippy_lints": clippy_tools.refresh_clippy_lints,
             "view_clippy_lints": clippy_tools.view_clippy_lints,
             "run_tests": tests_tools.run_tests,
-            "editor": editor_tool,
+            "editor": editor_tools.editor,
         }
 
         tools = []
@@ -84,9 +85,12 @@ def translate(
         for name in custom_tools:
             if name not in available_tools:
                 logger.warning(f"Provided unavailable custom tool: {name}")
-            else:
-                custom_tool_names.append(name)
-                tools.append(available_tools[name])
+                continue
+
+            custom_tool_names.append(name)
+            tools.append(available_tools[name])
+
+        prompt = create_instructions_prompt(custom_tool_names)
 
         # filter mcp tools
         mcp_clients = []
@@ -94,11 +98,11 @@ def translate(
         for name in mcp_tools:
             if name not in agent.mcp_clients:
                 logger.warning(f"Provided unavailable mcp tool: {name}")
-            else:
-                mcp_client = agent.mcp_clients[name]
-                mcp_clients.append(mcp_client)
+                continue
 
-        prompt = agent.create_prompt(custom_tool_names)
+            mcp_client = agent.mcp_clients[name]
+            mcp_clients.append(mcp_client)
+
         logger.info(f"Starting processing {filename}")
 
         try:
@@ -258,7 +262,8 @@ def get_parser():
     parser.add_argument(
         "--custom_tools",
         nargs="*",
-        default=list(BaseAgent.custom_tool_prompts.keys()),
+        default=list(BaseAgent.custom_tool_names),
+        choices=list(BaseAgent.custom_tool_names),
         help="specify which custom tools to use",
     )
 
@@ -266,8 +271,8 @@ def get_parser():
         "--mcp_tools",
         nargs="*",
         default=[],
-        help="specify which mcp tools to use, "
-        f"available: {list(BaseAgent.mcp_clients.keys())}",
+        choices=list(BaseAgent.mcp_clients.keys()),
+        help="specify which mcp tools to use, ",
     )
 
     parser.add_argument(

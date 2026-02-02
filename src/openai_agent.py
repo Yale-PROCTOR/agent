@@ -4,6 +4,7 @@ from strands.models.openai import OpenAIModel
 
 from agent import AgentResponse, BaseAgent
 from conversation_manager import CustomSlidingWindowConversationManager
+from prompts import SYSTEM_PROMPT
 from utils import getLogger
 
 logger = getLogger(__name__)
@@ -27,7 +28,7 @@ class OpenAIAgent(BaseAgent):
     def query(
         self,
         prompt: str,
-        tools: list = None,
+        tools: list[any] = None,
         timeout_sec: float = 1800.0,
         **params,
     ) -> AgentResponse:
@@ -47,7 +48,7 @@ class OpenAIAgent(BaseAgent):
         conversation_manager = CustomSlidingWindowConversationManager()
         agent = Agent(
             model=model,
-            system_prompt=self._system_prompt,
+            system_prompt=SYSTEM_PROMPT,
             tools=tools,
             callback_handler=None,
             conversation_manager=conversation_manager,

@@ -5,6 +5,7 @@ from strands.agent import AgentResult
 from strands.telemetry import EventLoopMetrics, metrics_to_string
 from strands.tools.mcp import MCPClient
 
+from prompts import custom_tool_prompts
 from utils import getLogger
 
 logger = getLogger(__name__)
@@ -132,7 +133,7 @@ class AgentResponse:
                 "view_compile_lints",
                 "refresh_clippy_lints",
                 "view_clippy_lints",
-                "refresh_tests",
+                "run_tests",
             ]
 
             msg = f"Tool Result `{name}`:"
@@ -206,109 +207,7 @@ class BaseAgent:
         )
     }
 
-    _system_prompt = """\
-You are an expert in analyzing Rust code and improving its idiomaticity.
-The Clippy tool is responsible for providing the necessary lints that need
-to be resolved. Your role is to try to resolve as many clippy lints as
-possible by rewriting only the necessary parts of the source code."""
-
-    # include indenting
-    custom_tool_prompts = {
-        "refresh_compile_lints": (
-            """\
-    - Use the `refresh_compile_lints` tool in order to find the remaining rustc warnings
-    and errors that need to be resolved. The goal is to resolve all of them.
-
-    - Most times, the rustc issues are the same reported using the clippy tools,
-    because they both use `rustc` internally. Thus, there is no need to use the
-    `refresh_compile_lints` excessively.
-
-    - However, it is important in the end always to invoke the `compile_tool` one
-    last time, in order to verify that there are no other errors left.
-    """
-        ),
-        "view_compile_lints": (
-            """\
-    - Use the `view_compile_lints` tool to focus on specific category and see the
-    actual warnings and errors.
-
-    - Use the `offset` and `count` parameters to explore as many as possible.
-
-    - Pay attention to the possible rustc error messages that might arise due
-    to the proposed changes. The final code should be compiled successfully.
-
-    - Use these only for the elements in `refresh_compile_lints`, not for the
-    ones in `refresh_clippy_lints`.
-    """
-        ),
-        "refresh_clippy_lints": (
-            """\
-    - Use the `refresh_clippy_lints` tool in order to find the remaining lints that
-    need to be resolved. The goal is to resolve all of them.
-
-    - In the end, always invoke the `refresh_clippy_lints` one last time, in order
-    to verify that there are no other errors or lints left to be resolved.
-    This tool is **always right**, and you **must** follow its output. If it finds
-    lints and errors, then these exist and should be resolved.
-    """
-        ),
-        "view_clippy_lints": (
-            """\
-    - Use the `view_clippy_lints` tool to focus on specific category and see the
-    actual lints.
-
-    - Use the `offset` and `count` parameters to explore as many lints as possible.
-
-    - Pay attention to the possible rustc error messages
-    that might arise due to the proposed changes. The final code should
-    be compiled successfully.
-
-    - Use these only for the elements in `refresh_clippy_lints`, not for the
-    ones in `refresh_compile_lints`.
-    """
-        ),
-        "run_tests": (
-            """\
-    - Use the `run_tests` tool in the beginning in order to check if there are
-    any incorrect test cases. If there are, then you do not have to
-    resolve them, because they are inherent to the initial project state.
-
-    - Use the `run_tests` in order to check that the end-to-end
-    tests pass. In case you make a change that breaks an already passing test,
-    then refine your changes until the test succeeds.
-
-    - In the end, always invoke the `run_tests` one last time, in order
-    to verify that there are no additional failing tests."""
-        ),
-        "editor": (
-            """\
-    - Use the `editor` tool to make the appropriate changes in the
-    source code files. The files that need change are in the `src` directory.
-
-    - Since the current working directory contains the project, the path
-    arguments to the `editor` should start with nothing or `./`.
-    For example use either `src/main.rs` or `./src/main.rs`. Do not use a
-    leading `/`, because it changes the project directory.
-
-    - Use the file and line numbers included in the clippy errors and lints.
-    For example if you see: `--> src/main.rs 42:17`, this means that the
-    lint refers to file `src/main.rs` at line `42` and column `17`.
-    Additionally, notice the code snippets that are provided, since these
-    provide more information about the surrounding context of the lint.
-    Use these instead of making redundant calls to the `editor` to view
-    the same snippets or find the line number of specific content.
-
-    - To add missing safety documentation use only the `insert_fun_doc` command.
-    Given the function signature and the doc comment, it will automatically insert
-    the doc comment saving you time and effort.
-
-    - If one of your changes introduce any unexpected errors or lints,
-    you **should use** the `undo_edit` command to undo the last change
-    you made, instead of trying to fix that. Be careful, however, because
-    the `undo_edit` command undoes only your last change and not any past change.
-    """
-        ),
-    }
+    custom_tool_names = list(custom_tool_prompts.keys())
 
     def __init__(
         self,
@@ -324,55 +223,10 @@ possible by rewriting only the necessary parts of the source code."""
 
         logger.info(f"Initializing {self.name}: {self.model_id} @ {self.base_url}")
 
-    def prompt_from_tool_names(self, tool_names):
-        if not tool_names:
-            return ""
-
-        available_tools = list(self.custom_tool_prompts.keys())
-        tool_prompts = ""
-
-        for name in tool_names:
-            if name not in available_tools:
-                logger.warning(f"Provided unavailable tool: {name}")
-            else:
-                tool_prompts += f"{self.custom_tool_prompts[name]}\n"
-
-        if not tool_prompts:
-            return ""
-
-        return f"""\
-<tool_usage>
-You are given a series of tools, which you can use to aid
-your repair. You can call them as many times as you want.
-Perform the repair according to the following instructions:
-{tool_prompts}
-</tool_usage>"""
-
-    def create_prompt(
-        self,
-        custom_tool_names: list[str],
-    ):
-        # whole prompt
-        return f"""\
-<instructions>
-The current working directory contains a Rust project that doesn't
-conform to clippy lints. The source code files that need to be changed
-are located in the `src` directory. You need to resolve all the
-lints that clippy provides, thus improving the idiomaticity of the
-Rust code. You should not stop until all lints and errors are resolved.
-</instructions>
-
-{self.prompt_from_tool_names(custom_tool_names)}
-
-<instructions>
-Start using the tools to resolve the clippy lints and rustc errors.
-You **MUST NOT** modify the code in any other way you are not instructed to.
-</instructions>"""
-
     def query(
         self,
         prompt: str,
-        tools: list = None,
+        tools: list[any] = None,
         timeout_sec: float = None,
         *kwargs,
     ) -> AgentResponse:

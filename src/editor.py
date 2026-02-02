@@ -576,9 +576,33 @@ def editor(
         }
 
 
-def create_editor_tool():
-    os.environ["BYPASS_TOOL_CONSENT"] = "true"
-    return editor
+class EditorTools:
+    def __init__(self):
+        os.environ["BYPASS_TOOL_CONSENT"] = "true"
+
+    editor_prompt = """\
+    >> editor <<
+
+    - Use the `editor` tool to make the appropriate changes in the
+    source code files. The files that need change are in the `src` directory.
+
+    - Since the current working directory contains the project, the path
+    arguments to the `editor` should be relative, like `src/main.rs` or `./src/main.rs`
+    Do not use a leading `/`, because it changes the project directory.
+
+    - Use the file and line numbers included in the clippy errors and lints.
+    For example if you see: `--> src/main.rs 42:17`, this means that the
+    lint refers to file `src/main.rs` at line `42` and column `17`.
+
+    - To add missing safety documentation use only the `insert_fun_doc` command.
+    Given the function signature and the doc comment, it will automatically insert
+    the doc comment saving you time and effort.
+
+    - If one of your changes introduce any unexpected errors or lints,
+    you **should use** the git tools and **not** the `undo_edit` command."""
+
+    def get_editor_tool(self) -> any:
+        return editor
 
 
 if __name__ == "__main__":

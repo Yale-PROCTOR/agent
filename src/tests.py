@@ -4,11 +4,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from representation import TestsResult, print_exit_on_error
 from bs4 import BeautifulSoup
 from strands.tools import tool
 
-from utils import getLogger, setLevel
+from representation import TestsResult
+from utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -114,6 +114,20 @@ class TestsTools:
     def __init__(self, timeout: int):
         self.tests = Tests(timeout)
 
+    run_tests_prompt = """\
+    >> run_tests <<
+
+    - Use the `run_tests` tool in the beginning in order to check if there are
+    any incorrect test cases. If there are, then you do not have to
+    resolve them, because they are inherent to the initial project state.
+
+    - Use the `run_tests` in order to check that the end-to-end
+    tests pass. In case you make a change that breaks an already passing test,
+    then refine your changes until the test succeeds.
+
+    - In the end, always invoke the `run_tests` one last time, in order
+    to verify that there are no additional failing tests."""
+
     @tool
     def run_tests(self) -> tuple[str, str]:
         """
@@ -167,6 +181,9 @@ def get_parser():
 
 if __name__ == "__main__":
     from os import chdir
+
+    from representation import print_exit_on_error
+    from utils import setLevel
 
     parser = get_parser()
     args = parser.parse_args()

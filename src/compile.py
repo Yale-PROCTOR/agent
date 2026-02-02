@@ -3,10 +3,10 @@ import json
 import re
 import subprocess
 
-from representation import CargoResultBase, print_exit_on_error
 from strands.tools import tool
 
-from utils import getLogger, setLevel
+from representation import CargoResultBase
+from utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -160,6 +160,33 @@ class CompileTools:
         self.filename = filename
         self.res_file_base = None
 
+    refresh_compile_lints_prompt = """\
+    >> refresh_compile_lints <<
+
+    - Use the `refresh_compile_lints` tool to find the remaining rustc warnings
+    and errors that need to be resolved. The goal is to resolve all of them.
+
+    - Most times, the rustc issues are the same reported using the clippy tools,
+    because they both use `rustc` internally. Thus, there is no need to use the
+    `refresh_compile_lints` excessively.
+
+    - However, it is important in the end always to invoke the `refresh_compile_lints`
+    one last time to verify that there are no other errors left."""
+
+    view_compile_lints_prompt = """\
+    >> view_compile_lints <<
+
+    - Use the `view_compile_lints` tool to focus on specific category and see the
+    actual warnings and errors.
+
+    - Use the `offset` and `count` parameters to explore as many as possible.
+
+    - Pay attention to the possible rustc error messages that might arise due
+    to the proposed changes. The final code should be compiled successfully.
+
+    - Use these only for the elements in `refresh_compile_lints`, not for the
+    ones in `refresh_clippy_lints`."""
+
     @tool
     def refresh_compile_lints(self) -> tuple[str, str]:
         """
@@ -308,6 +335,9 @@ def get_parser():
 
 if __name__ == "__main__":
     from os import chdir
+
+    from representation import print_exit_on_error
+    from utils import setLevel
 
     parser = get_parser()
     args = parser.parse_args()

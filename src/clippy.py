@@ -4,9 +4,9 @@ import re
 import subprocess
 
 from strands.tools import tool
-from representation import CargoResultBase, print_exit_on_error
 
-from utils import getLogger, setLevel
+from representation import CargoResultBase
+from utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -222,6 +222,32 @@ class ClippyTools:
         self.filename = filename
         self.res_file_base = None
 
+    refresh_clippy_lints_prompt = """\
+    >> refresh_clippy_lints <<
+
+    - Use the `refresh_clippy_lints` tool in order to find the remaining lints that
+    need to be resolved. The goal is to resolve all of them.
+
+    - In the end, always invoke the `refresh_clippy_lints` one last time, in order
+    to verify that there are no other errors or lints left to be resolved.
+    This tool is **always right**, and you **must** follow its output. If it finds
+    lints and errors, then these exist and should be resolved."""
+
+    view_clippy_lints_prompt = """\
+    >> view_clippy_lints <<
+
+    - Use the `view_clippy_lints` tool to focus on specific category and see the
+    actual lints.
+
+    - Use the `offset` and `count` parameters to explore as many lints as possible.
+
+    - Pay attention to the possible rustc error messages
+    that might arise due to the proposed changes. The final code should
+    be compiled successfully.
+
+    - Use these only for the elements in `refresh_clippy_lints`, not for the
+    ones in `refresh_compile_lints`."""
+
     @tool
     def refresh_clippy_lints(self) -> tuple[str, str]:
         """
@@ -394,6 +420,9 @@ def get_parser():
 
 if __name__ == "__main__":
     from os import chdir
+
+    from representation import print_exit_on_error
+    from utils import setLevel
 
     parser = get_parser()
     args = parser.parse_args()
