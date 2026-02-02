@@ -1,5 +1,4 @@
 import logging
-from pathlib import Path
 from typing import Optional
 
 from func_timeout import FunctionTimedOut, func_timeout
@@ -83,64 +82,3 @@ class TimeoutFunction:
             msg = f"Exception when calling `{func_name}`: {e}"
             logger.error(msg, exc_info=e)
             return None, msg
-
-
-def traverse_project(project_dir: Path) -> tuple[list[Path], list[Path]]:
-    src_files = []
-    src_dir = project_dir / "src"
-    if src_dir.exists():
-        for file in src_dir.iterdir():
-            if file.name.endswith(".c") or file.name.endswith(".h"):
-                src_files.append(file)
-
-    include_files = []
-    include_dir = project_dir / "include"
-    if include_dir.exists():
-        for file in include_dir.iterdir():
-            if file.name.endswith(".h"):
-                include_files.append(file)
-
-    return src_files, include_files
-
-
-def process_c_file(file: Path) -> str:
-    content = remove_license(file.read_text())
-    header = f"// file: {file.name}"
-    return f"{header}\n\n{content}"
-
-
-def remove_license(content: str) -> str:
-    _initial_line = "// Copyright 2025 MIT Lincoln Laboratory"
-
-    new_lines = []
-    inside_copyright = False
-    for line in content.splitlines():
-        if line == _initial_line:
-            inside_copyright = True
-
-        elif inside_copyright:
-            if not line.startswith("//"):
-                # copyright ended
-                inside_copyright = False
-                new_lines.append(line)
-
-        else:
-            new_lines.append(line)
-
-    return "\n".join(new_lines)
-
-
-if __name__ == "__main__":
-    from sys import argv
-
-    src_files, include_files = traverse_project(Path(argv[1]))
-
-    logger.info("Files in src")
-    for file in src_files:
-        logger.info(f">>> {file.name} <<<")
-        logger.info(f"\n```c\n{process_c_file(file)}\n```")
-
-    logger.info("Files in include")
-    for file in include_files:
-        logger.info(f">>> {file.name} <<<")
-        logger.info(f"\n```c\n{process_c_file(file)}\n```")
