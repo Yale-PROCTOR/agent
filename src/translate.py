@@ -10,6 +10,7 @@ from agent import BaseAgent
 from clippy import Clippy, ClippyTools
 from compile import Compile, CompileTools
 from editor import EditorTools
+from git_ops import GitTools
 from openai_agent import OpenAIAgent
 from prompts import create_instructions_prompt
 from representation import CargoResultBase, TestsResult
@@ -63,18 +64,21 @@ def translate(
     for filename in res_file_base_dct:
         file_path = Path(filename)
         file_basename = file_path.name
+
         clippy_tools = ClippyTools(lint_to_group_dct, timeout, filename)
         compile_tools = CompileTools(release, timeout, filename)
         tests_tools = TestsTools(timeout)
         editor_tools = EditorTools()
+        git_tools = GitTools(project_dir, filename)
 
         available_tools = {
-            "refresh_compile_lints": compile_tools.refresh_compile_lints,
-            "view_compile_lints": compile_tools.view_compile_lints,
-            "refresh_clippy_lints": clippy_tools.refresh_clippy_lints,
-            "view_clippy_lints": clippy_tools.view_clippy_lints,
-            "run_tests": tests_tools.run_tests,
-            "editor": editor_tools.editor,
+            "refresh_compile_lints": [compile_tools.refresh_compile_lints],
+            "view_compile_lints": [compile_tools.view_compile_lints],
+            "refresh_clippy_lints": [clippy_tools.refresh_clippy_lints],
+            "view_clippy_lints": [clippy_tools.view_clippy_lints],
+            "run_tests": [tests_tools.run_tests],
+            "editor": [editor_tools.get_editor_tool()],
+            "git_tools": git_tools.get_tools(),
         }
 
         tools = []
@@ -88,7 +92,7 @@ def translate(
                 continue
 
             custom_tool_names.append(name)
-            tools.append(available_tools[name])
+            tools.extend(available_tools[name])
 
         prompt = create_instructions_prompt(custom_tool_names)
 

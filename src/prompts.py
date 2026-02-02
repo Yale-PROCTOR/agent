@@ -1,6 +1,7 @@
 from clippy import ClippyTools
 from compile import CompileTools
 from editor import EditorTools
+from git_ops import GitTools
 from tests import TestsTools
 from utils import getLogger
 
@@ -45,6 +46,7 @@ custom_tool_prompts = {
     "refresh_clippy_lints": ClippyTools.refresh_clippy_lints_prompt,
     "view_clippy_lints": ClippyTools.view_clippy_lints_prompt,
     "run_tests": TestsTools.run_tests_prompt,
+    "git_tools": GitTools.git_tools_prompt,
     "editor": EditorTools.editor_prompt,
 }
 
