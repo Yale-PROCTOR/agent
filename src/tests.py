@@ -115,7 +115,7 @@ class TestsTools:
         self.tests = Tests(timeout)
 
     @tool
-    def tests_tool(self) -> tuple[str, str]:
+    def run_tests(self) -> tuple[str, str]:
         """
         Run end-to-end tests on the current Rust project.
 

@@ -128,11 +128,11 @@ class AgentResponse:
             status = content_dct["toolResult"]["status"]
             content_dcts = content_dct["toolResult"]["content"]
             unicode_escape = name in [
-                "refresh_compile_lints_tool",
-                "view_compile_lints_tool",
-                "refresh_clippy_lints_tool",
-                "view_clippy_lints_tool",
-                "tests_tool",
+                "refresh_compile_lints",
+                "view_compile_lints",
+                "refresh_clippy_lints",
+                "view_clippy_lints",
+                "refresh_tests",
             ]
 
             msg = f"Tool Result `{name}`:"
@@ -214,72 +214,79 @@ possible by rewriting only the necessary parts of the source code."""
 
     # include indenting
     custom_tool_prompts = {
-        "refresh_compile_lints_tool": (
+        "refresh_compile_lints": (
             """\
-    - Use the `refresh_compile_lints_tool` in order to find the remaining rustc warnings
+    - Use the `refresh_compile_lints` tool in order to find the remaining rustc warnings
     and errors that need to be resolved. The goal is to resolve all of them.
 
     - Most times, the rustc issues are the same reported using the clippy tools,
     because they both use `rustc` internally. Thus, there is no need to use the
-    `refresh_compile_lints_tool` excessively.
+    `refresh_compile_lints` excessively.
 
     - However, it is important in the end always to invoke the `compile_tool` one
     last time, in order to verify that there are no other errors left.
     """
         ),
-        "view_compile_lints_tool": (
+        "view_compile_lints": (
             """\
-    - Use the `view_compile_lints_tool` to focus on specific category and see the
+    - Use the `view_compile_lints` tool to focus on specific category and see the
     actual warnings and errors.
 
     - Use the `offset` and `count` parameters to explore as many as possible.
 
     - Pay attention to the possible rustc error messages that might arise due
     to the proposed changes. The final code should be compiled successfully.
+
+    - Use these only for the elements in `refresh_compile_lints`, not for the
+    ones in `refresh_clippy_lints`.
     """
         ),
-        "refresh_clippy_lints_tool": (
+        "refresh_clippy_lints": (
             """\
-    - Use the `refresh_clippy_lints_tool` in order to find the remaining lints that
+    - Use the `refresh_clippy_lints` tool in order to find the remaining lints that
     need to be resolved. The goal is to resolve all of them.
 
-    - In the end, always invoke the `refresh_clippy_lints_tool` one last time, in order
+    - In the end, always invoke the `refresh_clippy_lints` one last time, in order
     to verify that there are no other errors or lints left to be resolved.
     This tool is **always right**, and you **must** follow its output. If it finds
     lints and errors, then these exist and should be resolved.
     """
         ),
-        "view_clippy_lints_tool": (
+        "view_clippy_lints": (
             """\
-    - Use the `view_clippy_lints_tool` to focus on specific category and see the
+    - Use the `view_clippy_lints` tool to focus on specific category and see the
     actual lints.
 
     - Use the `offset` and `count` parameters to explore as many lints as possible.
 
     - Pay attention to the possible rustc error messages
     that might arise due to the proposed changes. The final code should
-    be compiled successfully."""
+    be compiled successfully.
+
+    - Use these only for the elements in `refresh_clippy_lints`, not for the
+    ones in `refresh_compile_lints`.
+    """
         ),
-        "tests_tool": (
+        "run_tests": (
             """\
-    - Use the `tests_tool` in the beginning in order to check if there are
+    - Use the `run_tests` tool in the beginning in order to check if there are
     any incorrect test cases. If there are, then you do not have to
     resolve them, because they are inherent to the initial project state.
 
-    - Use the `tests_tool` in order to check that the end-to-end
+    - Use the `run_tests` in order to check that the end-to-end
     tests pass. In case you make a change that breaks an already passing test,
     then refine your changes until the test succeeds.
 
-    - In the end, always invoke the `tests_tool` one last time, in order
+    - In the end, always invoke the `run_tests` one last time, in order
     to verify that there are no additional failing tests."""
         ),
-        "editor_tool": (
+        "editor": (
             """\
-    - Use the `editor_tool` to make the appropriate changes in the
+    - Use the `editor` tool to make the appropriate changes in the
     source code files. The files that need change are in the `src` directory.
 
     - Since the current working directory contains the project, the path
-    arguments to the `editor_tool` should start with nothing or `./`.
+    arguments to the `editor` should start with nothing or `./`.
     For example use either `src/main.rs` or `./src/main.rs`. Do not use a
     leading `/`, because it changes the project directory.
 
@@ -288,7 +295,7 @@ possible by rewriting only the necessary parts of the source code."""
     lint refers to file `src/main.rs` at line `42` and column `17`.
     Additionally, notice the code snippets that are provided, since these
     provide more information about the surrounding context of the lint.
-    Use these instead of making redundant calls to the `editor_tool` to view
+    Use these instead of making redundant calls to the `editor` to view
     the same snippets or find the line number of specific content.
 
     - To add missing safety documentation use only the `insert_fun_doc` command.

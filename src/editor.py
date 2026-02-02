@@ -68,7 +68,7 @@ def format_dir_tree(path: Path) -> str:
 
 
 @tool
-def editor_tool(
+def editor(
     command: str,
     path: str,
     file_text: Optional[str] = None,
@@ -578,7 +578,7 @@ def editor_tool(
 
 def create_editor_tool():
     os.environ["BYPASS_TOOL_CONSENT"] = "true"
-    return editor_tool
+    return editor
 
 
 if __name__ == "__main__":
@@ -593,27 +593,27 @@ if __name__ == "__main__":
 
     format_print(
         "view src",
-        editor_tool(command="view", path="src", view_range=[10, 20]),
+        editor(command="view", path="src", view_range=[10, 20]),
     )
 
     format_print(
         "view src/main.rs",
-        editor_tool(command="view", path="src/main.rs", view_range=[10, 20]),
+        editor(command="view", path="src/main.rs", view_range=[10, 20]),
     )
 
     format_print(
         "view src/none.rs",
-        editor_tool(command="view", path="src/none.rs", view_range=[0, 5]),
+        editor(command="view", path="src/none.rs", view_range=[0, 5]),
     )
 
     format_print(
         "view Cargo.toml",
-        editor_tool(command="view", path="Cargo.toml"),
+        editor(command="view", path="Cargo.toml"),
     )
 
     format_print(
         "insert_fun_doc",
-        editor_tool(
+        editor(
             command="insert_fun_doc",
             path="src/main.rs",
             insert_line="pub(crate) fn good()",

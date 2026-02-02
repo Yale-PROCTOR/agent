@@ -223,7 +223,7 @@ class ClippyTools:
         self.res_file_base = None
 
     @tool
-    def refresh_clippy_lints_tool(self) -> tuple[str, str]:
+    def refresh_clippy_lints(self) -> tuple[str, str]:
         """
         Run clippy on the current Rust project.
 
@@ -232,7 +232,7 @@ class ClippyTools:
         By default, clippy uses the Rust compiler to compile the project,
         which means that rustc errors are included in the output as well.
 
-        Note: To view specific lints use the `view_clippy_lints_tool`.
+        Note: To view specific lints use the `view_clippy_lints`.
 
         Returns:
             A tuple of two strings:
@@ -259,7 +259,7 @@ class ClippyTools:
         return res_file_count.format_readable(), err
 
     @tool
-    def view_clippy_lints_tool(
+    def view_clippy_lints(
         self,
         k0: str,
         k1: str,
@@ -284,7 +284,7 @@ class ClippyTools:
         You can limit the result starting from `offset` up to `count` elements.
         Use this tool to render specific lints and compilation errors.
 
-        Note: To refresh the lints use the `refresh_clippy_lints_tool`.
+        Note: To refresh the lints use the `refresh_clippy_lints`.
 
         Returns:
             A tuple of two strings:

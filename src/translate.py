@@ -60,18 +60,20 @@ def translate(
     logger.info(f"Files to resolve: {len(res_file_base_dct)}")
 
     for filename in res_file_base_dct:
-        file_basename = Path(filename).name
+        file_path = Path(filename)
+        file_basename = file_path.name
         clippy_tools = ClippyTools(lint_to_group_dct, timeout, filename)
         compile_tools = CompileTools(release, timeout, filename)
         tests_tools = TestsTools(timeout)
+        editor_tool = create_editor_tool()
 
         available_tools = {
-            "refresh_compile_lints_tool": compile_tools.refresh_compile_lints_tool,
-            "view_compile_lints_tool": compile_tools.view_compile_lints_tool,
-            "refresh_clippy_lints_tool": clippy_tools.refresh_clippy_lints_tool,
-            "view_clippy_lints_tool": clippy_tools.view_clippy_lints_tool,
-            "tests_tool": tests_tools.tests_tool,
-            "editor_tool": create_editor_tool(),
+            "refresh_compile_lints": compile_tools.refresh_compile_lints,
+            "view_compile_lints": compile_tools.view_compile_lints,
+            "refresh_clippy_lints": clippy_tools.refresh_clippy_lints,
+            "view_clippy_lints": clippy_tools.view_clippy_lints,
+            "run_tests": tests_tools.run_tests,
+            "editor": editor_tool,
         }
 
         tools = []
@@ -93,7 +95,8 @@ def translate(
             if name not in agent.mcp_clients:
                 logger.warning(f"Provided unavailable mcp tool: {name}")
             else:
-                mcp_clients.append(agent.mcp_clients[name])
+                mcp_client = agent.mcp_clients[name]
+                mcp_clients.append(mcp_client)
 
         prompt = agent.create_prompt(custom_tool_names)
         logger.info(f"Starting processing {filename}")
@@ -104,8 +107,8 @@ def translate(
             with ExitStack() as stack:
                 for mcp_client in mcp_clients:
                     stack.enter_context(mcp_client)
-                    mcp_tools = mcp_client.list_tools_sync()
-                    tools.extend(mcp_tools)
+                    mcp_tool_clients = mcp_client.list_tools_sync()
+                    tools.extend(mcp_tool_clients)
 
                 response = agent.query(prompt, tools, temperature=0)
 
@@ -136,7 +139,7 @@ def translate(
             logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
             logger.info(f"Ending processing {filename}")
 
-        logger.info(f"Ending {project_id}\n")
+    logger.info(f"Ending {project_id}\n")
 
 
 def create_status_json(

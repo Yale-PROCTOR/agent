@@ -161,13 +161,13 @@ class CompileTools:
         self.res_file_base = None
 
     @tool
-    def refresh_compile_lints_tool(self) -> tuple[str, str]:
+    def refresh_compile_lints(self) -> tuple[str, str]:
         """
         Run cargo build on the current Rust project.
 
         Use this tool to check for remaining compilation warnings and errors.
 
-        Note: To view specific lints use the `view_compile_lints_tool`.
+        Note: To view specific lints use the `view_compile_lints`.
 
         Returns:
             A tuple of two strings:
@@ -194,7 +194,7 @@ class CompileTools:
         return res_file_count.format_readable(), err
 
     @tool
-    def view_compile_lints_tool(
+    def view_compile_lints(
         self,
         k0: str,
         k1: str,
@@ -214,11 +214,7 @@ class CompileTools:
         You can limit the result starting from `offset` up to `count` elements.
         Use this tool to render specific lints and compilation errors.
 
-        Note: To refresh the lints use the `refresh_clippy_lints_tool`.
-        You can limit the result starting from `offset` up to `count` elements.
-        Use this tool to render specific lints and compilation errors.
-
-        Note: To refresh the lints use the `refresh_compile_lints_tool`.
+        Note: To refresh the lints use the `refresh_compile_lints`.
 
         Returns:
             A tuple of two strings:
