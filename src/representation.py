@@ -1,6 +1,8 @@
 from __future__ import annotations
-from collections.abc import Iterable
+
 import json
+from abc import abstractmethod
+from collections.abc import Iterable
 from itertools import islice
 
 
@@ -18,13 +20,16 @@ class ToolResult:
     def is_successful(self) -> bool:
         return not self.res_dct
 
+    @abstractmethod
     def format_readable(self, prefix: str = "") -> str:
         raise NotImplementedError()
 
     def format_raw(self) -> str:
         return json.dumps(self.res_dct, indent=2)
 
+    @abstractmethod
     def filter(
+        self,
         keys: list[str],
         offset: int = 0,
         count: int = 0,
@@ -61,9 +66,8 @@ class ToolResult:
                 if idx == 0:
                     # top-most not found is positive
                     return {}, ""
-                else:
-                    key_chain_str = ".".join(key_chain)
-                    return {}, f"Found keys `{key_chain_str}`, but failed at {key}"
+                key_chain_str = ".".join(key_chain)
+                return {}, f"Found keys `{key_chain_str}`, but failed at {key}"
 
             key_chain.append(key)
 
@@ -144,7 +148,7 @@ class CargoResultBase(ToolResult):
                         )
                         idx += 1
 
-        return res.encode().decode("unicode-escape")
+        return res
 
 
 class CargoResultCount(ToolResult):
@@ -201,18 +205,8 @@ class CargoResultCount(ToolResult):
         new_count_dct, err = self._filter_dct(keys, offset, count)
         return CargoResultCount(new_count_dct), err
 
-    def format_readable(self, prefix: str = "") -> str:
-        dct = self.res_dct
-        target_str = " : "
-
-        if target_str in prefix:
-            pre_key, pre_val = prefix.split(target_str)
-            dct = {
-                pre_key.strip(): pre_val.strip(),
-                **self.res_dct,
-            }
-
-        return json.dumps(dct, indent=2)
+    def format_readable(self, _: str = "") -> str:
+        return json.dumps(self.res_dct, indent=2)
 
 
 class CargoResultFile(ToolResult):
@@ -225,14 +219,11 @@ class CargoResultFile(ToolResult):
 
         self.proc_res_dct = {}
         for filename, base_dct in self.res_dct.items():
-            prefix = f"[{filename}]"
             inner_res = CargoResultBase(base_dct)
 
             if format == "file_count":
-                prefix = f"filename : {filename}"
                 inner_res = inner_res.convert_to_count()
 
-            self.prefix = prefix
             self.proc_res_dct[filename] = inner_res.res_dct
 
     @staticmethod
@@ -294,21 +285,24 @@ class CargoResultFile(ToolResult):
         new_file_dct, err = self._filter_dct(keys, offset, count)
         return CargoResultFile(new_file_dct, self.format), err
 
-    def format_readable(self, prefix: str = "") -> str:
+    def format_readable(self, _: str = "") -> str:
+        res = "<None>"
+
         if self.format == "file_base":
             res = ""
             for filename, inner_dct in self.proc_res_dct.items():
-                res += CargoResultBase(inner_dct).format_readable(self.prefix)
-            return res
+                prefix = f"[{filename}]"
+                res += CargoResultBase(inner_dct).format_readable(prefix)
 
-        elif self.format == "file_count":
-            return json.dumps(self.proc_res_dct, indent=2)
+        if self.format == "file_count":
+            res = json.dumps(self.proc_res_dct, indent=2)
 
-        else:
-            return "<None>"
+        return res
 
 
 class TestsResult(ToolResult):
+    __test__ = False
+
     def __init__(self, res_dct: dict):
         super().__init__(res_dct)
 
@@ -318,12 +312,9 @@ class TestsResult(ToolResult):
 
     def filter(
         self,
-        keys: list[str],
-        offset: int = 0,
-        count: int = 0,
+        *_,
     ) -> tuple[TestsResult, str]:
         return self, ""
 
-    def format_readable(self, prefix: str = "") -> str:
-        res = json.dumps(self.res_dct, indent=2)
-        return res.encode().decode("unicode-escape")
+    def format_readable(self, _: str = "") -> str:
+        return json.dumps(self.res_dct, indent=2)
