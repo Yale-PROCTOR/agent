@@ -1,5 +1,6 @@
 import logging
-from typing import Optional
+from collections.abc import Callable
+from typing import Any
 
 from func_timeout import FunctionTimedOut, func_timeout
 
@@ -60,11 +61,11 @@ logger = getLogger(__name__)
 class TimeoutFunction:
     @staticmethod
     def call_for(
-        timeout_sec: Optional[float],
-        func: callable,
-        args: tuple = None,
-        kwargs: dict = None,
-    ) -> tuple[any, str]:
+        timeout_sec: float | None,
+        func: Callable,
+        args: tuple | None = None,
+        kwargs: dict | None = None,
+    ) -> tuple[Any, str]:
         args = args or ()
         kwargs = kwargs or {}
         func_name = func.__name__
