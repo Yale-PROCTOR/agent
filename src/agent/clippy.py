@@ -6,8 +6,9 @@ from pathlib import Path
 
 from strands.tools import tool
 
-from representation import CargoResultBase
-from utils import getLogger
+from agent.clippy_lint_map import ClippyLintMap
+from agent.representation import CargoResultBase
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -39,17 +40,21 @@ class Clippy:
 
     def _process_rendered_lints(self, msg: str) -> str:
         pats = [
-            r"^\s* = help:.*?(\n|$)",
-            r"^\s* = note:.*?(\n|$)",
+            r"^\s*= help:.*?(\n|$)",
+            r"^\s*= note:.*?(\n|$)",
         ]
         new_msg = msg
 
         for pat in pats:
             new_msg = re.sub(pat, "", new_msg, flags=re.MULTILINE)
 
-        return new_msg
+        return new_msg.strip()
 
-    def _collect_lints(self, out_channel: str, lint_to_group_dct: dict) -> dict:
+    def _collect_lints(
+        self,
+        out_channel: str,
+        lint_to_group_dct: dict,
+    ) -> dict:
         rendered_filename_pattern = re.compile(r"--> (.*):\d+:\d+")
         cog_comp_pattern = re.compile(
             r"^the function has a cognitive complexity of \((\d+)/0\)$"
@@ -143,6 +148,7 @@ class Clippy:
         timeout: int | None = None,
         fix: bool = False,
         ccc_counts: bool = False,
+        dump_cargo_logs: Path | None = None,
     ) -> tuple[CargoResultBase, str]:
         """
         Runs clippy in the current directory, which needs to be a Rust project.
@@ -203,10 +209,18 @@ class Clippy:
                 capture_output=True,
                 text=True,
             )
+            if dump_cargo_logs:
+                logger.info(f"Dumping cargo logs to {dump_cargo_logs}")
+                dump_cargo_logs.write_text(res.stdout)
+
             res_base = self._collect_lints(res.stdout, lint_to_group_dct)
             error = ""
 
         except subprocess.CalledProcessError as e:
+            if dump_cargo_logs:
+                logger.info(f"Dumping cargo logs to {dump_cargo_logs}")
+                dump_cargo_logs.write_text(e.stdout)
+
             logger.warning(f"Clippy terminated with return code: {e.returncode}")
             res_base = self._collect_lints(e.stdout, lint_to_group_dct)
             error = str(e.stderr.strip())
@@ -338,8 +352,6 @@ class ClippyTools:
 
 
 def get_parser():
-    from os import getenv
-
     parser = argparse.ArgumentParser(
         usage="%(prog)s [options] project_dir",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -357,17 +369,16 @@ def get_parser():
         help="use clippy fix",
     )
 
-    json_dir = getenv("CLIPPY_CONF_DIR", ".")
     parser.add_argument(
         "--clippy_lint_to_group_json",
         type=Path,
-        default=Path(json_dir) / "clippy_lint_to_group.json",
+        default=ClippyLintMap.LINT_TO_GROUP_FILE,
         help="the json file with lint to group mappings",
     )
 
     parser.add_argument(
         "--format",
-        default="readable",
+        default="base",
         choices=("base", "count", "file_base", "file_count"),
         help="the output format when no error occurs",
     )
@@ -411,6 +422,13 @@ def get_parser():
     )
 
     parser.add_argument(
+        "--dump_cargo_logs",
+        type=Path,
+        default=None,
+        help="path to dump the raw cargo logs",
+    )
+
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="enable debug logging",
@@ -422,8 +440,8 @@ def get_parser():
 def main():
     from os import chdir
 
-    from representation import print_exit_on_error
-    from utils import setLevel
+    from agent.representation import print_exit_on_error
+    from agent.utils import setLevel
 
     parser = get_parser()
     args = parser.parse_args()
@@ -431,15 +449,20 @@ def main():
     if args.debug:
         setLevel(logger, "DEBUG")
 
-    with args.clippy_lint_to_group_json.open("rt") as fd:
-        lint_to_group_dct = json.load(fd)
+    clippy_lint_map = ClippyLintMap(lint_to_group_file=args.clippy_lint_to_group_json)
+    lint_to_group_dct = clippy_lint_map.load_lint_to_group()
 
     clippy = Clippy(lint_to_group_dct, args.timeout)
+    dump_cargo_logs = args.dump_cargo_logs.resolve()
 
     chdir(args.project_dir)
     clippy.rustup_add_clippy()
 
-    res_common, err = clippy.run_clippy(fix=args.fix, ccc_counts=args.include_ccc)
+    res_common, err = clippy.run_clippy(
+        fix=args.fix,
+        ccc_counts=args.include_ccc,
+        dump_cargo_logs=dump_cargo_logs,
+    )
     print_exit_on_error(res_common, err)
 
     if args.format == "count":
