@@ -4,18 +4,18 @@ from contextlib import ExitStack
 from os import chdir, environ
 from pathlib import Path
 from time import time
-from typing import Union
 
-from agent import BaseAgent
-from clippy import Clippy, ClippyTools
-from compile import Compile, CompileTools
-from editor import EditorTools
-from git_ops import GitTools
-from openai_agent import OpenAIAgent
-from prompts import create_instructions_prompt
-from representation import CargoResultBase, TestsResult
-from tests import Tests, TestsTools
-from utils import getLogger
+from agent.base_agent import BaseAgent
+from agent.clippy import Clippy, ClippyTools
+from agent.clippy_lint_map import ClippyLintMap
+from agent.compile import Compile, CompileTools
+from agent.editor import EditorTools
+from agent.git_ops import GitTools
+from agent.openai_agent import OpenAIAgent
+from agent.prompts import create_instructions_prompt
+from agent.representation import CargoResultBase, ToolResult
+from agent.tests import Tests, TestsTools
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -24,11 +24,12 @@ def translate(
     project_dir: Path,
     res_dir: Path,
     agent: BaseAgent,
-    lint_to_group_dct: dict,
     custom_tools: list[str],
     mcp_tools: list[str],
-    timeout: int,
-    release: bool = True,
+    tool_timeout: float,
+    llm_timeout: float,
+    lint_to_group_dct: dict,
+    release: bool,
 ):
     project_id = project_dir.as_posix()
 
@@ -45,14 +46,15 @@ def translate(
 
     chdir(project_dir)
 
-    clippy = Clippy(lint_to_group_dct, timeout)
+    clippy = Clippy(lint_to_group_dct, tool_timeout)
     clippy.rustup_add_clippy()
 
     res_base, err = clippy.run_clippy(fix=True)
     if err:
         logger.critical(f"Error during initial clippy fix: {err}")
         return
-    elif res_base.is_successful():
+
+    if res_base.is_successful():
         logger.info("Initial clippy fix resolved everything")
         return
 
@@ -65,9 +67,9 @@ def translate(
         file_path = Path(filename)
         file_basename = file_path.name
 
-        clippy_tools = ClippyTools(lint_to_group_dct, timeout, filename)
-        compile_tools = CompileTools(release, timeout, filename)
-        tests_tools = TestsTools(timeout)
+        clippy_tools = ClippyTools(lint_to_group_dct, tool_timeout, filename)
+        compile_tools = CompileTools(release, tool_timeout, filename)
+        tests_tools = TestsTools(tool_timeout)
         editor_tools = EditorTools()
         git_tools = GitTools(project_dir, filename)
 
@@ -118,7 +120,12 @@ def translate(
                     mcp_tool_clients = mcp_client.list_tools_sync()
                     tools.extend(mcp_tool_clients)
 
-                response = agent.query(prompt, tools, temperature=0)
+                response = agent.query(
+                    prompt=prompt,
+                    tools=tools,
+                    timeout_sec=llm_timeout,
+                    temperature=0,
+                )
 
             # logger.info(response.to_string(with_trace=False))
 
@@ -126,7 +133,7 @@ def translate(
             logger.info(f"Took time: {took_time:.2f}s")
 
             llm_out = llm_file_log_dir / f"llm_response_{file_basename}.txt"
-            with open(llm_out, "w") as fp:
+            with llm_out.open("wt") as fp:
                 fp.write(f"{response.to_string()}\n\n")
                 fp.write(f"Took time: {took_time:.2f}s\n")
 
@@ -136,12 +143,11 @@ def translate(
         finally:
             status_json = status_logs_dir / f"status_{file_basename}.json"
             status_dct = create_status_json(
-                res_dir=res_dir,
                 model_id=agent.model_id,
                 status_json=status_json,
                 filename=filename,
                 lint_to_group_dct=lint_to_group_dct,
-                timeout=timeout,
+                tool_timeout=tool_timeout,
                 release=release,
             )
             logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
@@ -151,12 +157,11 @@ def translate(
 
 
 def create_status_json(
-    res_dir: Path,
     model_id: str,
     status_json: Path,
     filename: str,
     lint_to_group_dct: dict,
-    timeout: int,
+    tool_timeout: float,
     release: bool,
 ) -> dict:
     success_statuses = [
@@ -167,22 +172,22 @@ def create_status_json(
 
     status_dct = {
         "model_id": model_id,
-        **{key: False for key in success_statuses},
+        **dict.fromkeys(success_statuses, False),
         "success": False,
     }
 
     def check_and_update(
-        res_common: Union[CargoResultBase, TestsResult],
+        res_common: ToolResult,
         err: str,
         kind: str,
         key: str,
-        filename: str = None,
+        filename: str | None = None,
     ):
         if err:
             logger.critical(f"Error during final {kind}: {err}")
             return
 
-        if filename:
+        if filename is not None:
             assert isinstance(res_common, CargoResultBase)
 
             res_common, f_err = res_common.convert_to_file_base().filter([filename])
@@ -197,18 +202,18 @@ def create_status_json(
             logger.info(f"Successful final {kind}")
             status_dct[key] = True
 
-    res_base, err = Compile(release, timeout).run_compile()
+    res_base, err = Compile(release, tool_timeout).run_compile()
     check_and_update(res_base, err, "compilation", "compile_lints_success", filename)
 
-    res_base, err = Clippy(lint_to_group_dct, timeout).run_clippy()
+    res_base, err = Clippy(lint_to_group_dct, tool_timeout).run_clippy()
     check_and_update(res_base, err, "clippy", "clippy_lints_success", filename)
 
-    res_tests, err = Tests(timeout).run_tests()
+    res_tests, err = Tests(tool_timeout).run_tests()
     check_and_update(res_tests, err, "tests", "tests_success")
 
     status_dct["success"] = all(status_dct[val] for val in success_statuses)
 
-    with open(status_json, "wt") as fp:
+    with status_json.open("wt") as fp:
         fp.write(json.dumps(status_dct) + "\n")
 
     return status_dct
@@ -280,10 +285,32 @@ def get_parser():
     )
 
     parser.add_argument(
-        "--timeout",
-        default=300,
-        help="specify the timeout of compile, clippy, tests tools",
+        "--tool_timeout",
+        type=float,
+        default=300.0,
+        help="specify the timeout (sec) of compile, clippy, tests tools",
     )
+
+    parser.add_argument(
+        "--llm_timeout",
+        type=float,
+        default=1800.0,
+        help="specify the timeout of an agent query",
+    )
+
+    parser.add_argument(
+        "--clippy_lint_to_group_json",
+        type=Path,
+        default=ClippyLintMap.LINT_TO_GROUP_FILE,
+        help="the json file with lint to group mappings",
+    )
+
+    parser.add_argument(
+        "--cargo_debug",
+        action="store_true",
+        help="use --debug flag for compilation instead of --release",
+    )
+
     return parser
 
 
@@ -313,7 +340,7 @@ def get_agent_from_args(args):
     return agent
 
 
-if __name__ == "__main__":
+def main():
     parser = get_parser()
     args = parser.parse_args()
 
@@ -326,12 +353,12 @@ if __name__ == "__main__":
 
     custom_tools = args.custom_tools
     mcp_tools = args.mcp_tools
-    timeout = args.timeout
+    tool_timeout = args.tool_timeout
+    llm_timeout = args.llm_timeout
 
-    json_dir = Path(environ.get("CLIPPY_CONF_DIR", "."))
-    lint_to_group_json = json_dir / "clippy_lint_to_group.json"
-    with open(lint_to_group_json, "rt") as fd:
-        lint_to_group_dct = json.load(fd)
+    clippy_lint_map = ClippyLintMap(lint_to_group_file=args.clippy_lint_to_group_json)
+    lint_to_group_dct = clippy_lint_map.load_lint_to_group()
+    release = not args.cargo_debug
 
     st = time()
 
@@ -339,10 +366,16 @@ if __name__ == "__main__":
         project_dir=project_dir,
         res_dir=res_dir,
         agent=agent,
-        lint_to_group_dct=lint_to_group_dct,
         custom_tools=custom_tools,
         mcp_tools=mcp_tools,
-        timeout=timeout,
+        tool_timeout=tool_timeout,
+        llm_timeout=llm_timeout,
+        lint_to_group_dct=lint_to_group_dct,
+        release=release,
     )
 
     logger.info(f"Total Time: {time() - st:.2f}s")
+
+
+if __name__ == "__main__":
+    main()
