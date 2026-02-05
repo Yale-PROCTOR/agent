@@ -1,9 +1,9 @@
-from clippy import ClippyTools
-from compile import CompileTools
-from editor import EditorTools
-from git_ops import GitTools
-from tests import TestsTools
-from utils import getLogger
+from agent.clippy import ClippyTools
+from agent.compile import CompileTools
+from agent.editor import EditorTools
+from agent.git_ops import GitTools
+from agent.tests import TestsTools
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
 

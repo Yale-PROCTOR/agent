@@ -24,7 +24,7 @@ class Tests:
         "total": -1,
     }
 
-    def __init__(self, timeout: int):
+    def __init__(self, timeout: float):
         self.timeout = timeout
 
     def _parse_xml(self, xml_path: Path, test_vectors_path: Path) -> dict[str, int]:
@@ -80,7 +80,7 @@ class Tests:
 
         return ret_dct
 
-    def run_tests(self, timeout: int | None = None) -> tuple[TestsResult, str]:
+    def run_tests(self, timeout: float | None = None) -> tuple[TestsResult, str]:
         timeout = timeout or self.timeout
 
         script = "run_tests"
@@ -125,7 +125,7 @@ class Tests:
 class TestsTools:
     __test__ = False
 
-    def __init__(self, timeout: int):
+    def __init__(self, timeout: float):
         self.tests = Tests(timeout)
 
     run_tests_prompt = """\

@@ -14,11 +14,11 @@ logger = getLogger(__name__)
 
 
 class Clippy:
-    def __init__(self, lint_to_group_dct: dict, timeout: int):
+    def __init__(self, lint_to_group_dct: dict, timeout: float):
         self.lint_to_group_dct = lint_to_group_dct
         self.timeout = timeout
 
-    def rustup_add_clippy(self, timeout: int | None = None):
+    def rustup_add_clippy(self, timeout: float | None = None):
         """
         Runs the command to add clippy according to the current project if necessary.
         """
@@ -145,7 +145,7 @@ class Clippy:
     def run_clippy(
         self,
         lint_to_group_dct: dict | None = None,
-        timeout: int | None = None,
+        timeout: float | None = None,
         fix: bool = False,
         ccc_counts: bool = False,
         dump_cargo_logs: Path | None = None,
@@ -234,7 +234,7 @@ class Clippy:
 
 
 class ClippyTools:
-    def __init__(self, lint_to_group_dct: dict, timeout: int, filename: str):
+    def __init__(self, lint_to_group_dct: dict, timeout: float, filename: str):
         self.clippy = Clippy(lint_to_group_dct, timeout)
         self.filename = filename
         self.res_file_base = None

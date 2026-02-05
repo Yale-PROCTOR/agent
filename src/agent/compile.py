@@ -13,7 +13,7 @@ logger = getLogger(__name__)
 
 
 class Compile:
-    def __init__(self, release: bool, timeout: int):
+    def __init__(self, release: bool, timeout: float):
         self.release = release
         self.timeout = timeout
 
@@ -89,7 +89,7 @@ class Compile:
     def run_compile(
         self,
         release: bool | None = None,
-        timeout: int | None = None,
+        timeout: float | None = None,
         dump_cargo_logs: Path | None = None,
     ) -> tuple[CargoResultBase, str]:
         """
@@ -149,7 +149,7 @@ class Compile:
 
 
 class CompileTools:
-    def __init__(self, release: bool, timeout: int, filename: str):
+    def __init__(self, release: bool, timeout: float, filename: str):
         self.compile = Compile(release, timeout)
         self.filename = filename
         self.res_file_base = None
@@ -271,10 +271,9 @@ def get_parser():
     )
 
     parser.add_argument(
-        "--mode",
-        choices=("debug", "release"),
-        default="release",
-        help="use --release flag",
+        "--cargo_debug",
+        action="store_true",
+        help="use --debug flag instead of --release",
     )
 
     parser.add_argument(
@@ -341,11 +340,10 @@ def main():
     parser = get_parser()
     args = parser.parse_args()
 
-    release = args.mode == "release"
     if args.debug:
         setLevel(logger, "DEBUG")
 
-    compile = Compile(release, args.timeout)
+    compile = Compile(not args.cargo_debug, args.timeout)
     dump_cargo_logs = args.dump_cargo_logs.resolve()
 
     chdir(args.project_dir)
