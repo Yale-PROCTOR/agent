@@ -2,28 +2,14 @@ import argparse
 import json
 import re
 import subprocess
+from pathlib import Path
 
 from strands.tools import tool
 
-from representation import CargoResultBase
-from utils import getLogger
+from agent.representation import CargoResultBase
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
-
-
-def format(dct: dict):
-    res = ""
-    idx = 1
-
-    for key_0, dict_0 in dct.items():
-        for key_1, dict_1 in dict_0.items():
-            for key_2, list_2 in dict_1.items():
-                for dict_3 in list_2:
-                    content = dict_3["rendered"]
-                    res += f"{idx}) [{key_0}][{key_1}][{key_2}]\n{content}\n\n"
-                    idx += 1
-
-    return res.encode().decode("unicode-escape")
 
 
 class Compile:
@@ -33,15 +19,15 @@ class Compile:
 
     def _process_rendered_lints(self, msg: str) -> str:
         pats = [
-            r"^\s* = help:.*?(\n|$)",
-            r"^\s* = note:.*?(\n|$)",
+            r"^\s*= help:.*?(\n|$)",
+            r"^\s*= note:.*?(\n|$)",
         ]
         new_msg = msg
 
         for pat in pats:
             new_msg = re.sub(pat, "", new_msg, flags=re.MULTILINE)
 
-        return new_msg
+        return new_msg.strip()
 
     def _collect_lints(self, out_channel: str) -> dict:
         rendered_filename_pattern = re.compile(r"--> (.*):\d+:\d+")
@@ -58,7 +44,7 @@ class Compile:
                 continue
 
             msg = dct.get("message") or {}
-            rendered = msg.get("rendered").strip() or "nothing"
+            rendered = (msg.get("rendered") or "nothing").strip()
             level = msg.get("level") or "unknown"
             code_dct = msg.get("code") or {}
             kind = code_dct.get("code") or "unknown"
@@ -87,13 +73,12 @@ class Compile:
                 logger.debug(f"Skipping: {rendered}")
                 continue
 
-            else:
-                rustc_msgs.setdefault(level, {})
-                rustc_msgs[level].setdefault(kind, [])
+            rustc_msgs.setdefault(level, {})
+            rustc_msgs[level].setdefault(kind, [])
 
-                msg_list = rustc_msgs[level][kind]
-                if info_dct not in msg_list:
-                    msg_list.append(info_dct)
+            msg_list = rustc_msgs[level][kind]
+            if info_dct not in msg_list:
+                msg_list.append(info_dct)
 
         ret = {}
         if rustc_msgs:
@@ -103,8 +88,9 @@ class Compile:
 
     def run_compile(
         self,
-        release: bool = None,
-        timeout: int = None,
+        release: bool | None = None,
+        timeout: int | None = None,
+        dump_cargo_logs: Path | None = None,
     ) -> tuple[CargoResultBase, str]:
         """
         Runs cargo build in the current directory, which needs to be a Rust project.
@@ -138,10 +124,18 @@ class Compile:
                 capture_output=True,
                 text=True,
             )
+            if dump_cargo_logs:
+                logger.info(f"Dumping cargo logs to {dump_cargo_logs}")
+                dump_cargo_logs.write_text(res.stdout)
+
             res_base = self._collect_lints(res.stdout)
             error = ""
 
         except subprocess.CalledProcessError as e:
+            if dump_cargo_logs:
+                logger.info(f"Dumping cargo logs to {dump_cargo_logs}")
+                dump_cargo_logs.write_text(e.stdout)
+
             logger.warning(f"Cargo build terminated with return code: {e.returncode}")
             res_base = self._collect_lints(e.stdout)
             error = str(e.stderr.strip())
@@ -205,12 +199,10 @@ class CompileTools:
                 information about the error.
         """
         res_base, err_base = self.compile.run_compile()
-        res_file_base, err_fbase = res_base.convert_to_file_base().filter(
-            [self.filename]
-        )
-        res_file_count, err_fcount = res_base.convert_to_file_count().filter(
-            [self.filename]
-        )
+
+        flt_keys = [self.filename]
+        res_file_base, _ = res_base.convert_to_file_base().filter(flt_keys)
+        res_file_count, err_fcount = res_base.convert_to_file_count().filter(flt_keys)
 
         self.res_file_base = res_file_base
 
@@ -325,6 +317,13 @@ def get_parser():
     )
 
     parser.add_argument(
+        "--dump_cargo_logs",
+        type=Path,
+        default=None,
+        help="path to dump the raw cargo logs",
+    )
+
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="enable debug logging",
@@ -333,11 +332,11 @@ def get_parser():
     return parser
 
 
-if __name__ == "__main__":
+def main():
     from os import chdir
 
-    from representation import print_exit_on_error
-    from utils import setLevel
+    from agent.representation import print_exit_on_error
+    from agent.utils import setLevel
 
     parser = get_parser()
     args = parser.parse_args()
@@ -347,9 +346,11 @@ if __name__ == "__main__":
         setLevel(logger, "DEBUG")
 
     compile = Compile(release, args.timeout)
+    dump_cargo_logs = args.dump_cargo_logs.resolve()
+
     chdir(args.project_dir)
 
-    res_common, err = compile.run_compile()
+    res_common, err = compile.run_compile(dump_cargo_logs=dump_cargo_logs)
     print_exit_on_error(res_common, err)
 
     if args.format == "count":
@@ -373,3 +374,7 @@ if __name__ == "__main__":
         print(res_common.format_raw())
     else:
         print(res_common.format_readable())
+
+
+if __name__ == "__main__":
+    main()
