@@ -79,7 +79,7 @@ def translate(
             "refresh_clippy_lints": [clippy_tools.refresh_clippy_lints],
             "view_clippy_lints": [clippy_tools.view_clippy_lints],
             "run_tests": [tests_tools.run_tests],
-            "editor": [editor_tools.get_editor_tool()],
+            "editor": editor_tools.get_tools(),
             "git_tools": git_tools.get_tools(),
         }
 

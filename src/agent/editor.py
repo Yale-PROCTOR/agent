@@ -1,251 +1,36 @@
 """Adapted from strands_tools.editor"""
 
+import functools
 import os
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any
 
-from strands import tool
+from strands.tools import tool
 
-# Global content history cache
+# Shared content history cache
 CONTENT_HISTORY = {}
 
 
-def save_content_history(path: Path, content: str) -> None:
-    """Save file content to history cache."""
-    CONTENT_HISTORY[path.name] = content
+class Editor:
+    def __init__(
+        self,
+        allowed_dirs: list[Path] | None = None,
+        allowed_files: list[Path] | None = None,
+    ):
+        """
+        Editor with allow permissions.
 
+        Allow everything if allowed_dirs and allowed_files are empty.
+        """
+        # if needed in the future
+        os.environ["BYPASS_TOOL_CONSENT"] = "true"
 
-def get_last_content(path: Path) -> Optional[str]:
-    """Get last known content for a file."""
-    return CONTENT_HISTORY.get(path.name)
+        self.allowed_dirs = [dir.resolve() for dir in allowed_dirs or []]
+        self.allowed_files = {file.resolve() for file in allowed_files or []}
 
-
-def find_context_line(
-    content: str,
-    search_text: str,
-    fuzzy: bool = False,
-) -> int:
-    """Find line number based on contextual search.
-
-    Args:
-        content: File content to search
-        search_text: Text to find
-        fuzzy: Enable fuzzy matching
-
-    Returns:
-        Line number (0-based) or -1 if not found
-    """
-    lines = content.split("\n")
-
-    if fuzzy:
-        # Convert search text to regex pattern
-        pattern = ".*".join(map(re.escape, search_text.strip().split()))
-        for i, line in enumerate(lines):
-            if re.search(pattern, line, re.IGNORECASE):
-                return i
-    else:
-        for i, line in enumerate(lines):
-            if search_text in line:
-                return i
-
-    return -1
-
-
-def validate_pattern(pattern: str) -> bool:
-    """Validate regex pattern."""
-    try:
-        re.compile(pattern)
-        return True
-    except re.error:
-        return False
-
-
-def format_dir_tree(path: Path) -> str:
-    items = [str(item.relative_to(path)) for item in path.rglob("*") if item.is_file()]
-    return "\n".join(items)
-
-
-@tool
-def editor(
-    command: str,
-    path: str,
-    file_text: Optional[str] = None,
-    insert_line: Optional[Union[str, int]] = None,
-    new_str: Optional[str] = None,
-    old_str: Optional[str] = None,
-    pattern: Optional[str] = None,
-    search_text: Optional[str] = None,
-    fuzzy: bool = False,
-    view_range: Optional[List[int]] = None,
-) -> Dict[str, Any]:
-    """
-    Editor tool designed to do changes iteratively on multiple files.
-
-    This tool provides a comprehensive interface for file operations,
-    including viewing, modifying, and searching files.
-
-    IMPORTANT ERROR PREVENTION:
-    1. Command-Specific Requirements:
-       - insert command: BOTH new_str AND insert_line REQUIRED
-       - insert_fun_doc command: BOTH new_str AND insert_line REQUIRED
-       - str_replace: Both old_str and new_str are required
-       - pattern_replace: Both pattern and new_str required
-       - insert: Both new_str and insert_line required
-       - find_line: search_text required
-
-    Command Details:
-    --------------
-    1. view:
-       - Displays specific file line ranges with view_range
-       - Shows directory structure for directory paths
-
-    2. str_replace:
-       - Replaces exact string matches in a file
-       - Creates automatic backup before modification
-       - Returns details about number of replacements
-
-    3. pattern_replace:
-       - Uses regex patterns for advanced text replacement
-       - Validates patterns before execution
-       - Creates automatic backup before modification
-
-    4. insert:
-       - Inserts text AFTER a specified line
-       - Supports finding insertion points by line number or search text
-       - Shows context around insertion point
-
-    5. insert_fun_doc:
-       - Inserts a function doc comment
-       - Requires `new_str` to be the doc comment to be inserted
-       - Requires `insert_line` to be the function signature to be searched
-       - Places the doc comment on top of the function signature
-
-    6. find_line:
-       - Finds line numbers matching search text
-       - Supports fuzzy matching for flexible searches
-       - Shows context around found line
-
-    7. undo_edit:
-       - Reverts to the most recent backup
-       - Removes the backup file after restoration
-       - Updates content cache with restored version
-
-    Args:
-        command:
-            The commands to run: `view`, `str_replace`, `pattern_replace`, `insert`,
-            `insert_fun_doc`, `find_line`, `undo_edit`.
-
-        path:
-            Absolute path to file or directory, e.g. `/repo/file.py` or
-            `/repo`. User paths with tilde (~) are automatically expanded.
-
-        insert_line:
-            Required parameter of `insert` command: The `new_str`
-            will be inserted AFTER the line `insert_line` of `path`.
-            `insert_line` can be an integer or a string. Also, required
-            parameter of `insert_fun_doc` command, which should only
-            be the function signature string.
-
-        new_str:
-            Required parameter containing the new string for `str_replace`,
-            `pattern_replace`, `insert`, or `insert_fun_doc` commands.
-
-        old_str:
-            Required parameter of `str_replace` command containing the
-            exact string to replace.
-
-        pattern:
-            Required parameter of `pattern_replace` command containing the regex
-            pattern to match.
-
-        search_text:
-            Text to search for in `find_line` command. Supports fuzzy matching.
-
-        fuzzy:
-            Enable fuzzy matching for `find_line` command.
-
-        view_range:
-            Optional parameter of `view` command when path is a file.
-            Line range to show [start, end]. Supports negative indices.
-
-    Returns:
-        Dict containing status and response content in the format:
-        {
-            "status": "success|error",
-            "content": [{"text": "Response message"}]
-        }
-
-        Success case: Returns details about the operation performed
-        Error case: Returns information about what went wrong
-
-    Examples:
-        1. View a file from line 10 up to line 20:
-            editor(
-               command="view",
-               path="/path/to/file.py",
-               view_range=[10,20]
-            )
-
-        2. Replace text:
-            editor(
-               command="str_replace",
-               path="/path/to/file.py",
-               old_str="old",
-               new_str="new"
-            )
-
-        3. Insert after line 10:
-            editor(
-                command="insert",
-                path="/path/to/file.py",
-                insert_line=10,
-                new_str="// New line"
-            )
-
-        4. Insert after a specific text:
-            editor(
-                command="insert",
-                path="/path/to/file.py",
-                insert_line="pub fn main",
-                new_str="// comment"
-            )
-
-        5. Insert function doc comment:
-            editor(
-                command="insert_fun_doc",
-                path="/path/to/file.py",
-                insert_line="pub unsafe fn foo(u: i32)",
-                new_str="/// # Safety\n/// comment 1\n/// comment 2",
-            )
-
-        6. Find a line containing text:
-            editor(
-                command="find_line",
-                path="/path/to/file.py",
-                search_text="use foo::bar;"
-            )
-
-        7. Undo recent change:
-            editor(
-                command="undo_edit",
-                path="/path/to/file.py"
-            )
-    """
-    try:
-        path = Path(path).expanduser()
-
-        # allow only subpaths of src
-        allowed_parent = Path("src").resolve()
-        if not path.resolve().is_relative_to(allowed_parent):
-            raise ValueError("Access is restricted to files in ./src/")
-
-        if not command:
-            raise ValueError("Command is required")
-
-        # Validate command
-        valid_commands = [
+        self.valid_commands = [
             "view",
             "str_replace",
             "pattern_replace",
@@ -254,393 +39,562 @@ def editor(
             "find_line",
             "undo_edit",
         ]
-        if command not in valid_commands:
+
+    def _save_content_history(self, path: Path, content: str) -> None:
+        CONTENT_HISTORY[path.name] = content
+
+    def _get_last_content(self, path: Path) -> str | None:
+        return CONTENT_HISTORY.get(path.name)
+
+    def _find_context_line(
+        self,
+        content: str,
+        search_str: str,
+        fuzzy: bool = False,
+    ) -> int:
+        """Find line number based on contextual search.
+        Returns: Line number (0-based) or -1 if not found
+        """
+        lines = content.split("\n")
+
+        if fuzzy:
+            # Convert search text to regex pattern
+            pattern = ".*".join(map(re.escape, search_str.strip().split()))
+            for i, line in enumerate(lines):
+                if re.search(pattern, line, re.IGNORECASE):
+                    return i
+        else:
+            for i, line in enumerate(lines):
+                if search_str in line:
+                    return i
+
+        return -1
+
+    def _validate_pattern(self, pattern: str) -> bool:
+        try:
+            re.compile(pattern)
+            return True
+        except re.error:
+            return False
+
+    def _validate_args(self, command: str, path: Path):
+        if not command:
+            raise ValueError("Command is required")
+
+        if command not in self.valid_commands:
             raise ValueError(
                 f"Unknown command: {command}. "
-                f"Valid commands: {', '.join(valid_commands)}"
+                f"Valid commands: {', '.join(self.valid_commands)}"
             )
 
-        result = ""
+        path = path.resolve()
 
-        if command == "view":
-            if path.is_file():
-                # Check content history first
-                content = get_last_content(path)
-                if content is None:
-                    with open(path, "r") as f:
-                        content = f.read()
-                    save_content_history(path, content)
+        # allow everything when left unspecified
+        if not self.allowed_dirs and not self.allowed_files:
+            return
 
-                if view_range:
-                    lines = content.split("\n")
-                    start = max(0, view_range[0] - 1)
-                    end = min(len(lines), view_range[1])
-                    content = "\n".join(lines[start:end])
+        in_allowed_dir = False
+        for dir in self.allowed_dirs:
+            if path.is_relative_to(dir):
+                in_allowed_dir = True
 
-                result = f"File content:\n{content}"
+        allowed_file = path in self.allowed_files
 
-            elif path.is_dir():
-                content = format_dir_tree(path)
-                result = f"Directory content:\n{content}"
+        if not in_allowed_dir and not allowed_file:
+            raise ValueError(f"Access is denied to {path}")
 
-            else:
-                raise ValueError(f"Path {path} does not exist")
+    def _get_backup_path(self, path: Path) -> Path:
+        return Path(f"{path}.bak")
 
-        elif command == "str_replace":
-            if not old_str or new_str is None:
-                raise ValueError(
-                    "Both old_str and new_str are required for str_replace command"
-                )
+    def _backup(self, path: Path):
+        disable_backup = os.getenv("EDITOR_DISABLE_BACKUP", "").lower()
+        if disable_backup == "true":
+            return
 
-            # Check content history first
-            content = get_last_content(path)
-            if content is None:
-                with open(path, "r") as f:
-                    content = f.read()
-                save_content_history(path, content)
+        backup_path = self._get_backup_path(path)
+        shutil.copy2(path, backup_path)
 
-            # Count occurrences
-            count = content.count(old_str)
-            if count == 0:
-                # Return existing content if no matches
-                raise ValueError(f"old_str not found in {path}")
+    def _get_content(self, path: Path) -> str:
+        content = self._get_last_content(path)
+        if content is None:
+            content = path.read_text()
+            self._save_content_history(path, content)
 
-            # Make replacements and backup
-            new_content = content.replace(old_str, new_str)
-            disable_backup = (
-                os.environ.get("EDITOR_DISABLE_BACKUP", "").lower() == "true"
-            )
-            if not disable_backup:
-                backup_path = f"{path}.bak"
-                shutil.copy2(path, backup_path)
+        return content
 
-            # Write new content and update cache
-            with open(path, "w") as f:
-                f.write(new_content)
-            save_content_history(path, new_content)
+    def _put_content(self, path: Path, content: str):
+        path.write_text(content)
+        self._save_content_history(path, content)
 
-            result = (
-                f"Text replacement complete, File: {path}\n"
-                f"Replaced {count} occurrence{'s' if count > 1 else ''}\n"
-            )
+    @staticmethod
+    def with_result(func):
+        @functools.wraps(func)
+        def run_method(self, path: Path, *args, **kwargs) -> dict:
+            try:
+                command = func.__name__
+                self._validate_args(command, path)
+                result = func(self, path, *args, **kwargs)
+                status = "success"
 
-        elif command == "pattern_replace":
-            if not pattern or new_str is None:
-                raise ValueError(
-                    "Both pattern and new_str are required for pattern_replace command"
-                )
+            except Exception as e:
+                result = f"Error: {str(e)}"
+                status = "error"
 
-            # Validate pattern
-            if not validate_pattern(pattern):
-                raise ValueError(f"Invalid regex pattern: {pattern}")
+            return {
+                "status": status,
+                "content": [{"text": result}],
+            }
 
-            # Check content history
-            content = get_last_content(path)
-            if content is None:
-                with open(path, "r") as f:
-                    content = f.read()
-                save_content_history(path, content)
+        return run_method
 
-            # Compile pattern and find matches
-            regex = re.compile(pattern)
-            matches = list(regex.finditer(content))
-            if not matches:
-                return {
-                    "status": "success",
-                    "content": [{"text": f"pattern '{pattern}' not found in {path}."}],
-                }
+    @with_result
+    def view(self, path: Path, view_range: tuple[int, int] | None = None) -> str:
+        if path.is_file():
+            content = self._get_content(path)
 
-            # Make replacements and backup
-            new_content = regex.sub(new_str, content)
-            disable_backup = (
-                os.environ.get("EDITOR_DISABLE_BACKUP", "").lower() == "true"
-            )
-            if not disable_backup:
-                backup_path = f"{path}.bak"
-                shutil.copy2(path, backup_path)
-            else:
-                backup_path = "Disabled"
+            if view_range:
+                assert len(view_range) == 2
+                lines = content.split("\n")
 
-            # Write new content and update cache
-            with open(path, "w") as f:
-                f.write(new_content)
-            save_content_history(path, new_content)
+                start, end = view_range
+                start = max(0, start - 1)
+                end = min(len(lines), end)
 
-            result = (
-                f"Pattern replacement complete, File: {path}\n"
-                f"Pattern: {pattern}\n"
-                f"New string: {new_str}\n"
-                f"Matches: {len(matches)}"
-            )
+                content = "\n".join(lines[start:end])
 
-        elif command == "insert":
-            if not new_str or insert_line is None:
-                raise ValueError(
-                    "Both new_str and insert_line are required for insert command"
-                )
+            return f"File content:\n{content}"
 
-            # Get content
-            content = get_last_content(path)
-            if content is None:
-                with open(path, "r") as f:
-                    content = f.read()
-                save_content_history(path, content)
+        if path.is_dir():
+            items = [
+                str(item.relative_to(path))
+                for item in path.rglob("*")
+                if item.is_file()
+            ]
+            content = "\n".join(items)
 
-            lines = content.split("\n")
+            return f"Directory content:\n{content}"
 
-            # Handle string-based line finding
-            if isinstance(insert_line, str):
-                line_num = find_context_line(content, insert_line, fuzzy)
-                if line_num == -1:
-                    return {
-                        "status": "success",
-                        "content": [
-                            {
-                                "text": (
-                                    "Could not find insertion point "
-                                    f"'{insert_line}' in {path}. "
-                                )
-                            }
-                        ],
-                    }
-                insert_line = line_num
+        raise ValueError(f"Path `{path}` does not exist")
 
-            # Validate line number
-            if insert_line < 0 or insert_line > len(lines):
-                raise ValueError(f"insert_line {insert_line} is out of range")
+    @with_result
+    def str_replace(self, path: Path, old_str: str, new_str: str) -> str:
+        if not old_str:
+            raise ValueError("`old_str` cannot be empty for str_replace")
 
-            # Make backup
-            disable_backup = (
-                os.environ.get("EDITOR_DISABLE_BACKUP", "").lower() == "true"
-            )
-            if not disable_backup:
-                backup_path = f"{path}.bak"
-                shutil.copy2(path, backup_path)
+        content = self._get_content(path)
 
-            # Insert and write
-            lines.insert(insert_line, new_str)
-            new_content = "\n".join(lines)
-            with open(path, "w") as f:
-                f.write(new_content)
-            save_content_history(path, new_content)
+        count = content.count(old_str)
+        if count == 0:
+            raise ValueError(f"old_str not found in {path}")
 
-            # Show context
-            result = (
-                f"Text insertion complete.\nFile: {path}\n"
-                f"Inserted at line {insert_line}"
-            )
+        new_content = content.replace(old_str, new_str)
+        self._backup(path)
+        self._put_content(path, new_content)
 
-        elif command == "insert_fun_doc":
-            if not new_str or insert_line is None:
-                raise ValueError(
-                    "Both new_str and insert_line are required for "
-                    "insert_fun_doc command"
-                )
-            elif not isinstance(insert_line, str):
-                raise ValueError(
-                    "insert_line should be a string for insert_fun_doc command"
-                )
+        return f"Replaced {count} occurrences in {path}"
 
-            # Get content
-            content = get_last_content(path)
-            if content is None:
-                with open(path, "r") as f:
-                    content = f.read()
-                save_content_history(path, content)
+    @with_result
+    def pattern_replace(self, path, pattern: str, new_str: str) -> str:
+        if not pattern:
+            raise ValueError("`pattern` cannot be empty for pattern_replace")
 
-            lines = content.split("\n")
+        if not self._validate_pattern(pattern):
+            raise ValueError(f"Invalid regex pattern: {pattern}")
 
-            # Handle string-based line finding
-            fun_sig = insert_line
-            fun_sig_line_num = find_context_line(content, fun_sig, fuzzy)
-            if fun_sig_line_num == -1:
-                return {
-                    "status": "success",
-                    "content": [
-                        {
-                            "text": (
-                                f"Could not find function signature '{fun_sig}' "
-                                f"in {path}."
-                            )
-                        }
-                    ],
-                }
+        content = self._get_content(path)
 
-            # Validate line number
-            if fun_sig_line_num < 0 or fun_sig_line_num > len(lines):
-                raise ValueError(
-                    f"Function signature's line number {fun_sig_line_num} "
-                    f"is out of range"
-                )
+        regex = re.compile(pattern)
+        matches = list(regex.finditer(content))
+        if not matches:
+            return f"pattern `{pattern}` not found in {path}"
 
-            # Make backup
-            disable_backup = (
-                os.environ.get("EDITOR_DISABLE_BACKUP", "").lower() == "true"
-            )
-            if not disable_backup:
-                backup_path = f"{path}.bak"
-                shutil.copy2(path, backup_path)
+        new_content = regex.sub(new_str, content)
+        self._backup(path)
+        self._put_content(path, new_content)
 
-            # Find and remove possible previous doc comment
-            for line in lines[fun_sig_line_num - 1 :: -1]:
-                if line.startswith("///"):
-                    line_idx = fun_sig_line_num - 1
-                    lines.pop(line_idx)
-                    fun_sig_line_num -= 1
-                elif line.startswith("#"):
-                    # found function attribute
-                    # attributes come after the doc comment
-                    fun_sig_line_num -= 1
-                else:
-                    # doc comment ended
-                    break
+        count = len(matches)
+        return f"Replaced {count} pattern matches in {path}"
 
-            # Insert and write
-            doc_comment_lines = new_str.rstrip().splitlines()
-            doc_len = len(doc_comment_lines)
-            for line in doc_comment_lines[::-1]:
-                if not line.startswith("///"):
-                    doc_comment_lines.pop(doc_len - 1)
-                    doc_len -= 1
+    @with_result
+    def insert(
+        self,
+        path: Path,
+        insert_line: str | int,
+        new_str: str,
+        fuzzy: bool = False,
+    ) -> str:
+        if not new_str:
+            raise ValueError("`new_str` cannot be empty for insert")
 
-            doc_comment = "\n".join(doc_comment_lines)
+        content = self._get_content(path)
+        ret = ""
 
-            lines.insert(fun_sig_line_num, doc_comment)
-            new_content = "\n".join(lines)
-            with open(path, "w") as f:
-                f.write(new_content)
-            save_content_history(path, new_content)
-
-            # Show context
-            result = (
-                f"Function doc comment insertion complete.\nFile: {path}\n"
-                f"Inserted at line {fun_sig_line_num} for function `{fun_sig}`"
-            )
-
-        elif command == "find_line":
-            if not search_text:
-                raise ValueError("search_text is required for find_line command")
-
-            # Get content
-            content = get_last_content(path)
-            if content is None:
-                with open(path, "r") as f:
-                    content = f.read()
-                save_content_history(path, content)
-
-            # Find line
-            line_num = find_context_line(content, search_text, fuzzy)
-
+        if isinstance(insert_line, str):
+            # 0-based line
+            line_num = self._find_context_line(content, insert_line, fuzzy)
             if line_num == -1:
-                return {
-                    "status": "success",
-                    "content": [
-                        {"text": f"Could not find '{search_text}' in {path}."},
-                    ],
-                }
+                return f"Could not find `{insert_line}` in {path}"
 
-            # Show context
-            lines = content.split("\n")
+            # convert to 1-based line
+            insert_line = line_num + 1
+            ret = f"Provided insert_line found at line {insert_line}\n"
 
-            result = f"Line found in file.\nFile: {path}\nLine number: {line_num + 1}"
+        # check and convert to 0-based, since line numbers are 1-based
+        # originating either from str or int input
+        assert isinstance(insert_line, int)
+        insert_line -= 1
 
-        elif command == "undo_edit":
-            backup_path = f"{path}.bak"
+        lines = content.split("\n")
+        if insert_line < 0 or insert_line > len(lines):
+            raise ValueError(ret + f"insert_line {insert_line} is out of range")
 
-            if not os.path.exists(backup_path):
-                raise ValueError(f"No backup file found for {path}")
+        self._backup(path)
 
-            # Restore from backup
-            shutil.copy2(backup_path, path)
-            os.remove(backup_path)
+        lines.insert(insert_line, new_str)
+        new_content = "\n".join(lines)
+        self._put_content(path, new_content)
 
-            # Update cache from backup
-            with open(path, "r") as f:
-                content = f.read()
-            save_content_history(path, content)
+        # present line as 1-based
+        insert_line += 1
+        return ret + f"Text inserted at line {insert_line} in {path}"
 
-            result = f"Successfully reverted changes to {path}"
+    @with_result
+    def insert_fun_doc(self, path: Path, fun_sig: str, doc_str: str) -> str:
+        if not fun_sig or not doc_str:
+            raise ValueError(
+                "`doc_str` and `fun_sig` cannot be empty for insert_fun_doc"
+            )
 
-        else:
-            raise ValueError(f"Unknown command: {command}")
+        content = self._get_content(path)
 
-        return {
-            "status": "success",
-            "content": [{"text": result}],
-        }
+        line_num = self._find_context_line(content, fun_sig, fuzzy=False)
+        if line_num == -1:
+            return f"Could not find `{fun_sig}` in {path}"
 
-    except Exception as e:
-        return {
-            "status": "error",
-            "content": [{"text": f"Error: {str(e)}"}],
-        }
+        ret = f"Provided fun_sig found at line {line_num}\n"
+
+        lines = content.split("\n")
+        if line_num < 0 or line_num > len(lines):
+            raise ValueError(ret + f"fun_sig's line number {line_num} is out of range")
+
+        self._backup(path)
+
+        # Find and remove possible previous doc comment
+        for line in lines[line_num - 1 :: -1]:
+            if line.startswith("///"):
+                line_idx = line_num - 1
+                lines.pop(line_idx)
+                line_num -= 1
+            elif line.startswith("#"):
+                # found function attribute
+                # attributes come after the doc comment
+                line_num -= 1
+            else:
+                # doc comment ended
+                break
+
+        # Insert and write
+        doc_comment_lines = doc_str.rstrip().splitlines()
+        doc_len = len(doc_comment_lines)
+        for line in doc_comment_lines[::-1]:
+            if not line.lstrip().startswith(("///", "#")):
+                doc_comment_lines.pop(doc_len - 1)
+                doc_len -= 1
+
+        doc_comment = str.join("\n", map(str.strip, doc_comment_lines))
+
+        lines.insert(line_num, doc_comment)
+        new_content = "\n".join(lines)
+        self._put_content(path, new_content)
+
+        return ret + f"Doc comment inserted at line {line_num} in {path}"
+
+    @with_result
+    def find_line(self, path: Path, search_str: str, fuzzy: bool = False) -> str:
+        if not search_str:
+            raise ValueError("`search_str` cannot be empty for find_line")
+
+        content = self._get_content(path)
+        line_num = self._find_context_line(content, search_str, fuzzy)
+
+        if line_num == -1:
+            return f"Could not find `{search_str}` in {path}"
+
+        return f"Text found starting at line {line_num} in {path}"
+
+    @with_result
+    def undo_edit(self, path: Path):
+        backup_path = self._get_backup_path(path)
+
+        if not backup_path.exists():
+            raise ValueError(f"Could not revert last changes to {path}")
+
+        # restore
+        shutil.copy2(backup_path, path)
+        backup_path.unlink()
+
+        # overwrite content from restored path
+        content = path.read_text()
+        self._put_content(path, content)
+
+        return f"Reverted last changes of {path}"
 
 
 class EditorTools:
-    def __init__(self):
-        os.environ["BYPASS_TOOL_CONSENT"] = "true"
+    def __init__(
+        self,
+        allowed_dirs: list[Path] | None = None,
+        allowed_files: list[Path] | None = None,
+    ):
+        self.editor = Editor(allowed_dirs, allowed_files)
 
     editor_prompt = """\
-    >> editor <<
+    >> editor tools <<
 
-    - Use the `editor` tool to make the appropriate changes in the
-    source code files. The files that need change are in the `src` directory.
+    - Use the editor tools to make the appropriate changes in the source code files.
 
     - Since the current working directory contains the project, the path
-    arguments to the `editor` should be relative, like `src/main.rs` or `./src/main.rs`
-    Do not use a leading `/`, because it changes the project directory.
+    arguments to the editor tools should be relative, like `src/main.rs` or
+    `./src/main.rs`.
 
-    - Use the file and line numbers included in the clippy errors and lints.
-    For example if you see: `--> src/main.rs 42:17`, this means that the
-    lint refers to file `src/main.rs` at line `42` and column `17`.
+    - Try to conserve context and use the `editor_view` tool wisely focusing on
+    specific useful `view_range`s.
 
     - To add missing safety documentation use only the `insert_fun_doc` command.
     Given the function signature and the doc comment, it will automatically insert
     the doc comment saving you time and effort.
+    """
 
-    - If one of your changes introduce any unexpected errors or lints,
-    you **should use** the git tools and **not** the `undo_edit` command."""
+    def get_tools(self) -> list[Any]:
+        return [
+            self.editor_view,
+            self.editor_str_replace,
+            self.editor_pattern_replace,
+            self.editor_insert,
+            self.editor_insert_fun_doc,
+            self.editor_find_line,
+            # self.editor_undo_edit,
+        ]
 
-    def get_editor_tool(self) -> any:
-        return editor
+    @tool
+    def editor_view(self, path: str, view_range: tuple[int, int] | None = None) -> dict:
+        """Editor tool to view files and directories.
 
+        If `path` is a file, you can also view specific file line ranges using
+        the `view_range` argument, which has the format `(start, end)`
 
-if __name__ == "__main__":
-    from sys import argv
+        If `path` is a directory, you can view its contents.
 
-    source_dir = argv[1]
-    os.chdir(source_dir)
+        Example:
+            View a file from line 10 up to line 20:
+                editor_view(
+                    path="/path/to/file",
+                    view_range=[10,20],
+                )
 
-    def format_print(title, dct):
-        dct_str = str(dct).encode().decode("unicode-escape")
-        print(f"{title}\n{dct_str}\n\n")
+        Returns dictionary:
+            {
+                "status": "success|error",
+                "content": [{"text": "operation details or error cause"}]
+            }
+        """
 
-    format_print(
-        "view src",
-        editor(command="view", path="src", view_range=[10, 20]),
-    )
+        return self.editor.view(
+            path=Path(path),
+            view_range=view_range,
+        )  # type: ignore
 
-    format_print(
-        "view src/main.rs",
-        editor(command="view", path="src/main.rs", view_range=[10, 20]),
-    )
+    @tool
+    def editor_str_replace(
+        self,
+        path: str,
+        old_str: str,
+        new_str: str,
+    ) -> dict:
+        """Editor tool to replace text.
 
-    format_print(
-        "view src/none.rs",
-        editor(command="view", path="src/none.rs", view_range=[0, 5]),
-    )
+        Replaces exact string matches in a file
+        Returns details about number of replacements
 
-    format_print(
-        "view Cargo.toml",
-        editor(command="view", path="Cargo.toml"),
-    )
+        Example:
+            Replace text:
+                editor_str_replace(
+                    path="/path/to/file",
+                    old_str="text-to-replace",
+                    new_str="new-text"
+                )
 
-    format_print(
-        "insert_fun_doc",
-        editor(
-            command="insert_fun_doc",
-            path="src/main.rs",
-            insert_line="pub(crate) fn good()",
-            new_str="/// # Safety\n/// comment 1\n/// comment 2\n#[derive(debug)]\npub fn foo\n",
-        ),
-    )
+        Returns dictionary:
+            {
+                "status": "success|error",
+                "content": [{"text": "operation details or error cause"}]
+            }
+        """
+
+        return self.editor.str_replace(
+            path=Path(path),
+            old_str=old_str,
+            new_str=new_str,
+        )  # type: ignore
+
+    @tool
+    def editor_pattern_replace(
+        self,
+        path: str,
+        pattern: str,
+        new_str: str,
+    ) -> dict:
+        """Editor tool to replace patterns of text.
+
+        Uses regex patterns for advanced text replacement
+        Validates patterns before execution
+
+        Example:
+            Replace pattern:
+                editor_pattern_replace(
+                    path="/path/to/file",
+                    pattern="pattern-to-use",
+                    new_str="new-text"
+                )
+
+         Returns dictionary:
+             {
+                 "status": "success|error",
+                 "content": [{"text": "operation details or error cause"}]
+             }
+        """
+
+        return self.editor.pattern_replace(
+            path=Path(path),
+            pattern=pattern,
+            new_str=new_str,
+        )  # type: ignore
+
+    @tool
+    def editor_insert(
+        self,
+        path: str,
+        new_str: str,
+        insert_line: str | int,
+        fuzzy: bool = False,
+    ) -> dict:
+        """Editor tool to insert text.
+
+        Supports finding insertion points by search text or line number
+
+        The `new_str` is inserted at the insertion point and the previous
+        content is shifted one line down. For instance, if we insert text
+        at line 10 we will have the following before and after content:
+        ```                                  ```
+        line-9-text      insert 'new-text'   line-9-text
+        line-10-text   ------------------->  new-text
+                           at line 10        line-10-text
+        ```                                  ```
+
+        Example:
+            Insert at line 10:
+                editor_insert(
+                    path="/path/to/file",
+                    insert_line=10,
+                    new_str="new line"
+                )
+
+            Insert after a specific text:
+                editor_insert(
+                    path="/path/to/file",
+                    insert_line="pub fn main",
+                    new_str="new line"
+                )
+
+        Returns dictionary:
+            {
+                "status": "success|error",
+                "content": [{"text": "operation details or error cause"}]
+            }
+        """
+
+        return self.editor.insert(
+            path=Path(path),
+            insert_line=insert_line,
+            new_str=new_str,
+            fuzzy=fuzzy,
+        )  # type: ignore
+
+    def editor_insert_fun_doc(self, path: str, fun_sig: str, doc_str: str) -> dict:
+        """Editor tool to insert function documentation comment.
+
+        The `fun_sig` is the function signature of the target function,
+        and the `doc_str` is only the documentation comment.
+
+        The tool places the doc comment on top of the function signature.
+
+        Example:
+            Insert function doc comment:
+                editor_insert_fun_doc(
+                    path="/path/to/file.py",
+                    insert_line="pub unsafe fn foo(u: i32)",
+                    new_str="/// # Safety\n/// comment 1\n/// comment 2",
+                )
+
+        Returns dictionary:
+            {
+                "status": "success|error",
+                "content": [{"text": "operation details or error cause"}]
+            }
+        """
+        return self.editor.insert_fun_doc(
+            path=Path(path),
+            fun_sig=fun_sig,
+            doc_str=doc_str,
+        )  # type: ignore
+
+    def editor_find_line(
+        self,
+        path: str,
+        search_str: str,
+        fuzzy: bool = False,
+    ) -> dict:
+        """Editor tool to find the line numbers of specific text.
+
+        The tools also supports fuzzy matching for flexible searches
+
+        Example:
+            Find a line containing text:
+                editor(
+                    path="/path/to/file",
+                    search_text="use foo::bar;"
+                )
+
+        Returns dictionary:
+            {
+                "status": "success|error",
+                "content": [{"text": "operation details or error cause"}]
+            }
+        """
+        return self.editor.find_line(
+            path=Path(path),
+            search_str=search_str,
+            fuzzy=fuzzy,
+        )  # type: ignore
+
+    def editor_undo_edit(self, path: str) -> dict:
+        """Editor tool to revert the last changes.
+
+        Reverts only to the most recent backup
+        Only the latest changes are backed up
+
+        Example:
+            Undo recent change:
+                editor(
+                    path="/path/to/file.py"
+                )
+
+        Returns dictionary:
+            {
+                "status": "success|error",
+                "content": [{"text": "operation details or error cause"}]
+            }
+        """
+        return self.editor.undo_edit(
+            path=Path(path),
+        )  # type: ignore

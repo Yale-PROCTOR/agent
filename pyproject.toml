@@ -18,7 +18,6 @@ dependencies = [
 translate = "agent.translate:main"
 clippy = "agent.clippy:main"
 compile = "agent.compile:main"
-editor = "agent.editor:main"
 
 
 [build-system]
