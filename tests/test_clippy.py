@@ -1,4 +1,3 @@
-import json
 import subprocess
 
 import pytest
@@ -14,57 +13,9 @@ def lint_to_group_dct():
 
 
 @pytest.fixture
-def get_compiler_log():
-    def check_and_add(dct, enable, key, val):
-        if enable:
-            dct[key] = val
-
-    def _get_compiler_log(
-        has_mesage_dct: bool,
-        has_code_dct: bool,
-        level_content: str | None = "level|group",
-        kind_content: str | None = "lint|clippy::lint",
-        filename: str = "file",
-        has_content: bool = True,
-        reason: str = "compiler-message",
-    ):
-        """
-        for rustc:
-            - level: warning, error
-            - kind: lint
-
-        for clippy:
-            - level: group
-            - kind: clippy::lint
-        """
-        clog = {"reason": reason}
-
-        message_dct = {}
-        content = "content" if has_content else ""
-        rendered_content = f"--> {filename}:17:42\n{content}\n"
-        check_and_add(message_dct, has_content, "rendered", rendered_content)
-        check_and_add(message_dct, level_content, "level", level_content)
-
-        code_dct = {}
-        check_and_add(code_dct, kind_content, "code", kind_content)
-
-        check_and_add(message_dct, has_code_dct, "code", code_dct)
-        check_and_add(clog, has_mesage_dct, "message", message_dct)
-
-        return json.dumps(clog)
-
-    return _get_compiler_log
-
-
-def get_parsed_row(file: str, has_content: bool):
-    row = {"filename": file}
-    if has_content:
-        row["rendered"] = f"--> {file}:17:42\ncontent"
-    return row
-
-
-@pytest.fixture
-def good_compiler_log_tuple(get_compiler_log) -> tuple[str, dict, dict, dict]:
+def good_compiler_log_tuple(
+    get_compiler_log, get_parsed_row
+) -> tuple[str, dict, dict, dict]:
     """
     Returns: clippy_process_output, base_dct, file_base_dct, file_count_dct
     """
@@ -159,14 +110,6 @@ def test_Clippy_init_and_lint_group_dct(lint_to_group_dct):
     assert clippy.timeout == timeout
 
 
-def test_Clippy__collect_clints(lint_to_group_dct, good_compiler_log_tuple):
-    comp_logs, exp_dct, _, _ = good_compiler_log_tuple
-    clippy = Clippy(lint_to_group_dct, 300)
-
-    dct = clippy._collect_lints(comp_logs, lint_to_group_dct)
-    assert dct == exp_dct
-
-
 @pytest.mark.parametrize(
     "postfix",
     [
@@ -178,19 +121,22 @@ def test_Clippy__collect_clints(lint_to_group_dct, good_compiler_log_tuple):
         "\n\n  = note: try the following...",
     ],
 )
-def test_Clippy__process_rendered_lints(postfix, lint_to_group_dct):
+def test_Clippy__process_rendered_lints(postfix, lint_to_group_dct, get_parsed_row):
     clippy = Clippy(lint_to_group_dct, 300)
 
     exp = get_parsed_row("file", True)["rendered"]
 
     before = exp + postfix
     after = clippy._process_rendered_lints(before)
-
-    print("before", f"'{before}'")
-    print("after", f"'{after}'")
-    print("exp", f"'{exp}'")
-
     assert after == exp
+
+
+def test_Clippy__collect_clints(lint_to_group_dct, good_compiler_log_tuple):
+    comp_logs, exp_dct, _, _ = good_compiler_log_tuple
+    clippy = Clippy(lint_to_group_dct, 300)
+
+    dct = clippy._collect_lints(comp_logs, lint_to_group_dct)
+    assert dct == exp_dct
 
 
 def test_ClippyTools_init(lint_to_group_dct):
@@ -202,6 +148,7 @@ def test_ClippyTools_init(lint_to_group_dct):
     assert clippy_tools.clippy.lint_to_group_dct is lint_to_group_dct
     assert clippy_tools.clippy.timeout == timeout
     assert clippy_tools.filename == filename
+    assert clippy_tools.res_file_base is None
 
 
 def test_ClippyTools_refresh_clippy_lints(
