@@ -1,11 +1,11 @@
-import argparse
 from pathlib import Path
+from typing import Any
 
 from git import Repo
 from git.exc import InvalidGitRepositoryError
 from strands.tools import tool
 
-from utils import getLogger
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -22,13 +22,16 @@ class Git:
 
             ignore_list = ["target", "llm", "results", "*.bak"]
             gitignore = project_dir / ".gitignore"
-            gitignore.write_text("\n".join(ignore_list))
+            gitignore.write_text("\n".join(ignore_list), encoding="utf-8")
 
             self.repo.git.add(".")
             self.repo.git.commit(["-m", "initial commit"])
             logger.info(f"Created new repo in {project_dir}")
 
         logger.info(f"Git initialized successfully in {project_dir}")
+
+    def _comma_join(self, files: list[str]) -> str:
+        return ", ".join(files)
 
     def git_status(self) -> str:
         return self.repo.git.status(["--porcelain", "--untracked-files=no"])
@@ -38,24 +41,23 @@ class Git:
 
     def git_add(self, files: list[str]) -> str:
         self.repo.git.add(files)
-        return "Files added successfully"
+        return f"Files staged: {self._comma_join(files)}"
 
     def git_restore_staged(self, files: list[str]) -> str:
         self.repo.git.restore(["--staged", *files])
-        return "Staged files restored successfully"
+        return f"Staged files restored: {self._comma_join(files)}"
 
     def git_restore_unstaged(self, files: list[str]) -> str:
         self.repo.git.restore(files)
-        return "Files restored successfully"
+        return f"Unstaged files restored: {self._comma_join(files)}"
 
     def git_commit(self, message: str) -> str:
         staged_changes = self.repo.index.diff("HEAD")
 
         if staged_changes:
             commit = self.repo.index.commit(message)
-            return f"Changes committed successfully with hash: {commit.hexsha[:7]}"
-        else:
-            return "Nothing to commit"
+            return f"Staged files committed with hash: {commit.hexsha[:7]}"
+        return "Nothing to commit"
 
 
 class GitTools:
@@ -76,7 +78,7 @@ class GitTools:
     - If you need to revert any changes, you **should** use the `git_restore_staged`
       `git_restore_unstaged` to revert staged (after `git_add`) or unstaged changes."""
 
-    def get_tools(self) -> list[any]:
+    def get_tools(self) -> list[Any]:
         return [
             self.git_status,
             self.git_log,
@@ -115,53 +117,3 @@ class GitTools:
     def git_commit(self, message: str) -> str:
         """Commits the current staged changes"""
         return self.gitc.git_commit(message)
-
-
-def get_parser():
-    parser = argparse.ArgumentParser(
-        usage="%(prog)s [options] project_dir",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-    )
-
-    parser.add_argument(
-        "project_dir",
-        type=Path,
-        help="the directory of the Rust project",
-    )
-
-    return parser
-
-
-if __name__ == "__main__":
-    from os import chdir
-
-    def log_msg_and_status(title: str, msg: str):
-        logger.info(f"{title}:\n{msg}\n")
-        logger.info(f"Status:\n{git.git_status()}\n")
-
-    args = get_parser().parse_args()
-    project_dir = args.project_dir
-
-    git = Git(project_dir)
-
-    chdir(project_dir)
-
-    log_msg_and_status("Log", git.git_log())
-
-    temp = Path("temp")
-    with temp.open("wt") as fp:
-        fp.write("temporary content")
-
-    log_msg_and_status("Added", git.git_add([temp]))
-    log_msg_and_status("Restored staged", git.git_restore_staged([temp]))
-
-    log_msg_and_status("Added", git.git_add([temp]))
-    log_msg_and_status("Commit", git.git_commit("add temp file"))
-
-    temp.write_text("other content")
-    log_msg_and_status("Modified", "temp")
-
-    log_msg_and_status("Restored unstaged", git.git_restore_unstaged([temp]))
-    log_msg_and_status("Commit", git.git_commit("nothing to commit"))
-
-    logger.info(f"Log:\n{git.git_log()}\n")
