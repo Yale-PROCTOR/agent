@@ -2,6 +2,7 @@ import argparse
 import json
 import re
 import subprocess
+from pathlib import Path
 
 from strands.tools import tool
 
@@ -16,7 +17,7 @@ class Clippy:
         self.lint_to_group_dct = lint_to_group_dct
         self.timeout = timeout
 
-    def rustup_add_clippy(self, timeout: int = None):
+    def rustup_add_clippy(self, timeout: int | None = None):
         """
         Runs the command to add clippy according to the current project if necessary.
         """
@@ -31,7 +32,7 @@ class Clippy:
                 text=True,
             )
 
-        except Exception as e:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             logger.error("Exception occured during rustup add clippy", exc_info=e)
             logger.error(f"stdout: {e.stdout}")
             logger.error(f"stderr: {e.stderr}")
@@ -68,7 +69,7 @@ class Clippy:
                 continue
 
             msg = dct.get("message") or {}
-            rendered = msg.get("rendered").strip() or "nothing"
+            rendered = (msg.get("rendered") or "nothing").strip()
             level = msg.get("level") or "unknown"
             code_dct = msg.get("code") or {}
             kind = code_dct.get("code") or "unknown"
@@ -138,8 +139,8 @@ class Clippy:
 
     def run_clippy(
         self,
-        lint_to_group_dct: dict = None,
-        timeout: int = None,
+        lint_to_group_dct: dict | None = None,
+        timeout: int | None = None,
         fix: bool = False,
         ccc_counts: bool = False,
     ) -> tuple[CargoResultBase, str]:
@@ -184,6 +185,8 @@ class Clippy:
             "clippy",
             "--message-format",
             "json",
+            "--workspace",
+            "--all-targets",
             *(["--fix", "--allow-no-vcs", "--allow-dirty"] if fix else []),
             "--",
             "-A",
@@ -269,12 +272,10 @@ class ClippyTools:
                 information about the error.
         """
         res_base, err_base = self.clippy.run_clippy()
-        res_file_base, err_fbase = res_base.convert_to_file_base().filter(
-            [self.filename]
-        )
-        res_file_count, err_fcount = res_base.convert_to_file_count().filter(
-            [self.filename]
-        )
+
+        flt_keys = [self.filename]
+        res_file_base, _ = res_base.convert_to_file_base().filter(flt_keys)
+        res_file_count, err_fcount = res_base.convert_to_file_count().filter(flt_keys)
 
         self.res_file_base = res_file_base
 
@@ -359,8 +360,8 @@ def get_parser():
     json_dir = getenv("CLIPPY_CONF_DIR", ".")
     parser.add_argument(
         "--clippy_lint_to_group_json",
-        type=str,
-        default=f"{json_dir}/clippy_lint_to_group.json",
+        type=Path,
+        default=Path(json_dir) / "clippy_lint_to_group.json",
         help="the json file with lint to group mappings",
     )
 
@@ -418,7 +419,7 @@ def get_parser():
     return parser
 
 
-if __name__ == "__main__":
+def main():
     from os import chdir
 
     from representation import print_exit_on_error
@@ -430,7 +431,7 @@ if __name__ == "__main__":
     if args.debug:
         setLevel(logger, "DEBUG")
 
-    with open(args.clippy_lint_to_group_json) as fd:
+    with args.clippy_lint_to_group_json.open("rt") as fd:
         lint_to_group_dct = json.load(fd)
 
     clippy = Clippy(lint_to_group_dct, args.timeout)
@@ -438,7 +439,7 @@ if __name__ == "__main__":
     chdir(args.project_dir)
     clippy.rustup_add_clippy()
 
-    res_common, err = clippy.run_clippy(args.fix, args.include_ccc)
+    res_common, err = clippy.run_clippy(fix=args.fix, ccc_counts=args.include_ccc)
     print_exit_on_error(res_common, err)
 
     if args.format == "count":
@@ -462,3 +463,7 @@ if __name__ == "__main__":
         print(res_common.format_raw())
     else:
         print(res_common.format_readable())
+
+
+if __name__ == "__main__":
+    main()
