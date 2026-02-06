@@ -47,5 +47,4 @@ select = [
     "SIM",      # Common simplification rules
     "TID",      # Some good import practices
     "PTH",      # Use pathlib instead of os.path
-    "TD",       # Be diligent with TODO comments
 ]
