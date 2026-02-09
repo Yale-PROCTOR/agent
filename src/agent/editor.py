@@ -165,13 +165,16 @@ class Editor:
             return f"File content:\n{content}"
 
         if path.is_dir():
-            items = [
-                str(item.relative_to(path))
-                for item in path.rglob("*")
-                if item.is_file()
-            ]
-            content = "\n".join(items)
+            ignore_prefix = (".", "target", "llm", "results")
+            items = []
 
+            for item in path.rglob("*"):
+                if item.is_file():
+                    rel_item_str = str(item.relative_to(path))
+                    if not rel_item_str.startswith(ignore_prefix):
+                        items.append(rel_item_str)
+
+            content = "\n".join(items)
             return f"Directory content:\n{content}"
 
         raise ValueError(f"Path `{path}` does not exist")
@@ -230,14 +233,20 @@ class Editor:
         ret = ""
 
         if isinstance(insert_line, str):
-            # 0-based line
-            line_num = self._find_context_line(content, insert_line, fuzzy)
-            if line_num == -1:
-                return f"Could not find `{insert_line}` in {path}"
+            try:
+                # if (1-based) integer is provided as string, use the integer
+                insert_line = int(insert_line)
+            except ValueError:
+                # handle string content
 
-            # convert to 1-based line
-            insert_line = line_num + 1
-            ret = f"Provided insert_line found at line {insert_line}\n"
+                # 0-based line
+                line_num = self._find_context_line(content, insert_line, fuzzy)
+                if line_num == -1:
+                    return f"Could not find `{insert_line}` in {path}"
+
+                # convert to 1-based line
+                insert_line = line_num + 1
+                ret = f"Provided insert_line found at line {insert_line}\n"
 
         # check and convert to 0-based, since line numbers are 1-based
         # originating either from str or int input
@@ -255,8 +264,7 @@ class Editor:
         self._put_content(path, new_content)
 
         # present line as 1-based
-        insert_line += 1
-        return ret + f"Text inserted at line {insert_line} in {path}"
+        return ret + f"Text inserted at line {insert_line + 1} in {path}"
 
     @with_result
     def insert_fun_doc(self, path: Path, fun_sig: str, doc_str: str) -> str:
@@ -265,17 +273,22 @@ class Editor:
                 "`doc_str` and `fun_sig` cannot be empty for insert_fun_doc"
             )
 
+        # use first line if more are provided
+        # fun_sig = fun_sig.splitlines()[0]
         content = self._get_content(path)
 
-        line_num = self._find_context_line(content, fun_sig, fuzzy=False)
+        fun_sig_idx = content.find(fun_sig)
+        line_num = content.count("\n", 0, fun_sig_idx)
         if line_num == -1:
             return f"Could not find `{fun_sig}` in {path}"
 
-        ret = f"Provided fun_sig found at line {line_num}\n"
+        ret = f"Provided fun_sig found at line {line_num + 1}\n"
 
         lines = content.split("\n")
         if line_num < 0 or line_num > len(lines):
-            raise ValueError(ret + f"fun_sig's line number {line_num} is out of range")
+            raise ValueError(
+                ret + f"fun_sig's line number {line_num + 1} is out of range"
+            )
 
         self._backup(path)
 
@@ -307,7 +320,7 @@ class Editor:
         new_content = "\n".join(lines)
         self._put_content(path, new_content)
 
-        return ret + f"Doc comment inserted at line {line_num} in {path}"
+        return ret + f"Doc comment inserted at line {line_num + 1} in {path}"
 
     @with_result
     def find_line(self, path: Path, search_str: str, fuzzy: bool = False) -> str:
@@ -520,13 +533,17 @@ class EditorTools:
             fuzzy=fuzzy,
         )  # type: ignore
 
+    @tool
     def editor_insert_fun_doc(self, path: str, fun_sig: str, doc_str: str) -> dict:
         """Editor tool to insert function documentation comment.
 
-        The `fun_sig` is the function signature of the target function,
-        and the `doc_str` is only the documentation comment.
-
+        The `fun_sig` is the (first line of the) function signature of the
+        target function, and the `doc_str` is only the documentation comment.
         The tool places the doc comment on top of the function signature.
+
+        Note that the `fun_sig` should be **exactly** as it appears in the file.
+        If the function signature is split among many lines, the `fun_sig` can
+        either be only the first line, or exactly the signature.
 
         Example:
             Insert function doc comment:
@@ -548,6 +565,7 @@ class EditorTools:
             doc_str=doc_str,
         )  # type: ignore
 
+    @tool
     def editor_find_line(
         self,
         path: str,
@@ -577,6 +595,7 @@ class EditorTools:
             fuzzy=fuzzy,
         )  # type: ignore
 
+    @tool
     def editor_undo_edit(self, path: str) -> dict:
         """Editor tool to revert the last changes.
 

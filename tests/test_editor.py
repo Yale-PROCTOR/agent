@@ -252,6 +252,30 @@ class TestEditorDirectCalls:
         assert backup_path.exists() == backup_exists
 
     @pytest.mark.parametrize("disable_backup", ["true", "false"])
+    def test_insert_with_line_num_as_string(self, editor, temp_file, disable_backup):
+        os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
+
+        status, text = check(
+            editor.insert(
+                path=temp_file,
+                insert_line="2",
+                new_str="INSERTED BEFORE LINE",
+            )
+        )
+
+        assert status == "success", text
+        assert text == f"Text inserted at line 2 in {temp_file}"
+
+        content = temp_file.read_text()
+        # editor inserts the line at position 3,
+        # changing the original file structure
+        assert "Line 1\nINSERTED BEFORE LINE\nLine 2" in content, content
+
+        backup_path = Path(f"{temp_file}.bak")
+        backup_exists = disable_backup == "false"
+        assert backup_path.exists() == backup_exists
+
+    @pytest.mark.parametrize("disable_backup", ["true", "false"])
     def test_insert_with_search_str(self, editor, temp_file, disable_backup):
         os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
 
@@ -289,9 +313,9 @@ class TestEditorDirectCalls:
         redundant_doc_str = f"  {doc_str} \n {attribute} \n {fun_sig}  "
 
         with temp_file.open("at") as fp:
-            fp.write(f"{fun_sig}\n{fun_body}\n")
+            fp.write(f"}}\n{fun_sig}\n{fun_body}\n")
 
-        fun_sig_line = 5
+        fun_sig_line = 7
 
         status, text = check(
             editor.insert_fun_doc(
@@ -308,7 +332,45 @@ class TestEditorDirectCalls:
         )
 
         content = temp_file.read_text()
-        assert f"{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n" in content, content
+        assert f"}}\n{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n" in content
+
+        backup_path = Path(f"{temp_file}.bak")
+        backup_exists = disable_backup == "false"
+        assert backup_path.exists() == backup_exists
+
+    @pytest.mark.parametrize("disable_backup", ["true", "false"])
+    def test_insert_fun_doc_multiline(self, editor, temp_file, disable_backup):
+        os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
+
+        doc_str = "/// # Safety\n/// comment 1\n/// comment 2"
+        attribute = "#[derive(debug)]"
+        sep = "\n    "
+        fun_sig = f"pub(crate) fn good({sep}n1: i32,{sep}n2: i32,{sep}) -> u32:"
+        fun_body = "FUN BODY"
+
+        redundant_doc_str = f"  {doc_str} \n {attribute} \n {fun_sig}  "
+
+        with temp_file.open("at") as fp:
+            fp.write(f"}}\n{fun_sig}\n{fun_body}\n")
+
+        fun_sig_line = 7
+
+        status, text = check(
+            editor.insert_fun_doc(
+                path=temp_file,
+                fun_sig=fun_sig,
+                doc_str=redundant_doc_str,
+            )
+        )
+
+        assert status == "success", text
+        assert text == (
+            f"Provided fun_sig found at line {fun_sig_line}\n"
+            f"Doc comment inserted at line {fun_sig_line} in {temp_file}"
+        )
+
+        content = temp_file.read_text()
+        assert f"}}\n{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n" in content
 
         backup_path = Path(f"{temp_file}.bak")
         backup_exists = disable_backup == "false"
@@ -635,9 +697,9 @@ class TestEditorTools:
         redundant_doc_str = f"  {doc_str} \n {attribute} \n {fun_sig}  "
 
         with temp_file.open("at") as fp:
-            fp.write(f"{fun_sig}\n{fun_body}\n")
+            fp.write(f"}}\n{fun_sig}\n{fun_body}\n")
 
-        fun_sig_line = 5
+        fun_sig_line = 7
 
         status, text = check(
             edtools.editor_insert_fun_doc(
@@ -654,7 +716,7 @@ class TestEditorTools:
         )
 
         content = temp_file.read_text()
-        assert f"{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n" in content, content
+        assert f"}}\n{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n" in content
 
         backup_path = Path(f"{temp_file}.bak")
         backup_exists = disable_backup == "false"
