@@ -449,11 +449,14 @@ def main():
     if args.debug:
         setLevel(logger, "DEBUG")
 
+    dump_cargo_logs = args.dump_cargo_logs
+    if dump_cargo_logs:
+        dump_cargo_logs = dump_cargo_logs.resolve()
+
     clippy_lint_map = ClippyLintMap(lint_to_group_file=args.clippy_lint_to_group_json)
     lint_to_group_dct = clippy_lint_map.load_lint_to_group()
 
     clippy = Clippy(lint_to_group_dct, args.timeout)
-    dump_cargo_logs = args.dump_cargo_logs.resolve()
 
     chdir(args.project_dir)
     clippy.rustup_add_clippy()

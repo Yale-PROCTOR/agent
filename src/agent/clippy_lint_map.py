@@ -82,7 +82,7 @@ class ClippyLintMap:
             group = lint_group.text.strip()
 
             past_names = []
-            past_names_heading = article.find(name="h3", string="Past names")
+            past_names_heading = article.find(name="h3", string="Past names")  # type: ignore
             if past_names_heading:
                 ul_tag = past_names_heading.find_next_sibling("ul")
                 if ul_tag:
