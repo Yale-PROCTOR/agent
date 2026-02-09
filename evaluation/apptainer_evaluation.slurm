@@ -9,7 +9,7 @@
 #SBATCH --partition=gpu_h200
 #SBATCH --gpus=h200:1
 #SBATCH --mem=100G
-#SBATCH --cpus-per-task=2
+#SBATCH --cpus-per-task=4
 
 run_in_apptainer() {
     source_dir="$(realpath "${1}")"
@@ -29,14 +29,8 @@ run_in_apptainer() {
     VLLM_CACHE_ROOT="$(realpath "${VLLM_CACHE_ROOT}")"
     VLLM_CONFIG_ROOT="$(realpath "${VLLM_CONFIG_ROOT}")"
 
-    apptainer_venv="${code_dir}/apptainer/venv"
     apptainer_sif="${code_dir}/apptainer/apptainer.sif"
     apptainer_overlay="${code_dir}/apptainer/apptainer_ext3.img"
-
-    script="
-        source ${apptainer_venv}/bin/activate
-        ${@:2}
-    "
 
     apptainer exec \
         --nv \
@@ -55,7 +49,7 @@ run_in_apptainer() {
         --bind "${source_dir_dir}" \
         --pwd "$(pwd -P)" \
         "${apptainer_sif}" \
-        bash -c "${script}"
+        "${@:2}"
 }
 
 run_translation() {
