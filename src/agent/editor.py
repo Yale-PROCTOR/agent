@@ -105,9 +105,17 @@ class Editor:
             shutil.copy2(path, backup_path)
 
     def _get_path_id(self, path: Path) -> str:
+        # content hashing is a slower but more robust alternative
         pstr = path.resolve().as_posix()
-        mtime_ns = path.stat().st_mtime_ns if path.exists() else -1
-        return f"{pstr}::{mtime_ns}"
+        mtime_ns = 0
+        size_st = 0
+
+        if path.exists():
+            stats = path.stat()
+            mtime_ns = stats.st_mtime_ns
+            size_st = stats.st_size
+
+        return f"{pstr}::{mtime_ns}::{size_st}"
 
     def _save_content(self, path: Path, content: str) -> None:
         self.CONTENT_HISTORY[self._get_path_id(path)] = content

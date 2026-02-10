@@ -56,9 +56,17 @@ def check(result) -> tuple[str, str]:
 class TestEditorUtilFunctions:
     def test__get_path_id(self, editor, temp_file):
         pathid = editor._get_path_id(temp_file)
-        name, mtime_ns = pathid.split("::")
+        name, mtime_ns, size_st = pathid.split("::")
         assert Path(name) == temp_file
         assert int(mtime_ns)
+        assert int(size_st)
+
+        non_existent_file = temp_file / "non-existent"
+        pathid = editor._get_path_id(non_existent_file)
+        name, mtime_ns, size_st = pathid.split("::")
+        assert Path(name) == non_existent_file
+        assert int(mtime_ns) == 0
+        assert int(size_st) == 0
 
     def test__save_content(self, editor):
         path = Path("/test/path.txt")
