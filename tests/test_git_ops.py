@@ -56,7 +56,7 @@ def test_Git_add(tmpdir):
     assert msg == exp_msg
 
 
-def test_Git_add_restore_staged(tmpdir):
+def test_Git_add_restore_staged_with_files(tmpdir):
     git = Git(tmpdir)
     chdir(tmpdir)
 
@@ -69,6 +69,27 @@ def test_Git_add_restore_staged(tmpdir):
 
     msg = git.git_restore_staged(staged)
     exp_msg = f"Staged files restored: {tmp}"
+    assert msg == exp_msg
+
+    msg = git.git_status()
+    exp_msg = ""
+    assert msg == exp_msg
+
+
+def test_Git_add_restore_staged_all(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+
+    tmp1 = write_to_tmpfile(1, "content")
+    tmp2 = write_to_tmpfile(2, "content")
+
+    staged = [tmp1.as_posix(), tmp2.as_posix()]
+    msg = git.git_add(staged)
+    exp_msg = f"Files staged: {tmp1}, {tmp2}"
+    assert msg == exp_msg
+
+    msg = git.git_restore_staged(["."])
+    exp_msg = "Staged files restored: ."
     assert msg == exp_msg
 
     msg = git.git_status()
@@ -98,7 +119,27 @@ def test_Git_add_commit(tmpdir):
     assert msg == exp_msg
 
 
-def test_Git_add_commit_status_restore_unstaged_status(tmpdir):
+def test_Git_diff(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+
+    tmp = write_to_tmpfile(1, "content")
+
+    staged = [tmp.as_posix()]
+    git.git_add(staged)
+
+    commit_msg = f"Commit {tmp.name}"
+    git.git_commit(commit_msg)
+
+    write_to_tmpfile(1, "new content")
+
+    msg = git.git_diff_unstaged()
+    assert f"diff --git a/{tmp} b/{tmp}" in msg
+    assert "-content" in msg
+    assert "+new content" in msg
+
+
+def test_Git_add_commit_status_restore_unstaged_with_files_status(tmpdir):
     git = Git(tmpdir)
     chdir(tmpdir)
 
@@ -130,7 +171,40 @@ def test_Git_add_commit_status_restore_unstaged_status(tmpdir):
     assert msg == exp_msg
 
 
-def test_Git_add_commit_log_status(tmpdir):
+def test_Git_add_commit_status_restore_unstaged_all_status(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+
+    tmp1 = write_to_tmpfile(1, "content")
+    tmp2 = write_to_tmpfile(2, "content")
+
+    staged = [tmp1.as_posix(), tmp2.as_posix()]
+    msg = git.git_add(staged)
+    exp_msg = f"Files staged: {tmp1}, {tmp2}"
+    assert msg == exp_msg
+
+    commit_msg = f"Commit {tmp1.name}"
+    msg = git.git_commit(commit_msg)
+    exp_starting_msg = "Staged files committed with hash: "
+    assert msg.startswith(exp_starting_msg)
+
+    tmp1.write_text("modify content")
+    tmp2.write_text("modify content")
+
+    msg = git.git_status()
+    exp_msg = f" M {tmp1}\n M {tmp2}"
+    assert msg == exp_msg
+
+    msg = git.git_restore_unstaged(["."])
+    exp_msg = "Unstaged files restored: ."
+    assert msg == exp_msg
+
+    msg = git.git_status()
+    exp_msg = ""
+    assert msg == exp_msg
+
+
+def test_Git_add_commit_log(tmpdir):
     git = Git(tmpdir)
     chdir(tmpdir)
 

@@ -28,7 +28,7 @@ class Git:
             self.repo.git.commit(["-m", "initial commit"])
             logger.info(f"Created new repo in {project_dir}")
 
-        logger.info(f"Git initialized successfully in {project_dir}")
+        logger.info(f"Git repo found in {project_dir}")
 
     def _comma_join(self, files: list[str]) -> str:
         return ", ".join(files)
@@ -42,6 +42,9 @@ class Git:
     def git_add(self, files: list[str]) -> str:
         self.repo.git.add(files)
         return f"Files staged: {self._comma_join(files)}"
+
+    def git_diff_unstaged(self) -> str:
+        return self.repo.git.diff(["--no-color"])
 
     def git_restore_staged(self, files: list[str]) -> str:
         self.repo.git.restore(["--staged", *files])
@@ -68,24 +71,23 @@ class GitTools:
     git_tools_prompt = """\
     >> git tools <<
 
-    - The goal of the git tools is to incrementally commit positive changes, so that
-      the current project state is incrementally improved and required rollbacks are
-      limited to the current uncommitted changes.
+    - You can use the available git tools to inspect the current state of
+    your changes. The `git_diff_unstaged` tool is very useful for checking your
+    changes concisely.
 
-    - After **every positive change** that resolves a lint and does not introduce any
-      error, you **must** use `git_add` and `git_commit` to record that change.
-
-    - If you need to revert any changes, you **should** use the `git_restore_staged`
-      `git_restore_unstaged` to revert staged (after `git_add`) or unstaged changes."""
+    - If you need to revert any changes, you **should** use the `git_restore_unstaged`
+    tool to revert all your current modifications. The files to be reverted can be
+    shown using the `git_status` tool."""
 
     def get_tools(self) -> list[Any]:
         return [
             self.git_status,
-            self.git_log,
-            self.git_add,
-            self.git_restore_staged,
+            # self.git_log,
+            self.git_diff_unstaged,
+            # self.git_add,
+            # self.git_restore_staged,
             self.git_restore_unstaged,
-            self.git_commit,
+            # self.git_commit,
         ]
 
     @tool
@@ -102,6 +104,11 @@ class GitTools:
     def git_add(self) -> str:
         """Adds the current file to the staging area"""
         return self.gitc.git_add([self.filename])
+
+    @tool
+    def git_diff_unstaged(self) -> str:
+        """Shows the changes between the unstaged changes"""
+        return self.gitc.git_diff_unstaged()
 
     @tool
     def git_restore_staged(self) -> str:
