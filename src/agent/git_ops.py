@@ -25,7 +25,7 @@ class Git:
             gitignore.write_text("\n".join(ignore_list), encoding="utf-8")
 
             self.repo.git.add(".")
-            self.repo.git.commit(["-m", "initial commit"])
+            self.repo.git.commit(["-m", "Initial Commit"])
             logger.info(f"Created new repo in {project_dir}")
 
         logger.info(f"Git repo found in {project_dir}")

@@ -14,7 +14,7 @@ def write_to_tmpfile(idx: int, msg: str) -> Path:
 
 
 def get_initial_commit_msg() -> str:
-    return "initial commit"
+    return "Initial Commit"
 
 
 def match_log_line(commit_msg: str, line_msg: str) -> bool:
