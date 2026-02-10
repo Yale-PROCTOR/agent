@@ -10,7 +10,7 @@ from agent.clippy import Clippy, ClippyTools
 from agent.clippy_lint_map import ClippyLintMap
 from agent.compile import Compile, CompileTools
 from agent.editor import EditorTools
-from agent.git_ops import GitTools
+from agent.git_ops import Git, GitTools
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
 from agent.representation import CargoResultBase, ToolResult
@@ -64,13 +64,13 @@ def translate(
     logger.info(f"Files to resolve: {len(res_file_base_dct)}")
 
     for filename in res_file_base_dct:
-        file_path = Path(filename)
-        file_basename = file_path.name
+        file_path = Path(filename).resolve()
+        file_id = str(file_path.relative_to(project_dir)).replace("/", "--")
 
         clippy_tools = ClippyTools(lint_to_group_dct, tool_timeout, filename)
         compile_tools = CompileTools(release, tool_timeout, filename)
         tests_tools = TestsTools(tool_timeout)
-        editor_tools = EditorTools()
+        editor_tools = EditorTools(allowed_files=[file_path])
         git_tools = GitTools(project_dir, filename)
 
         available_tools = {
@@ -127,12 +127,10 @@ def translate(
                     temperature=0,
                 )
 
-            # logger.info(response.to_string(with_trace=False))
-
             took_time = time() - st
             logger.info(f"Took time: {took_time:.2f}s")
 
-            llm_out = llm_file_log_dir / f"llm_response_{file_basename}.txt"
+            llm_out = llm_file_log_dir / f"llm_response_{file_id}.txt"
             with llm_out.open("wt") as fp:
                 fp.write(f"{response.to_string()}\n\n")
                 fp.write(f"Took time: {took_time:.2f}s\n")
@@ -141,17 +139,18 @@ def translate(
             logger.error(f"Exception found evaluating {project_id}", exc_info=e)
 
         finally:
-            status_json = status_logs_dir / f"status_{file_basename}.json"
+            status_json = status_logs_dir / f"status_{file_id}.json"
             status_dct = create_status_json(
                 model_id=agent.model_id,
                 status_json=status_json,
+                project_dir=project_dir,
                 filename=filename,
                 lint_to_group_dct=lint_to_group_dct,
                 tool_timeout=tool_timeout,
                 release=release,
             )
             logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
-            logger.info(f"Ending processing {filename}")
+            logger.info(f"Ending processing {filename}\n")
 
     logger.info(f"Ending {project_id}\n")
 
@@ -159,6 +158,7 @@ def translate(
 def create_status_json(
     model_id: str,
     status_json: Path,
+    project_dir: Path,
     filename: str,
     lint_to_group_dct: dict,
     tool_timeout: float,
@@ -175,6 +175,8 @@ def create_status_json(
         **dict.fromkeys(success_statuses, False),
         "success": False,
     }
+
+    git = Git(project_dir)
 
     def check_and_update(
         res_common: ToolResult,
@@ -197,7 +199,6 @@ def create_status_json(
 
         if not res_common.is_successful():
             logger.warning(f"Unsuccessful final {kind}")
-
         else:
             logger.info(f"Successful final {kind}")
             status_dct[key] = True
@@ -211,7 +212,36 @@ def create_status_json(
     res_tests, err = Tests(tool_timeout).run_tests()
     check_and_update(res_tests, err, "tests", "tests_success")
 
-    status_dct["success"] = all(status_dct[val] for val in success_statuses)
+    success = all(status_dct[val] for val in success_statuses)
+    status_dct["success"] = success
+
+    if not success:
+        logger.warning("Reverting changes...")
+
+        msg = git.git_status()
+        logger.info(f"Status before:\n{msg}")
+
+        msg = git.git_restore_staged(["."])
+        logger.info(f"Restoring staged changes:\n{msg}")
+
+        msg = git.git_restore_unstaged(["."])
+        logger.info(f"Restoring unstaged changes:\n{msg}")
+
+        msg = git.git_status()
+        logger.info(f"Status after:\n{msg}")
+
+    else:
+        msg = git.git_status()
+        if msg != "":
+            logger.info("Committing changes...")
+            logger.info(f"Status:\n{msg}")
+            git.git_add(["."])
+            files = ", ".join(
+                [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
+            )
+            commit_msg = f"Manual: Add modifications for {files}"
+            msg = git.git_commit(commit_msg)
+            logger.info(commit_msg + "\n" + msg)
 
     with status_json.open("wt") as fp:
         fp.write(json.dumps(status_dct) + "\n")
