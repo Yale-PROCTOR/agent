@@ -26,10 +26,8 @@ You can call them as many times as you want. Specific notes about the tools foll
 INSTRUCTION_PROMPT_TEMPLATE = """\
 <instructions>
 The current working directory contains a Rust project that doesn't
-conform to clippy lints. The source code files that need to be changed
-are located in the `src` directory. You need to resolve all the
-lints that clippy provides, thus improving the idiomaticity of the
-Rust code. You should not stop until all lints and errors are resolved.
+conform to clippy lints. You should try to resolve all the lints
+that clippy provides, improving the idiomaticity of the Rust code.
 </instructions>
 
 {tool_usage_prompt}
