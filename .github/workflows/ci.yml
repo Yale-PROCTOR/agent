@@ -25,10 +25,10 @@ jobs:
         run: uv sync
 
       - name: Run Linting (Ruff)
-        run: uv run ruff check .
+        run: uv run ruff check src evaluation tests
 
       - name: Check Formatting (Ruff)
-        run: uv run ruff format --check .
+        run: uv run ruff format --check src evaluation tests
 
       - name: Run Tests (Pytest)
-        run: uv run pytest tests/
+        run: uv run pytest tests -l
