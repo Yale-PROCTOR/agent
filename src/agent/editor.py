@@ -9,9 +9,6 @@ from typing import Any
 
 from strands.tools import tool
 
-# Shared content history cache
-CONTENT_HISTORY = {}
-
 
 class Editor:
     def __init__(
@@ -27,6 +24,7 @@ class Editor:
         # if needed in the future
         os.environ["BYPASS_TOOL_CONSENT"] = "true"
 
+        self.CONTENT_HISTORY = {}
         self.allowed_dirs = [dir.resolve() for dir in allowed_dirs or []]
         self.allowed_files = {file.resolve() for file in allowed_files or []}
 
@@ -39,12 +37,6 @@ class Editor:
             "find_line",
             "undo_edit",
         ]
-
-    def _save_content_history(self, path: Path, content: str) -> None:
-        CONTENT_HISTORY[path.name] = content
-
-    def _get_last_content(self, path: Path) -> str | None:
-        return CONTENT_HISTORY.get(path.name)
 
     def _find_context_line(
         self,
@@ -108,23 +100,32 @@ class Editor:
 
     def _backup(self, path: Path):
         disable_backup = os.getenv("EDITOR_DISABLE_BACKUP", "").lower()
-        if disable_backup == "true":
-            return
+        if disable_backup != "true":
+            backup_path = self._get_backup_path(path)
+            shutil.copy2(path, backup_path)
 
-        backup_path = self._get_backup_path(path)
-        shutil.copy2(path, backup_path)
+    def _get_path_id(self, path: Path) -> str:
+        pstr = path.resolve().as_posix()
+        mtime_ns = path.stat().st_mtime_ns if path.exists() else -1
+        return f"{pstr}::{mtime_ns}"
+
+    def _save_content(self, path: Path, content: str) -> None:
+        self.CONTENT_HISTORY[self._get_path_id(path)] = content
+
+    def _get_last_content(self, path: Path) -> str | None:
+        return self.CONTENT_HISTORY.get(self._get_path_id(path))
 
     def _get_content(self, path: Path) -> str:
         content = self._get_last_content(path)
         if content is None:
             content = path.read_text()
-            self._save_content_history(path, content)
+            self._save_content(path, content)
 
         return content
 
     def _put_content(self, path: Path, content: str):
         path.write_text(content)
-        self._save_content_history(path, content)
+        self._save_content(path, content)
 
     @staticmethod
     def with_result(func):
@@ -306,7 +307,7 @@ class Editor:
                 # doc comment ended
                 break
 
-        # Insert and write
+        # Clear provided doc string
         doc_comment_lines = doc_str.rstrip().splitlines()
         doc_len = len(doc_comment_lines)
         for line in doc_comment_lines[::-1]:

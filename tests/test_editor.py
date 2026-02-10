@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.editor import CONTENT_HISTORY, Editor, EditorTools
+from agent.editor import Editor, EditorTools
 
 
 @pytest.fixture
@@ -35,13 +35,6 @@ def temp_dir(tmp_path):
     subdir.rmdir()
 
 
-@pytest.fixture(autouse=True)
-def clean_content_history():
-    CONTENT_HISTORY.clear()
-    yield
-    CONTENT_HISTORY.clear()
-
-
 @pytest.fixture
 def editor():
     return Editor()
@@ -61,13 +54,36 @@ def check(result) -> tuple[str, str]:
 
 
 class TestEditorUtilFunctions:
-    def test__save_get_content_history(self, editor):
+    def test__get_path_id(self, editor, temp_file):
+        pathid = editor._get_path_id(temp_file)
+        name, mtime_ns = pathid.split("::")
+        assert Path(name) == temp_file
+        assert int(mtime_ns)
+
+    def test__save_content(self, editor):
         path = Path("/test/path.txt")
         content = "Test content"
 
         assert editor._get_last_content(path) is None
-        editor._save_content_history(path, content)
+        editor._save_content(path, content)
         assert editor._get_last_content(path) == content
+
+    def test__get_content(self, editor, temp_file):
+        assert editor._get_last_content(temp_file) is None
+        content = editor._get_content(temp_file)
+        exp = "Line 1\nLine 2\nLine 3\nTest Pattern\nLine 5\n"
+        assert content == exp
+
+    def test__get_content_when_externally_modified(self, editor, temp_file):
+        assert editor._get_last_content(temp_file) is None
+        content = editor._get_content(temp_file)
+        exp = "Line 1\nLine 2\nLine 3\nTest Pattern\nLine 5\n"
+        assert content == exp
+
+        new_content = "new content"
+        temp_file.write_text(new_content)
+        new_ed_content = editor._get_content(temp_file)
+        assert new_ed_content == new_content
 
     def test__find_context_line_exact_match(self, editor):
         content = "Line 1\nLine 2\nSpecial Line\nLine 4\n"
