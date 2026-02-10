@@ -318,79 +318,153 @@ class TestEditorDirectCalls:
         assert backup_path.exists() == backup_exists
 
     @pytest.mark.parametrize("disable_backup", ["true", "false"])
-    def test_insert_fun_doc(self, editor, temp_file, disable_backup):
+    @pytest.mark.parametrize("fun_sig_structure", ["single-line", "multi-line"])
+    @pytest.mark.parametrize(
+        [
+            "fun_sig_line",
+            "file_fun_fmt",
+            "provided_doc_str_fmt",
+            "exp_doc_str_line",
+            "exp_content_fmt",
+        ],
+        [
+            (
+                6,
+                "{fun_sig}\n{fun_body}",
+                "{doc_str}",
+                6,
+                "{doc_str}\n{fun_sig}\n{fun_body}",
+            ),
+            (
+                6,
+                "{fun_sig}\n{fun_body}",
+                "\n{doc_str}\n",
+                6,
+                "{doc_str}\n{fun_sig}\n{fun_body}",
+            ),
+            (
+                7,
+                "}}\n{fun_sig}\n{fun_body}\n",
+                "  {doc_str} \n {attribute} \n {fun_sig}  ",
+                7,
+                "}}\n{doc_str}\n{fun_sig}\n{fun_body}\n",
+            ),
+            (
+                7,
+                "}}\n{fun_sig}\n{fun_body}\n",
+                "  {doc_str} \n {attribute} \n {fun_sig}  ",
+                7,
+                "}}\n{doc_str}\n{fun_sig}\n{fun_body}\n",
+            ),
+            (
+                8,
+                "}}\n{attribute}\n{fun_sig}\n{fun_body}\n",
+                "{doc_str}",
+                7,
+                "}}\n{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n",
+            ),
+            (
+                8,
+                "}}\n{attribute}\n{fun_sig}\n{fun_body}\n",
+                "  {doc_str} \n {attribute} \n {fun_sig}  ",
+                7,
+                "}}\n{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n",
+            ),
+        ],
+    )
+    def test_insert_fun_doc(
+        self,
+        editor,
+        temp_file,
+        disable_backup,
+        fun_sig_structure,
+        file_fun_fmt,
+        fun_sig_line,
+        provided_doc_str_fmt,
+        exp_doc_str_line,
+        exp_content_fmt,
+    ):
         os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
+
+        fun_sig_structure_to_fun_sig = {
+            "single-line": "pub(crate) fn good(){",
+            "multi-line": "pub(crate) fn good(\nn1: i32,\nn2: i32,\n) -> u32:",
+        }
 
         doc_str = "/// # Safety\n/// comment 1\n/// comment 2"
         attribute = "#[derive(debug)]"
+        fun_sig = fun_sig_structure_to_fun_sig[fun_sig_structure]
+        fun_body = "FUN BODY"
+
+        with temp_file.open("at") as fp:
+            content = file_fun_fmt.format(
+                attribute=attribute,
+                fun_sig=fun_sig,
+                fun_body=fun_body,
+            )
+            fp.write(content)
+
+        provided_doc_str = provided_doc_str_fmt.format(
+            doc_str=doc_str,
+            attribute=attribute,
+            fun_sig=fun_sig,
+        )
+
+        status, text = check(
+            editor.insert_fun_doc(
+                path=temp_file,
+                fun_sig=fun_sig,
+                doc_str=provided_doc_str,
+            )
+        )
+
+        assert status == "success", text
+        assert text == (
+            f"Provided fun_sig found at line {fun_sig_line}\n"
+            f"Doc comment inserted at line {exp_doc_str_line} in {temp_file}"
+        )
+
+        content = temp_file.read_text()
+        exp_content = exp_content_fmt.format(
+            doc_str=doc_str,
+            attribute=attribute,
+            fun_sig=fun_sig,
+            fun_body=fun_body,
+        )
+        assert exp_content in content
+
+        backup_path = Path(f"{temp_file}.bak")
+        backup_exists = disable_backup == "false"
+        assert backup_path.exists() == backup_exists
+
+    def test_insert_fun_doc_no_match(self, editor, temp_file):
+        doc_str = "/// # Safety\n/// comment 1\n/// comment 2"
         fun_sig = "pub(crate) fn good(){"
         fun_body = "FUN BODY"
+        fun_content = f"}}\n{fun_sig}\n{fun_body}\n"
 
-        redundant_doc_str = f"  {doc_str} \n {attribute} \n {fun_sig}  "
+        fun_sig_bad = fun_sig.replace("good", "bad")
 
         with temp_file.open("at") as fp:
-            fp.write(f"}}\n{fun_sig}\n{fun_body}\n")
-
-        fun_sig_line = 7
+            fp.write(fun_content)
 
         status, text = check(
             editor.insert_fun_doc(
                 path=temp_file,
-                fun_sig=fun_sig,
-                doc_str=redundant_doc_str,
+                fun_sig=fun_sig_bad,
+                doc_str=doc_str,
             )
         )
 
         assert status == "success", text
-        assert text == (
-            f"Provided fun_sig found at line {fun_sig_line}\n"
-            f"Doc comment inserted at line {fun_sig_line} in {temp_file}"
-        )
+        assert text == (f"Could not find `{fun_sig_bad}` in {temp_file}")
 
         content = temp_file.read_text()
-        assert f"}}\n{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n" in content
+        assert fun_content in content
+        assert doc_str not in content
 
         backup_path = Path(f"{temp_file}.bak")
-        backup_exists = disable_backup == "false"
-        assert backup_path.exists() == backup_exists
-
-    @pytest.mark.parametrize("disable_backup", ["true", "false"])
-    def test_insert_fun_doc_multiline(self, editor, temp_file, disable_backup):
-        os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
-
-        doc_str = "/// # Safety\n/// comment 1\n/// comment 2"
-        attribute = "#[derive(debug)]"
-        sep = "\n    "
-        fun_sig = f"pub(crate) fn good({sep}n1: i32,{sep}n2: i32,{sep}) -> u32:"
-        fun_body = "FUN BODY"
-
-        redundant_doc_str = f"  {doc_str} \n {attribute} \n {fun_sig}  "
-
-        with temp_file.open("at") as fp:
-            fp.write(f"}}\n{fun_sig}\n{fun_body}\n")
-
-        fun_sig_line = 7
-
-        status, text = check(
-            editor.insert_fun_doc(
-                path=temp_file,
-                fun_sig=fun_sig,
-                doc_str=redundant_doc_str,
-            )
-        )
-
-        assert status == "success", text
-        assert text == (
-            f"Provided fun_sig found at line {fun_sig_line}\n"
-            f"Doc comment inserted at line {fun_sig_line} in {temp_file}"
-        )
-
-        content = temp_file.read_text()
-        assert f"}}\n{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n" in content
-
-        backup_path = Path(f"{temp_file}.bak")
-        backup_exists = disable_backup == "false"
-        assert backup_path.exists() == backup_exists
+        assert not backup_path.exists()
 
     def test_find_line(self, editor, temp_file):
         status, text = check(
@@ -710,18 +784,20 @@ class TestEditorTools:
         fun_sig = "pub(crate) fn good(){"
         fun_body = "FUN BODY"
 
-        redundant_doc_str = f"  {doc_str} \n {attribute} \n {fun_sig}  "
-
-        with temp_file.open("at") as fp:
-            fp.write(f"}}\n{fun_sig}\n{fun_body}\n")
-
+        fun_content = f"}}\n{fun_sig}\n{fun_body}\n"
         fun_sig_line = 7
 
+        exp_fun_content = f"}}\n{doc_str}\n{fun_sig}\n{fun_body}\n"
+
+        with temp_file.open("at") as fp:
+            fp.write(fun_content)
+
+        provided_doc_str = f"  {doc_str} \n {attribute} \n {fun_sig}  "
         status, text = check(
             edtools.editor_insert_fun_doc(
                 path=temp_file,
                 fun_sig=fun_sig,
-                doc_str=redundant_doc_str,
+                doc_str=provided_doc_str,
             )
         )
 
@@ -732,7 +808,7 @@ class TestEditorTools:
         )
 
         content = temp_file.read_text()
-        assert f"}}\n{doc_str}\n{attribute}\n{fun_sig}\n{fun_body}\n" in content
+        assert exp_fun_content in content
 
         backup_path = Path(f"{temp_file}.bak")
         backup_exists = disable_backup == "false"

@@ -258,10 +258,9 @@ class Editor:
         if insert_line < 0 or insert_line > len(lines):
             raise ValueError(ret + f"insert_line {insert_line} is out of range")
 
-        self._backup(path)
-
         lines.insert(insert_line, new_str)
         new_content = "\n".join(lines)
+        self._backup(path)
         self._put_content(path, new_content)
 
         # present line as 1-based
@@ -279,10 +278,10 @@ class Editor:
         content = self._get_content(path)
 
         fun_sig_idx = content.find(fun_sig)
-        line_num = content.count("\n", 0, fun_sig_idx)
-        if line_num == -1:
+        if fun_sig_idx == -1:
             return f"Could not find `{fun_sig}` in {path}"
 
+        line_num = content.count("\n", 0, fun_sig_idx)
         ret = f"Provided fun_sig found at line {line_num + 1}\n"
 
         lines = content.split("\n")
@@ -290,8 +289,6 @@ class Editor:
             raise ValueError(
                 ret + f"fun_sig's line number {line_num + 1} is out of range"
             )
-
-        self._backup(path)
 
         # Find and remove possible previous doc comment
         for line in lines[line_num - 1 :: -1]:
@@ -307,18 +304,19 @@ class Editor:
                 # doc comment ended
                 break
 
-        # Clear provided doc string
-        doc_comment_lines = doc_str.rstrip().splitlines()
-        doc_len = len(doc_comment_lines)
-        for line in doc_comment_lines[::-1]:
-            if not line.lstrip().startswith(("///", "#")):
-                doc_comment_lines.pop(doc_len - 1)
-                doc_len -= 1
+        # Clean provided doc string iterating backwards
+        doc_comment_lines = doc_str.splitlines()
+        clean_doc_comment_lines = []
 
-        doc_comment = str.join("\n", map(str.strip, doc_comment_lines))
+        for line in doc_comment_lines:
+            line = line.strip()
+            if line.startswith("///"):
+                clean_doc_comment_lines.append(line)
 
+        doc_comment = "\n".join(clean_doc_comment_lines)
         lines.insert(line_num, doc_comment)
         new_content = "\n".join(lines)
+        self._backup(path)
         self._put_content(path, new_content)
 
         return ret + f"Doc comment inserted at line {line_num + 1} in {path}"
