@@ -24,11 +24,14 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      - name: Run Linting (Ruff)
+      - name: Lint check (ruff)
         run: uv run ruff check src evaluation tests
 
-      - name: Check Formatting (Ruff)
+      - name: Formatting check (ruff)
         run: uv run ruff format --check src evaluation tests
 
-      - name: Run Tests (Pytest)
+      - name: Type check (ty)
+        run: uv run ty check src evaluation tests
+
+      - name: Run Tests (pytest)
         run: uv run pytest tests -l

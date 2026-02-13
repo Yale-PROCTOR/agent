@@ -16,6 +16,13 @@ repos:
         types: [python]
         require_serial: true
 
+      - id: ty-check
+        name: ty check
+        entry: uv run ty check
+        language: system
+        types: [python]
+        require_serial: true
+
       - id: pytest
         name: pytest
         entry: uv run pytest

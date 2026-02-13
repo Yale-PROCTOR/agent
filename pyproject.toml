@@ -30,6 +30,7 @@ dev = [
     "pytest>=9.0.2",
     "pytest-cov>=7.0.0",
     "ruff>=0.15.0",
+    "ty>=0.0.17",
 ]
 
 [tool.ruff.lint]
@@ -49,3 +50,6 @@ select = [
     "TID",      # Some good import practices
     "PTH",      # Use pathlib instead of os.path
 ]
+
+[tool.ty.rules]
+all = "error"
