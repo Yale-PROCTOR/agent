@@ -55,7 +55,7 @@ class AgentResponse:
         agent_name: str = "Agent",
     ) -> AgentResponse:
         message = Message(
-            content=[{"text": f"No response received: {content}"}],
+            content=[ContentBlock(text=f"No response received: {content}")],
             role="user",
         )
         session_messages = partial_session_messages or [message]
@@ -111,6 +111,9 @@ class AgentResponse:
                 text = text.encode().decode("unicode-escape")
             return text
 
+        # support only the text field of ToolResultContent
+        assert type(content_block) is ContentBlock
+
         if "toolUse" in content_block:
             prefix = indent * " "
             name = content_block["toolUse"]["name"]
@@ -159,8 +162,8 @@ class AgentResponse:
                 sep="-",
             )
             reasoning_content = content_block["reasoningContent"]
-            reasoning_text = reasoning_content.get("reasoningText", {})
-            text = reasoning_text.get("text", "")
+            reasoning_text = reasoning_content["reasoningText"]
+            text = reasoning_text["text"]
 
             return f"{start_sep}\n\n{text}\n\n{end_sep}"
 

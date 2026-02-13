@@ -205,7 +205,7 @@ class CargoResultCount(ToolResult):
         new_count_dct, err = self._filter_dct(keys, offset, count)
         return CargoResultCount(new_count_dct), err
 
-    def format_readable(self, _: str = "") -> str:
+    def format_readable(self, prefix: str = "") -> str:
         return json.dumps(self.res_dct, indent=2)
 
 
@@ -285,7 +285,7 @@ class CargoResultFile(ToolResult):
         new_file_dct, err = self._filter_dct(keys, offset, count)
         return CargoResultFile(new_file_dct, self.format), err
 
-    def format_readable(self, _: str = "") -> str:
+    def format_readable(self, prefix: str = "") -> str:
         res = "<None>"
 
         if self.format == "file_base":
@@ -316,5 +316,5 @@ class TestsResult(ToolResult):
     ) -> tuple[TestsResult, str]:
         return self, ""
 
-    def format_readable(self, _: str = "") -> str:
+    def format_readable(self, prefix: str = "") -> str:
         return json.dumps(self.res_dct, indent=2)

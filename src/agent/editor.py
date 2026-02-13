@@ -249,7 +249,7 @@ class Editor:
                 # handle string content
 
                 # 0-based line
-                line_num = self._find_context_line(content, insert_line, fuzzy)
+                line_num = self._find_context_line(content, str(insert_line), fuzzy)
                 if line_num == -1:
                     return f"Could not find `{insert_line}` in {path}"
 
@@ -422,7 +422,7 @@ class EditorTools:
         return self.editor.view(
             path=Path(path),
             view_range=view_range,
-        )  # type: ignore
+        )
 
     @tool
     def editor_str_replace(
@@ -455,7 +455,7 @@ class EditorTools:
             path=Path(path),
             old_str=old_str,
             new_str=new_str,
-        )  # type: ignore
+        )
 
     @tool
     def editor_pattern_replace(
@@ -488,7 +488,7 @@ class EditorTools:
             path=Path(path),
             pattern=pattern,
             new_str=new_str,
-        )  # type: ignore
+        )
 
     @tool
     def editor_insert(
@@ -538,7 +538,7 @@ class EditorTools:
             insert_line=insert_line,
             new_str=new_str,
             fuzzy=fuzzy,
-        )  # type: ignore
+        )
 
     @tool
     def editor_insert_fun_doc(self, path: str, fun_sig: str, doc_str: str) -> dict:
@@ -570,7 +570,7 @@ class EditorTools:
             path=Path(path),
             fun_sig=fun_sig,
             doc_str=doc_str,
-        )  # type: ignore
+        )
 
     @tool
     def editor_find_line(
@@ -600,7 +600,7 @@ class EditorTools:
             path=Path(path),
             search_str=search_str,
             fuzzy=fuzzy,
-        )  # type: ignore
+        )
 
     @tool
     def editor_undo_edit(self, path: str) -> dict:
@@ -623,4 +623,4 @@ class EditorTools:
         """
         return self.editor.undo_edit(
             path=Path(path),
-        )  # type: ignore
+        )

@@ -31,7 +31,7 @@ class OpenAIAgent(BaseAgent):
         self,
         prompt: str,
         tools: list[Any] | None = None,
-        timeout_sec: float = 1800.0,
+        timeout_sec: float | None = None,
         **params,
     ) -> AgentResponse:
         tools = tools or []
