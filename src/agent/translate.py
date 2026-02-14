@@ -58,8 +58,7 @@ def translate(
         logger.info("Initial clippy fix resolved everything")
         return
 
-    res_file_base_dct = res_base.convert_to_file_base().res_dct
-
+    res_file_base_dct = res_base.to_count_dct(by_file=True)
     logger.info(f"Starting {project_id}")
     logger.info(f"Files to resolve: {len(res_file_base_dct)}")
 
@@ -191,11 +190,7 @@ def create_status_json(
 
         if filename is not None:
             assert isinstance(res_common, CargoResultBase)
-
-            res_common, f_err = res_common.convert_to_file_base().filter([filename])
-            if f_err:
-                logger.critical(f"Error during final {kind} filtering: {f_err}")
-                return
+            res_common = res_common.filter([filename])
 
         if not res_common.is_successful():
             logger.warning(f"Unsuccessful final {kind}")
