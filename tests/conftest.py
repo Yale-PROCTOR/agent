@@ -48,8 +48,8 @@ def get_compiler_log():
 
 @pytest.fixture
 def get_parsed_row():
-    def _get_parsed_row(file: str, has_content: bool):
-        row = {"filename": file}
+    def _get_parsed_row(tag: str, file: str, has_content: bool):
+        row = {"tag": tag, "filename": file}
         if has_content:
             row["rendered"] = f"--> {file}:17:42\ncontent"
         return row

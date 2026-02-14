@@ -54,14 +54,14 @@ class Clippy:
         self,
         out_channel: str,
         lint_to_group_dct: dict,
-    ) -> dict:
+    ) -> list[dict]:
         rendered_filename_pattern = re.compile(r"--> (.*):\d+:\d+")
         cog_comp_pattern = re.compile(
             r"^the function has a cognitive complexity of \((\d+)/0\)$"
         )
         cog_counts = {}
-        rustc_msgs = {}
-        clippy_msgs = {}
+        messages = []
+        seen_messages = set()
 
         for line in out_channel.split("\n"):
             if not line.startswith("{"):
@@ -93,10 +93,12 @@ class Clippy:
                 f"> kind: {kind}\n"
             )
 
-            info_dct = {
-                "rendered": self._process_rendered_lints(rendered),
-                "filename": filename,
-            }
+            # skip one-line errors/warnings
+            if rendered.count("\n") == 0:
+                logger.debug(f"Skipping: {rendered}")
+                continue
+
+            processed_rendered = self._process_rendered_lints(rendered)
 
             if kind == "clippy::cognitive_complexity":
                 printed_msg = msg.get("message") or ""
@@ -105,42 +107,36 @@ class Clippy:
                     cog_value = int(match.group(1))
                     cog_counts.setdefault(cog_value, 0)
                     cog_counts[cog_value] += 1
-
-            elif kind.startswith("clippy::"):
-                lint = kind.removeprefix("clippy::")
-                group = lint_to_group_dct.get(lint, "unknown")
-
-                clippy_msgs.setdefault(group, {})
-                clippy_msgs[group].setdefault(lint, [])
-
-                msg_list = clippy_msgs[group][lint]
-                if info_dct not in msg_list:
-                    msg_list.append(info_dct)
-
-            # skip one-line errors/warnings
-            elif rendered.count("\n") == 0:
-                logger.debug(f"Skipping: {rendered}")
                 continue
 
+            entry = {}
+            if kind.startswith("clippy::"):
+                lint = kind.removeprefix("clippy::")
+                group = lint_to_group_dct.get(lint, "unknown")
+                tag = f"clippy::{group}::{lint}"
+                entry = {
+                    "tag": tag,
+                    "filename": filename,
+                    "rendered": processed_rendered,
+                }
             else:
-                rustc_msgs.setdefault(level, {})
-                rustc_msgs[level].setdefault(kind, [])
+                tag = f"rustc::{level}::{kind}"
+                entry = {
+                    "tag": tag,
+                    "filename": filename,
+                    "rendered": processed_rendered,
+                }
 
-                msg_list = rustc_msgs[level][kind]
-                if info_dct not in msg_list:
-                    msg_list.append(info_dct)
+            entry_tuple = (entry["tag"], entry["filename"], entry["rendered"])
+            if entry_tuple not in seen_messages:
+                seen_messages.add(entry_tuple)
+                messages.append(entry)
 
-        ret = {}
-        if rustc_msgs:
-            ret["rustc"] = rustc_msgs
+        # Add cognitive complexity counts
+        for complexity, count in cog_counts.items():
+            messages.append({"tag": "ccc::-::-", str(complexity): count})
 
-        if clippy_msgs:
-            ret["clippy"] = clippy_msgs
-
-        if cog_counts:
-            ret["cyclomatic_complexity_counts"] = cog_counts
-
-        return ret
+        return messages
 
     def run_clippy(
         self,
@@ -154,22 +150,14 @@ class Clippy:
         Runs clippy in the current directory, which needs to be a Rust project.
 
         Returns a tuple of a ClippyResultBase and an error message.
-        The internal dictionary is of the format:
-        {
-            "rustc": {
-                "level": {
-                    "code": [{}, ...],
-                }
-            },
-            "clippy": {
-                "group": {
-                    "lint": [{}, ...],
-                }
-            },
-            [optional] "cyclomatic_complexity_counts": {
-                complexity: count
-            }
-        }
+        The internal list is of the format:
+        [
+            {"tag": "rustc::level::code", "filename": filename, "rendered": rendered},
+            ...
+            {"tag": "clippy::group::lint", "filename": filename, "rendered": rendered},
+            ...
+            {"tag": "ccc::-::-", "<complexity_num>": count}
+        ]
         """
 
         lint_to_group_dct = lint_to_group_dct or self.lint_to_group_dct
@@ -227,7 +215,7 @@ class Clippy:
 
         except Exception as e:
             logger.error("Exception occured during clippy", exc_info=e)
-            res_base = {}
+            res_base = []
             error = str(e)
 
         return CargoResultBase(res_base), error
@@ -237,7 +225,7 @@ class ClippyTools:
     def __init__(self, lint_to_group_dct: dict, timeout: float, filename: str):
         self.clippy = Clippy(lint_to_group_dct, timeout)
         self.filename = filename
-        self.res_file_base = None
+        self.res_file_base: CargoResultBase | None = None
 
     refresh_clippy_lints_prompt = """\
     >> refresh_clippy_lints <<
@@ -288,16 +276,16 @@ class ClippyTools:
         res_base, err_base = self.clippy.run_clippy()
 
         flt_keys = [self.filename]
-        res_file_base, _ = res_base.convert_to_file_base().filter(flt_keys)
-        res_file_count, err_fcount = res_base.convert_to_file_count().filter(flt_keys)
-
+        res_file_base = res_base.filter(flt_keys)
         self.res_file_base = res_file_base
 
+        res_file_count_str = res_file_base.format_readable(format="file_count")
+
         err = err_base
-        if err_fcount:
+        if not res_file_base.is_successful() and err_base:
             err += f" {err_base}"
 
-        return res_file_count.format_readable(), err
+        return res_file_count_str, err
 
     @tool
     def view_clippy_lints(
@@ -343,12 +331,12 @@ class ClippyTools:
         if not self.res_file_base:
             return "", "Nothing to view"
 
-        flt_res_file_base, err = self.res_file_base.filter(
+        flt_res_file_base = self.res_file_base.filter(
             [self.filename, k0, k1, k2],
             offset,
             count,
         )
-        return flt_res_file_base.format_readable(), err
+        return flt_res_file_base.format_readable(format="file_base"), ""
 
 
 def get_parser():
@@ -468,27 +456,17 @@ def main():
     )
     print_exit_on_error(res_common, err)
 
-    if args.format == "count":
-        res_common = res_common.convert_to_count()
-
-    elif args.format == "file_base":
-        res_common = res_common.convert_to_file_base()
-
-    elif args.format == "file_count":
-        res_common = res_common.convert_to_file_count()
-
     if args.filter_keys:
-        res_common, err = res_common.filter(
+        res_common = res_common.filter(
             args.filter_keys,
             args.filter_offset,
             args.filter_count,
         )
-        print_exit_on_error(res_common, err)
 
     if args.raw:
         print(res_common.format_raw())
     else:
-        print(res_common.format_readable())
+        print(res_common.format_readable(format=args.format))
 
 
 if __name__ == "__main__":
