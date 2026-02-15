@@ -144,9 +144,14 @@ class Compile:
 
 
 class CompileTools:
-    def __init__(self, release: bool, timeout: float, filename: str):
+    def __init__(
+        self,
+        release: bool,
+        timeout: float,
+        filter_keys: list[str] | None = None,
+    ):
         self.compile = Compile(release, timeout)
-        self.filename = filename
+        self.filter_keys = filter_keys or []
         self.res_file_base = None
 
     refresh_compile_lints_prompt = """\
@@ -194,9 +199,7 @@ class CompileTools:
                 information about the error.
         """
         res_base, err_base = self.compile.run_compile()
-
-        flt_keys = [self.filename]
-        res_filtered = res_base.filter(flt_keys)
+        res_filtered = res_base.filter(self.filter_keys)
         self.res_file_base = res_filtered
 
         return res_filtered.format_readable(format="file_count"), err_base
@@ -204,23 +207,14 @@ class CompileTools:
     @tool
     def view_compile_lints(
         self,
-        k0: str,
-        k1: str,
-        k2: str,
         offset: int = 0,
         count: int = 10,
     ) -> tuple[str, str]:
         """
-        Filter and view the underlying `k0::k1::k2` lints.
-        The k0, k1, k2 parameters do not contain the primary `filename` key.
-
-        Parameters for rustc:
-            - k0 = rustc
-            - k1 = level
-            - k2 = code
+        View the underlying compiler lints.
 
         You can limit the result starting from `offset` up to `count` elements.
-        Use this tool to render specific lints and compilation errors.
+        Use this tool to render specific compilation errors and warnings.
 
         Note: To refresh the lints use the `refresh_compile_lints`.
 
@@ -239,11 +233,8 @@ class CompileTools:
         if not self.res_file_base:
             return "", "Nothing to view"
 
-        flt_res_file_base = self.res_file_base.filter(
-            [self.filename, k0, k1, k2],
-            offset,
-            count,
-        )
+        flt_keys = []
+        flt_res_file_base = self.res_file_base.filter(flt_keys, offset, count)
         return flt_res_file_base.format_readable(format="file_base"), ""
 
 
