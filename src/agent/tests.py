@@ -7,23 +7,31 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 from strands.tools import tool
 
-from representation import TestsResult
-from utils import getLogger
+from agent.representation import TestsResult
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
 
 class Tests:
-    def __init__(self, timeout: int):
+    __test__ = False
+
+    empty_result_dct = {
+        "errors": -1,
+        "failures": -1,
+        "skipped": -1,
+        "successes": -1,
+        "total": -1,
+    }
+
+    def __init__(self, timeout: float):
         self.timeout = timeout
 
-    def _parse_xml(self, xml_path: str, test_vectors_path: str) -> dict[str, any]:
-        xml_path = Path(xml_path)
-
+    def _parse_xml(self, xml_path: Path, test_vectors_path: Path) -> dict[str, int]:
         if not xml_path.exists():
-            return {"error": f"File not found: {xml_path}"}
+            raise FileNotFoundError(xml_path)
 
-        with open(xml_path, "rt") as fp:
+        with xml_path.open("rt") as fp:
             xmlsoup = BeautifulSoup(fp, "xml")
 
         tests_attr = "tests"
@@ -32,14 +40,18 @@ class Tests:
 
         ret_dct = {}
 
+        assert xmlsoup.testsuites is not None
+
         testsuites = list(xmlsoup.testsuites.find_all("testsuite"))
         assert len(testsuites) == 1, f"Testsuites of len {len(testsuites)}"
-        testsuite = xmlsoup.testsuite
 
-        ret_dct[tests_attr] = int(testsuite[tests_attr])
+        testsuite = xmlsoup.testsuite
+        assert testsuite is not None
+
+        ret_dct[tests_attr] = int(str(testsuite[tests_attr]))
         successes = ret_dct[tests_attr]
         for attr in known_attrs:
-            val = int(testsuite[attr])
+            val = int(str(testsuite[attr]))
             ret_dct[attr] = val
             successes -= val
         ret_dct["successes"] = successes
@@ -52,7 +64,7 @@ class Tests:
             ret_dct.setdefault("incorrect_testcases", [])
 
             test_name = testcase["name"]
-            test_vector_path = f"{test_vectors_path}/{test_name}.json"
+            test_vector_path = test_vectors_path / f"{test_name}.json"
 
             test_dct = {
                 "name": test_name,
@@ -60,7 +72,7 @@ class Tests:
             }
 
             if test_name not in ignore_test_names:
-                with open(test_vector_path, "rt") as fp:
+                with test_vector_path.open("rt") as fp:
                     test_vector_dct = json.load(fp)
                     test_dct.update(test_vector_dct)
 
@@ -68,7 +80,7 @@ class Tests:
 
         return ret_dct
 
-    def run_tests(self, timeout: int = None) -> tuple[TestsResult, str]:
+    def run_tests(self, timeout: float | None = None) -> tuple[TestsResult, str]:
         timeout = timeout or self.timeout
 
         script = "run_tests"
@@ -77,7 +89,7 @@ class Tests:
         if script_path is None:
             msg = f"Internal error: Script not found in PATH: {script}"
             logger.error(msg)
-            return "", msg
+            return TestsResult(self.empty_result_dct), msg
 
         test_vectors_path = "../test_vectors"
         res_xml = ".tests.xml"
@@ -91,7 +103,7 @@ class Tests:
                 capture_output=True,
                 text=True,
             )
-            res_dct = self._parse_xml(res_xml, test_vectors_path)
+            res_dct = self._parse_xml(Path(res_xml), Path(test_vectors_path))
             error = ""
 
         except subprocess.CalledProcessError as e:
@@ -111,7 +123,9 @@ class Tests:
 
 
 class TestsTools:
-    def __init__(self, timeout: int):
+    __test__ = False
+
+    def __init__(self, timeout: float):
         self.tests = Tests(timeout)
 
     run_tests_prompt = """\
@@ -179,11 +193,11 @@ def get_parser():
     return parser
 
 
-if __name__ == "__main__":
+def main():
     from os import chdir
 
-    from representation import print_exit_on_error
-    from utils import setLevel
+    from agent.representation import print_exit_on_error
+    from agent.utils import setLevel
 
     parser = get_parser()
     args = parser.parse_args()
@@ -198,3 +212,7 @@ if __name__ == "__main__":
     print_exit_on_error(res_tests, err)
 
     print(res_tests.format_readable())
+
+
+if __name__ == "__main__":
+    main()

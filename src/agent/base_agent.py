@@ -1,12 +1,15 @@
-from typing import Self
+from abc import abstractmethod
+from typing import Any
 
 from mcp import StdioServerParameters, stdio_client
 from strands.agent import AgentResult
 from strands.telemetry import EventLoopMetrics, metrics_to_string
 from strands.tools.mcp import MCPClient
+from strands.types.content import ContentBlock, Message
+from strands.types.tools import ToolResultContent
 
-from prompts import custom_tool_prompts
-from utils import getLogger
+from agent.prompts import custom_tool_prompts
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -15,7 +18,7 @@ class AgentResponse:
     def __init__(
         self,
         agent_result: AgentResult,
-        session_messages: list[dict],
+        session_messages: list[Message],
         agent_name: str = "Agent",
     ):
         self.agent_name = agent_name
@@ -47,14 +50,14 @@ class AgentResponse:
     @staticmethod
     def create_partial_response(
         content: str = "-",
-        partial_session_messages: list[dict] = None,
-        partial_metrics: dict = None,
+        partial_session_messages: list[Message] | None = None,
+        partial_metrics: EventLoopMetrics | None = None,
         agent_name: str = "Agent",
-    ) -> Self:
-        message = {
-            "content": [{"text": f"No response received: {content}"}],
-            "role": "user",
-        }
+    ) -> AgentResponse:
+        message = Message(
+            content=[ContentBlock(text=f"No response received: {content}")],
+            role="user",
+        )
         session_messages = partial_session_messages or [message]
         metrics = partial_metrics or EventLoopMetrics()
 
@@ -85,7 +88,7 @@ class AgentResponse:
 
         return start_sep, end_sep
 
-    def _format_message(self, message: dict) -> str:
+    def _format_message(self, message: Message) -> str:
         try:
             return "\n\n".join(
                 map(self._format_message_content_dct, message["content"])
@@ -98,22 +101,25 @@ class AgentResponse:
 
     def _format_message_content_dct(
         self,
-        content_dct: dict,
+        content_block: ContentBlock | ToolResultContent,
         indent=4,
         unicode_escape=False,
     ) -> str:
-        if "text" in content_dct:
-            text = content_dct["text"]
+        if "text" in content_block:
+            text = content_block["text"]
             if unicode_escape:
                 text = text.encode().decode("unicode-escape")
             return text
 
-        elif "toolUse" in content_dct:
-            prefix = indent * " "
-            name = content_dct["toolUse"]["name"]
-            input_dct = content_dct["toolUse"]["input"]
+        # support only the text field of ToolResultContent
+        assert type(content_block) is ContentBlock
 
-            toolUseId = content_dct["toolUse"]["toolUseId"]
+        if "toolUse" in content_block:
+            prefix = indent * " "
+            name = content_block["toolUse"]["name"]
+            input_dct = content_block["toolUse"]["input"]
+
+            toolUseId = content_block["toolUse"]["toolUseId"]
             self.tool_use_ids_names[toolUseId] = name
 
             msg = f"Tool Use `{name}` with args:"
@@ -122,12 +128,12 @@ class AgentResponse:
 
             return msg
 
-        elif "toolResult" in content_dct:
+        if "toolResult" in content_block:
             prefix = indent * " "
-            toolUseId = content_dct["toolResult"]["toolUseId"]
+            toolUseId = content_block["toolResult"]["toolUseId"]
             name = self.tool_use_ids_names.get(toolUseId, "???")
-            status = content_dct["toolResult"]["status"]
-            content_dcts = content_dct["toolResult"]["content"]
+            status = content_block["toolResult"]["status"]
+            content_dcts = content_block["toolResult"]["content"]
             unicode_escape = name in [
                 "refresh_compile_lints",
                 "view_compile_lints",
@@ -141,7 +147,7 @@ class AgentResponse:
             msg += f"\n{prefix}content:"
             for inner_dct in content_dcts:
                 inner_content = self._format_message_content_dct(
-                    content_dct=inner_dct,
+                    content_block=inner_dct,
                     indent=2 * indent,
                     unicode_escape=unicode_escape,
                 )
@@ -150,20 +156,22 @@ class AgentResponse:
 
             return msg
 
-        elif "reasoningContent" in content_dct:
+        if "reasoningContent" in content_block:
             start_sep, end_sep = self._get_separators(
                 title="thinking",
                 sep="-",
             )
-            content = content_dct["reasoningContent"]["reasoningText"]["text"]
-            return f"{start_sep}\n\n{content}\n\n{end_sep}"
+            reasoning_content = content_block["reasoningContent"]
+            reasoning_text = reasoning_content["reasoningText"]
+            text = reasoning_text["text"]
 
-        else:
-            start_sep, end_sep = self._get_separators(
-                title="unformatted",
-                sep="-",
-            )
-            return f"{start_sep}\n\n{content_dct}\n\n{end_sep}"
+            return f"{start_sep}\n\n{text}\n\n{end_sep}"
+
+        start_sep, end_sep = self._get_separators(
+            title="unformatted",
+            sep="-",
+        )
+        return f"{start_sep}\n\n{content_block}\n\n{end_sep}"
 
     def to_string(self, with_trace: bool = True):
         metrics_str = metrics_to_string(self.metrics)
@@ -175,21 +183,6 @@ class AgentResponse:
             f"===Metrics===\n{metrics_str}\n\n"
             f"===Trace===\n{trace_str}\n\n"
         )
-
-    def get_trace(self) -> str:
-        return self.trace
-
-    def get_user_trace(self) -> str:
-        return self.user_trace
-
-    def get_assistant_trace(self) -> str:
-        return self.assistant_trace
-
-    def get_stop_reason(self) -> str:
-        return self.stop_reason
-
-    def get_metrics(self) -> dict:
-        return self.metrics
 
 
 class BaseAgent:
@@ -223,11 +216,12 @@ class BaseAgent:
 
         logger.info(f"Initializing {self.name}: {self.model_id} @ {self.base_url}")
 
+    @abstractmethod
     def query(
         self,
         prompt: str,
-        tools: list[any] = None,
-        timeout_sec: float = None,
-        *kwargs,
+        tools: list[Any] | None = None,
+        timeout_sec: float | None = None,
+        **kwargs,
     ) -> AgentResponse:
         return AgentResponse.create_partial_response()

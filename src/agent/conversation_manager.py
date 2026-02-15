@@ -1,9 +1,9 @@
-from typing import Any, Optional, override
+from typing import Any, override
 
 from strands.agent import Agent, SlidingWindowConversationManager
 from strands.types.exceptions import ContextWindowOverflowException
 
-from utils import getLogger
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -15,7 +15,10 @@ class CustomSlidingWindowConversationManager(SlidingWindowConversationManager):
 
     @override
     def reduce_context(
-        self, agent: "Agent", e: Optional[Exception] = None, **kwargs: Any
+        self,
+        agent: Agent,
+        e: Exception | None = None,
+        **_: Any,
     ) -> None:
         messages = agent.messages
 

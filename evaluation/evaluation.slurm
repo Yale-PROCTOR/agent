@@ -127,7 +127,7 @@ run_translation() {
         api_key="None"
         rest_args=("${@:6}")
 
-        python3 ../src/translate.py \
+        uv run translate \
             --agent_type "${agent_type}" \
             --model_id "${model_id}" \
             --base_url "${base_url}" \
@@ -146,7 +146,7 @@ run_translation() {
         api_key="${OPENAI_API_KEY}"
         rest_args=("${@:6}")
 
-        python3 ../src/translate.py \
+        uv run translate \
             --agent_type "${agent_type}" \
             --model_id "${model_id}" \
             --base_url "${base_url}" \
@@ -186,11 +186,9 @@ run_idiomaticity() {
     out_file="${project_dir}/results/idiomaticity.json"
 
     measure_idiomaticity \
-        --manifest "${project_dir}/Cargo.toml" \
+        --include_ccc \
         --output "${out_file}" \
-        --debug \
-        --uid "$(id -u)" \
-        --gid "$(id -g)"
+        "${project_dir}"
 }
 
 run_unsafety() {

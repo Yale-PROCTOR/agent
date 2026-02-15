@@ -7,10 +7,9 @@ TEST_CORPUS_LINK="${SCRIPT_DIR}/Test-Corpus"
 TEST_CORPUS_CUSTOM_LINK="${SCRIPT_DIR}/Test-Corpus-Custom"
 APPTAINER_SIF_LINK="${SCRIPT_DIR}/apptainer.sif"
 APPTAINER_OVERLAY_LINK="${SCRIPT_DIR}/apptainer_ext3.img"
-APPTAINER_VENV_LINK="${SCRIPT_DIR}/venv"
 RUN_APPTAINER_SH_LINK="${SCRIPT_DIR}/run_apptainer.sh"
 
-CONTAINER_REPO="git@github.com:actyp/tractor-crat-dockerfile.git"
+CONTAINER_REPO="git@github.com:Yale-PROCTOR/tractor-crat-dockerfile.git"
 CONTAINER_REPO_DIR="$(pwd -P)/tractor-crat-dockerfile"
 
 TEST_CORPUS="${CONTAINER_REPO_DIR}/Test-Corpus"
@@ -20,7 +19,6 @@ APPTAINER_DIR="${CONTAINER_REPO_DIR}/automation/apptainer"
 APPTAINER_DEF="${APPTAINER_DIR}/apptainer.def"
 APPTAINER_SIF="${APPTAINER_DIR}/apptainer.sif"
 APPTAINER_OVERLAY="${APPTAINER_DIR}/apptainer_ext3.img"
-APPTAINER_VENV="${APPTAINER_DIR}/venv"
 RUN_APPTAINER_SH="${APPTAINER_DIR}/run_apptainer.sh"
 
 if [[ ! -d "${CONTAINER_REPO_DIR}" ]]; then
@@ -58,31 +56,28 @@ else
     echo "Found ${APPTAINER_OVERLAY}"
 fi
 
-if [[ ! -d "${APPTAINER_VENV}" ]]; then
-    script="
-        python3 -m venv ${APPTAINER_VENV}
-        source ${APPTAINER_VENV}/bin/activate
-        pip install -r ${SCRIPT_DIR}/../requirements.txt
-        pip install vllm
-    "
-    apptainer exec --nv "${APPTAINER_SIF}" bash -c "${script}"
-    ln -sf "${APPTAINER_VENV}" "${APPTAINER_VENV_LINK}"
-    echo "Created ${APPTAINER_VENV}"
-else
-    echo "Found ${APPTAINER_VENV}"
-fi
+# the following will run in the apptainer with access to the host
+# the venv will be where the already set UV_PROJECT_ENVIRONMENT
+# variable points inside the apptainer
+STRANDS_PATCH=strands.patch
+script="
+    VENV_DIR=\${UV_PROJECT_ENVIRONMENT}
+    echo \${VENV_DIR}
 
-STRANDS_DIR=$(find "${APPTAINER_VENV}/lib" -type d -name strands)
-STRANDS_PATCH="strands.patch"
+    cd ..
+    uv sync
 
-if [[ ! -f "${STRANDS_DIR}/${STRANDS_PATCH}" ]]; then
-    cp "${SCRIPT_DIR}/${STRANDS_PATCH}" "${STRANDS_DIR}"
-    cd "${STRANDS_DIR}"
-    patch --strip 1 --forward --input "${STRANDS_PATCH}"
-    echo "Applied ${STRANDS_PATCH} in ${STRANDS_DIR}"
-else
-    echo "Found ${STRANDS_PATCH} in ${STRANDS_DIR}"
-fi
+    STRANDS_DIR=\$(find \${VENV_DIR}/lib -type d -name strands)
+    if [[ ! -f \${STRANDS_DIR}/${STRANDS_PATCH} ]]; then
+        cp ${SCRIPT_DIR}/${STRANDS_PATCH} \${STRANDS_DIR}
+        cd \${STRANDS_DIR}
+        patch --strip 1 --forward --input ${STRANDS_PATCH}
+        echo Applied ${STRANDS_PATCH} in \${STRANDS_DIR}
+    else
+        echo Found ${STRANDS_PATCH} in \${STRANDS_DIR}
+    fi
+"
+apptainer exec --nv --overlay "${APPTAINER_OVERLAY}" "${APPTAINER_SIF}" bash -c "${script}"
 
 echo "Setup successful"
 

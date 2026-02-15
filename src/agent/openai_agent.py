@@ -1,11 +1,13 @@
+from typing import Any
+
 from func_timeout import func_timeout
-from strands.agent import Agent
+from strands.agent import Agent, AgentResult
 from strands.models.openai import OpenAIModel
 
-from agent import AgentResponse, BaseAgent
-from conversation_manager import CustomSlidingWindowConversationManager
-from prompts import SYSTEM_PROMPT
-from utils import getLogger
+from agent.base_agent import AgentResponse, BaseAgent
+from agent.conversation_manager import CustomSlidingWindowConversationManager
+from agent.prompts import SYSTEM_PROMPT
+from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
@@ -28,8 +30,8 @@ class OpenAIAgent(BaseAgent):
     def query(
         self,
         prompt: str,
-        tools: list[any] = None,
-        timeout_sec: float = 1800.0,
+        tools: list[Any] | None = None,
+        timeout_sec: float | None = None,
         **params,
     ) -> AgentResponse:
         tools = tools or []
@@ -66,6 +68,7 @@ class OpenAIAgent(BaseAgent):
                 func=query_agent,
                 args=(prompt,),
             )
+            assert isinstance(agent_result, AgentResult)
 
             return AgentResponse(
                 agent_result=agent_result,
