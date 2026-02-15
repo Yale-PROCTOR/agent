@@ -44,25 +44,24 @@ class CargoResultBase(ToolResult):
         self,
         keys: list[str],
         offset: int = 0,
-        count: int = 0,
+        count: int = 10,
     ) -> CargoResultBase:
-        if not keys:
-            return CargoResultBase([])
+        filtered_items = self.res_data
 
-        filtered_items = []
-        for item in self.res_data:
-            tag_parts = item["tag"].split("::")
-            searchable = set(tag_parts + [item.get("filename", "")])
+        if keys:
+            filtered_items = []
+            for item in self.res_data:
+                tag_parts = item["tag"].split("::")
+                filename = item.get("filename", "unknown")
+                searchable = set(tag_parts + [filename])
 
-            if all(k in searchable for k in keys):
-                filtered_items.append(item)
+                if all(k in searchable for k in keys):
+                    filtered_items.append(item)
 
         # Apply offset and count
-        if count > 0:
-            end = offset + count
-            filtered_items = filtered_items[offset:end]
-        elif offset > 0:
-            filtered_items = filtered_items[offset:]
+        offset = max(0, min(offset, len(self.res_data) - 1))
+        count = max(0, count)
+        filtered_items = filtered_items[offset : offset + count]
 
         return CargoResultBase(filtered_items)
 
@@ -129,7 +128,7 @@ class TestsResult(ToolResult):
         self,
         *_,
     ) -> TestsResult:
-        return TestsResult({})
+        return self
 
     def format_readable(self, format: str = "base") -> str:
         return json.dumps(self.res_data, indent=2)

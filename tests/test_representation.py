@@ -299,7 +299,23 @@ def test_CargoResultBase_filter(inp, exp_1, keys):
 def test_CargoResultBase_filter_nothing(base_list, keys):
     crb = CargoResultBase(base_list)
     fcrb = crb.filter(keys)
-    assert fcrb.res_data == []
+    exp_list = base_list if not keys else []
+    assert fcrb.res_data == exp_list
+
+
+@pytest.mark.parametrize("offset", [-2, 0, 2, 4, 6, 8])
+@pytest.mark.parametrize("count", [-2, 0, 2, 4, 6, 8])
+def test_CargoResultBase_filter_with_offset_count(base_list, offset, count):
+    def filter_list(lst, offset, count):
+        offset = max(0, min(offset, len(lst) - 1))
+        count = max(0, count)
+        return lst[offset : offset + count]
+
+    fkeys = []
+    crb = CargoResultBase(base_list)
+    fcrb = crb.filter(fkeys, offset, count)
+    exp_list = filter_list(base_list, offset, count)
+    assert fcrb.res_data == exp_list
 
 
 def test_CargoResultBase_to_count_dct(base_list, count_dct, file_count_dct):
