@@ -78,37 +78,49 @@ def test_Clippy__collect_lints(lint_to_group_dct, good_compiler_log_tuple):
 
 
 def test_ClippyTools_init(lint_to_group_dct):
-    filename = "file_1"
     timeout = 300
-    clippy_tools = ClippyTools(lint_to_group_dct, timeout, filename)
+    clippy_tools = ClippyTools(lint_to_group_dct, timeout)
 
     assert clippy_tools.clippy is not None
     assert clippy_tools.clippy.lint_to_group_dct is lint_to_group_dct
     assert clippy_tools.clippy.timeout == timeout
-    assert clippy_tools.filename == filename
+    assert clippy_tools.filter_keys == []
     assert clippy_tools.res_file_base is None
 
 
+@pytest.mark.parametrize(
+    "filter_keys",
+    [
+        [],
+        ["file_1"],
+        ["file_2"],
+        ["file_1", "rustc"],
+        ["rustc", "file_1"],
+        ["file_1", "rustc", "warning"],
+        ["warning", "rustc", "file_1"],
+        ["file_1", "rustc", "warning", "unused_mut"],
+        ["rustc", "warning"],
+        ["rustc"],
+    ],
+)
 def test_ClippyTools_refresh_clippy_lints(
     lint_to_group_dct,
     good_compiler_log_tuple,
+    filter_keys,
+    filter_base_list,
     monkeypatch,
 ):
     clippy_out, base_list = good_compiler_log_tuple
-
-    def filter_list(lst, filename):
-        return [item for item in lst if item.get("filename") == filename]
 
     def mock_subprocess_run(*_args, **_kwargs):
         return subprocess.CompletedProcess("cmd", 0, clippy_out, "")
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    filename = "file_1"
     timeout = 300
-    filtered_list = filter_list(base_list, filename)
+    filtered_list = filter_base_list(base_list, filter_keys)
 
-    clippy_tools = ClippyTools(lint_to_group_dct, timeout, filename)
+    clippy_tools = ClippyTools(lint_to_group_dct, timeout, filter_keys)
     dct_str, err = clippy_tools.refresh_clippy_lints()  # type: ignore
 
     assert not err
@@ -119,50 +131,39 @@ def test_ClippyTools_refresh_clippy_lints(
     assert dct_str == crf.format_readable(format="file_count")
 
 
+@pytest.mark.parametrize("offset", [-2, 0, 2, 4, 6, 8])
+@pytest.mark.parametrize("count", [-2, 0, 2, 4, 6, 8])
 def test_ClippyTools_view_clippy_lints(
     lint_to_group_dct,
     good_compiler_log_tuple,
+    filter_base_list,
+    offset,
+    count,
     monkeypatch,
 ):
     clippy_out, base_list = good_compiler_log_tuple
-
-    def filter_list(lst, filename):
-        return [item for item in lst if item.get("filename") == filename]
-
-    def view_filter(lst, filename, k0, k1, k2):
-        tag_match = f"{k0}::{k1}::{k2}"
-        return [
-            item
-            for item in lst
-            if item.get("filename") == filename and item.get("tag") == tag_match
-        ]
 
     def mock_subprocess_run(*_args, **_kwargs):
         return subprocess.CompletedProcess("cmd", 0, clippy_out, "")
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    k0 = "rustc"
-    k1 = "warning"
-    k2 = "unused_mut"
-    filename = "file_1"
     timeout = 300
+    flt_keys = []
+    filtered_list = filter_base_list(base_list, flt_keys, offset, count)
 
-    filtered_list = filter_list(base_list, filename)
-    view_filtered_list = view_filter(base_list, filename, k0, k1, k2)
-
-    clippy_tools = ClippyTools(lint_to_group_dct, timeout, filename)
-    v_dct_str, err = clippy_tools.view_clippy_lints(k0=k0, k1=k1, k2=k2)  # type: ignore
+    clippy_tools = ClippyTools(lint_to_group_dct, timeout)
+    v_dct_str, err = clippy_tools.view_clippy_lints(offset=offset, count=count)  # type: ignore
     assert v_dct_str == "" and err == "Nothing to view"
 
     _, err = clippy_tools.refresh_clippy_lints()  # type: ignore
     assert not err
 
-    v_dct_str, err = clippy_tools.view_clippy_lints(k0=k0, k1=k1, k2=k2)  # type: ignore
+    v_dct_str, err = clippy_tools.view_clippy_lints(offset=offset, count=count)  # type: ignore
 
     assert not err
     assert clippy_tools.res_file_base is not None
-    assert clippy_tools.res_file_base.res_data == filtered_list
+    assert clippy_tools.res_file_base.res_data == base_list
 
-    crf = CargoResultBase(view_filtered_list)
+    crf = CargoResultBase(filtered_list)
     assert v_dct_str == crf.format_readable(format="file_base")

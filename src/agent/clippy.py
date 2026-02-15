@@ -134,7 +134,7 @@ class Clippy:
 
         # Add cognitive complexity counts
         for complexity, count in cog_counts.items():
-            messages.append({"tag": "ccc::-::-", str(complexity): count})
+            messages.append({"tag": "ccc::::", str(complexity): count})
 
         return messages
 
@@ -156,7 +156,7 @@ class Clippy:
             ...
             {"tag": "clippy::group::lint", "filename": filename, "rendered": rendered},
             ...
-            {"tag": "ccc::-::-", "<complexity_num>": count}
+            {"tag": "ccc::::", "<complexity_num>": count}
         ]
         """
 
@@ -222,10 +222,15 @@ class Clippy:
 
 
 class ClippyTools:
-    def __init__(self, lint_to_group_dct: dict, timeout: float, filename: str):
+    def __init__(
+        self,
+        lint_to_group_dct: dict,
+        timeout: float,
+        filter_keys: list[str] | None = None,
+    ):
         self.clippy = Clippy(lint_to_group_dct, timeout)
-        self.filename = filename
-        self.res_file_base: CargoResultBase | None = None
+        self.filter_keys = filter_keys or []
+        self.res_file_base = None
 
     refresh_clippy_lints_prompt = """\
     >> refresh_clippy_lints <<
@@ -274,44 +279,22 @@ class ClippyTools:
                 information about the error.
         """
         res_base, err_base = self.clippy.run_clippy()
-
-        flt_keys = [self.filename]
-        res_file_base = res_base.filter(flt_keys)
+        res_file_base = res_base.filter(self.filter_keys)
         self.res_file_base = res_file_base
 
-        res_file_count_str = res_file_base.format_readable(format="file_count")
-
-        err = err_base
-        if not res_file_base.is_successful() and err_base:
-            err += f" {err_base}"
-
-        return res_file_count_str, err
+        return res_file_base.format_readable(format="file_count"), err_base
 
     @tool
     def view_clippy_lints(
         self,
-        k0: str,
-        k1: str,
-        k2: str,
         offset: int = 0,
         count: int = 10,
     ) -> tuple[str, str]:
         """
-        Filter and view the underlying `k0::k1:k2` lints.
-        The k0, k1, k2 parameters do not contain the primary `filename` key.
-
-        Parameters for rustc:
-            - k0 = rustc
-            - k1 = level
-            - k2 = code
-
-        Parameters for clippy:
-            - k0 = clippy
-            - k1 = group
-            - k2 = lint
+        View the underlying lints.
 
         You can limit the result starting from `offset` up to `count` elements.
-        Use this tool to render specific lints and compilation errors.
+        Use this tool to render specific lints.
 
         Note: To refresh the lints use the `refresh_clippy_lints`.
 
@@ -331,11 +314,8 @@ class ClippyTools:
         if not self.res_file_base:
             return "", "Nothing to view"
 
-        flt_res_file_base = self.res_file_base.filter(
-            [self.filename, k0, k1, k2],
-            offset,
-            count,
-        )
+        flt_keys = []
+        flt_res_file_base = self.res_file_base.filter(flt_keys, offset, count)
         return flt_res_file_base.format_readable(format="file_base"), ""
 
 
