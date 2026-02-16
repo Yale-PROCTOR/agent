@@ -2,7 +2,6 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import time
 from argparse import (
     ArgumentDefaultsHelpFormatter,
@@ -10,7 +9,9 @@ from argparse import (
     Namespace,
     RawDescriptionHelpFormatter,
 )
+from io import TextIOWrapper
 from pathlib import Path
+from subprocess import Popen
 
 from agent.translate import get_parser as translate_get_parser
 from agent.translate import main as translate_main
@@ -19,87 +20,116 @@ from agent.utils import getLogger, redirectStream
 logger = getLogger(__name__, is_root=True)
 
 
-def available_port():
-    first_port = 8000
-    last_port = 8100
+class VLLM:
+    def __init__(
+        self,
+        first_port: int = 8000,
+        last_port: int = 8100,
+    ):
+        self.first_port = first_port
+        self.last_port = last_port
+        self.process: Popen[bytes] | None = None
+        self.log_fp: TextIOWrapper | None = None
 
-    for port in range(first_port, last_port + 1):
+    def is_available_port(self, port: int) -> bool:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            if s.connect_ex(("localhost", port)) != 0:
-                return port
+            return s.connect_ex(("localhost", port)) != 0
 
-    logger.critical("No available port found")
-    exit(1)
+    def get_available_port(self, first_port: int, last_port: int) -> int | None:
+        ret_port = None
+        for port in range(first_port, last_port + 1):
+            if self.is_available_port(port):
+                ret_port = port
 
+        return ret_port
 
-def start_vllm(log_path, port, model_id, tool_call_parser):
-    host = "localhost"
-    gpu_mem_util = "0.9"
-    max_model_len = "262144"
+    def start(
+        self,
+        model_id: str,
+        tool_call_parser: str,
+        port: int | None = None,
+        gpu_mem_util: float = 0.9,
+        max_model_len: int = 262144,
+    ) -> str | None:
+        host = "localhost"
 
-    logger.info(f"starting vllm on port {port}, logging to {log_path}")
+        if port is None:
+            port = self.get_available_port(self.first_port, self.last_port)
+            if port is None:
+                range = f"[{self.first_port}, {self.last_port}]"
+                logger.critical(f"No available port found in {range}")
+                return None
 
-    cmd = [
-        "vllm",
-        "serve",
-        "--host",
-        host,
-        "--port",
-        str(port),
-        "--gpu-memory-utilization",
-        gpu_mem_util,
-        "--max-model-len",
-        max_model_len,
-        "--enable-auto-tool-choice",
-        "--tool-call-parser",
-        tool_call_parser,
-        "--enable-chunked-prefill",
-        "--enable-prefix-caching",
-        model_id,
-    ]
+        base_url = f"http://localhost:{port}/v1"
 
-    log_file = log_path.open("w")
+        log_dir = Path("vllm_logs")
+        log_dir.mkdir(exist_ok=True)
+        log_path = log_dir / f"vllm_{int(time.time())}.log"
+        log_fp = log_path.open("w")
 
-    process = subprocess.Popen(
-        cmd,
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+        cmd = [
+            "vllm",
+            "serve",
+            "--host",
+            host,
+            "--port",
+            f"{port}",
+            "--gpu-memory-utilization",
+            f"{gpu_mem_util}",
+            "--max-model-len",
+            f"{max_model_len}",
+            "--enable-auto-tool-choice",
+            "--tool-call-parser",
+            tool_call_parser,
+            "--enable-chunked-prefill",
+            "--enable-prefix-caching",
+            model_id,
+        ]
 
-    # wait for vllm to connect
-    while True:
-        if process.poll() is not None:
-            logger.critical("vllm terminated abruptly")
-            log_file.close()
-            sys.exit(1)
+        logger.info(f"starting vllm on port {port}, logging to {log_path}")
 
-        try:
-            with socket.create_connection((host, port), timeout=1):
-                break
+        process = subprocess.Popen(
+            cmd,
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
 
-        except TimeoutError, ConnectionRefusedError, OSError:
-            logger.info(f"waiting for vllm to connect to {host}:{port}")
-            time.sleep(10)
+        # wait for vllm to connect
+        while True:
+            if process.poll() is not None:
+                logger.critical("vllm terminated abruptly")
+                log_fp.close()
+                return None
 
-    logger.info("vllm is connected")
-    return process, log_file
+            try:
+                with socket.create_connection((host, port), timeout=1):
+                    break
 
+            except TimeoutError, ConnectionRefusedError, OSError:
+                logger.info(f"waiting for vllm to connect to {host}:{port}")
+                time.sleep(10)
 
-def stop_vllm(process, log_file):
-    logger.info("shutting down vllm")
+        logger.info("vllm is connected")
 
-    if process:
-        process.terminate()
-        try:
-            process.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        self.process = process
+        self.log_fp = log_fp
+        return base_url
 
-    if log_file:
-        log_file.close()
+    def stop(self):
+        logger.info("shutting down vllm")
 
-    logger.info("vllm has shut down")
+        if self.process:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+
+        if self.log_fp:
+            self.log_fp.close()
+
+        logger.info("vllm has shut down")
 
 
 def copy_rust_project(source_dir, dest_dir):
@@ -131,100 +161,95 @@ def get_project_dir(
     return Path(f"{source_project_dir}{infix}{postfix}")
 
 
-_ignore_required_translate_pairs = [
-    ("--project_dir", "none"),
-    ("--agent_type", "openai"),
-]
+class Translation:
+    ignore_required_translate_pairs = [
+        ("--project_dir", "none"),
+        ("--agent_type", "openai"),
+    ]
 
+    def prepare_translate_args(partial_translate_args: list[str]) -> Namespace:
+        new_args = list(partial_translate_args)
 
-def _fill_required_translate_args(args: list[str]) -> list[str]:
-    new_args = list(args)
-    for pair in _ignore_required_translate_pairs:
-        if pair[0] not in args:
-            new_args.extend(pair)
+        for pair in Translation.ignore_required_translate_pairs:
+            if pair[0] not in partial_translate_args:
+                new_args.extend(pair)
 
-    return new_args
+        translate_parser = translate_get_parser()
+        return translate_parser.parse_args(new_args)
 
+    def run_single(translate_args: Namespace):
+        project_dir = translate_args.project_dir
+        res_dir = project_dir / "llm"
+        res_dir.mkdir(parents=True, exist_ok=True)
+        translate_args.res_dir = str(res_dir)
 
-def _translate_project(translate_args: Namespace):
-    project_dir = translate_args.project_dir
-    res_dir = project_dir / "llm"
-    res_dir.mkdir(parents=True, exist_ok=True)
-    translate_args.res_dir = str(res_dir)
-
-    out_log = res_dir / "log.out"
-    err_log = res_dir / "log.err"
-
-    try:
-        with (
-            out_log.open("w") as out_fp,
-            err_log.open("w") as err_fp,
-            redirectStream(out_fp, err_fp),
-        ):
-            translate_main(translate_args)
-
-    except Exception as e:
-        logger.error(f"Exception during translation of {project_dir}", exc_info=e)
-
-
-def run_translation(args: Namespace, translate_args: Namespace):
-    model_id = translate_args.model_id
-
-    vllm_proc = None
-    vllm_log_file = None
-
-    if args.agent_host == "local_openai":
-        if not args.tool_call_parser:
-            logger.critical("--tool_call_parser is required for local_openai")
-            exit(1)
-
-        port = available_port()
-
-        vllm_log_dir = Path("vllm_logs")
-        vllm_log_dir.mkdir(exist_ok=True)
-        vllm_log_path = vllm_log_dir / f"vllm_{int(time.time())}.log"
-
-        vllm_proc, vllm_log_file = start_vllm(
-            vllm_log_path, port, model_id, args.tool_call_parser
-        )
-
-        translate_args.agent_type = "openai"
-        translate_args.base_url = f"http://localhost:{port}/v1"
-        translate_args.api_key = "None"
-
-    elif args.agent_host == "remote_openai":
-        translate_args.agent_type = "openai"
-
-    else:
-        logger.critical(f"Unknown agent_host: {args.agent_host}")
-        exit(1)
-
-    for source_project_dir in args.source_project_dirs:
-        source_project_dir = Path(source_project_dir).resolve()
-        project_dir = get_project_dir(
-            source_project_dir, args.postfix, model_id
-        ).resolve()
-        translate_args.project_dir = project_dir
+        out_log = res_dir / "log.out"
+        err_log = res_dir / "log.err"
 
         try:
-            copy_rust_project(source_project_dir, project_dir)
-            logger.info(f"Processing {source_project_dir} -> {project_dir}")
-
-            _translate_project(translate_args)
-
-            run_unsafety(args)
-            run_idiomaticity(args)
-            run_tests(args)
+            with (
+                out_log.open("w") as out_fp,
+                err_log.open("w") as err_fp,
+                redirectStream(out_fp, err_fp),
+            ):
+                translate_main(translate_args)
 
         except Exception as e:
-            logger.error(f"Exception processing {project_dir}: {e}")
+            logger.error(f"Exception during translation of {project_dir}", exc_info=e)
 
-    if vllm_proc:
-        stop_vllm(vllm_proc, vllm_log_file)
+    def run(args: Namespace, translate_args: Namespace):
+        model_id = translate_args.model_id
+        vllm = None
+
+        if args.agent_host == "local_openai":
+            if not args.tool_call_parser:
+                logger.critical("--tool_call_parser is required for local_openai")
+                return
+
+            vllm = VLLM()
+            base_url = vllm.start(model_id, args.tool_call_parser)
+            if not base_url:
+                return
+
+            translate_args.agent_type = "openai"
+            translate_args.base_url = base_url
+            translate_args.api_key = "None"
+
+        elif args.agent_host == "remote_openai":
+            translate_args.agent_type = "openai"
+
+        else:
+            logger.critical(f"Unknown agent_host: {args.agent_host}")
+            return
+
+        for source_project_dir in args.source_project_dirs:
+            source_project_dir = Path(source_project_dir).resolve()
+            project_dir = get_project_dir(
+                source_project_dir,
+                args.postfix,
+                model_id,
+            ).resolve()
+            translate_args.project_dir = project_dir
+
+            try:
+                copy_rust_project(source_project_dir, project_dir)
+                logger.info(f"Processing {source_project_dir} -> {project_dir}")
+
+                Translation.run_single(translate_args)
+
+                Unsafety.run_single(translate_args.project_dir)
+                Idiomaticity.run_single(translate_args.project_dir)
+                Tests.run_single(translate_args.project_dir)
+
+            except Exception as e:
+                logger.error(f"Exception processing {project_dir}: {e}")
+
+        if vllm:
+            vllm.stop()
 
 
-def run_unsafety(args):
-    for project_dir in args.source_project_dirs:
+class Unsafety:
+    def run_single(project_dir: Path):
         out_file = project_dir / "results/unsafety.json"
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -236,9 +261,13 @@ def run_unsafety(args):
                 check=True,
             )
 
+    def run(project_dirs: list[Path]):
+        for project_dir in project_dirs:
+            Unsafety.run_single(project_dir)
 
-def run_idiomaticity(args):
-    for project_dir in args.source_project_dirs:
+
+class Idiomaticity:
+    def run_single(project_dir: Path):
         out_file = project_dir / "results/idiomaticity.json"
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -253,9 +282,13 @@ def run_idiomaticity(args):
             check=True,
         )
 
+    def run(project_dirs: list[Path]):
+        for project_dir in project_dirs:
+            Idiomaticity.run_single(project_dir)
 
-def run_tests(args):
-    for project_dir in args.source_project_dirs:
+
+class Tests:
+    def run_single(project_dir: Path):
         tests_xml = project_dir / "results/tests.xml"
         tests_xml.parent.mkdir(parents=True, exist_ok=True)
 
@@ -264,13 +297,17 @@ def run_tests(args):
             check=True,
         )
 
+    def run(project_dirs: list[Path]):
+        for project_dir in project_dirs:
+            Tests.run_single(project_dir)
 
-def run_clippy_fix(args):
-    for source_project_dir in args.source_project_dirs:
+
+class ClippyFix:
+    def run_single(source_project_dir: Path, postfix: str):
         source_project_dir = Path(source_project_dir)
         project_dir = get_project_dir(
             source_project_dir=source_project_dir,
-            postfix=args.postfix,
+            postfix=postfix,
             infix="_clippy_fix",
         )
         copy_rust_project(source_project_dir, project_dir)
@@ -299,23 +336,27 @@ def run_clippy_fix(args):
             if process.stdout is None:
                 break
 
-            run_again = False
-            search_str = "run `cargo clippy --fix"
+                run_again = False
+                search_str = "run `cargo clippy --fix"
 
-            while True:
-                line = process.stdout.readline()
-                if not line and process.poll() is not None:
+                while True:
+                    line = process.stdout.readline()
+                    if not line and process.poll() is not None:
+                        break
+
+                    if line:
+                        logger.info(line)
+                        if search_str in line:
+                            run_again = True
+
+                if not run_again:
                     break
 
-                if line:
-                    logger.info(line)
-                    if search_str in line:
-                        run_again = True
+                logger.info("Running nested clippy --fix")
 
-            if not run_again:
-                break
-
-            logger.info("Running nested clippy --fix")
+    def run(source_project_dirs: list[Path], postfix: str):
+        for source_project_dir in source_project_dirs:
+            ClippyFix.run_single(source_project_dir, postfix)
 
 
 def get_parser() -> ArgumentParser:
@@ -336,7 +377,7 @@ def get_parser() -> ArgumentParser:
 
     agent_translate_help = translate_get_parser().format_help()
     header, *rest = agent_translate_help.splitlines()[2:]
-    aside_args = ", ".join([p[0] for p in _ignore_required_translate_pairs])
+    aside_args = ", ".join([p[0] for p in Translation.ignore_required_translate_pairs])
     header = header.replace(
         "options",
         f"agent.translate options:\n(aside from {aside_args})",
@@ -417,21 +458,20 @@ def main():
     args, partial_translate_args = get_parser().parse_known_args()
 
     if args.mode == "translation":
-        translate_arg_list = _fill_required_translate_args(partial_translate_args)
-        translate_args = translate_get_parser().parse_args(translate_arg_list)
-        run_translation(args, translate_args)
+        translate_args = Translation.prepare_translate_args(partial_translate_args)
+        Translation.run(args, translate_args)
 
     elif args.mode == "unsafety":
-        run_unsafety(args)
+        Unsafety.run(args.source_project_dirs)
 
     elif args.mode == "idiomaticity":
-        run_idiomaticity(args)
+        Idiomaticity.run(args.source_project_dirs)
 
     elif args.mode == "tests":
-        run_tests(args)
+        Tests.run(args.source_project_dirs)
 
     elif args.mode == "clippy_fix":
-        run_clippy_fix(args)
+        ClippyFix.run(args.source_project_dirs, args.postfix)
 
     else:
         logger.error(f"Unknown mode: {args.mode}")
