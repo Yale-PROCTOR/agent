@@ -13,7 +13,7 @@ from agent.editor import EditorTools
 from agent.git_ops import Git, GitTools
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
-from agent.representation import CargoResultBase, ToolResult
+from agent.representation import ToolResult
 from agent.tests import Tests, TestsTools
 from agent.utils import getLogger
 
@@ -58,99 +58,103 @@ def translate(
         logger.info("Initial clippy fix resolved everything")
         return
 
-    res_file_base_dct = res_base.convert_to_file_base().res_dct
-
+    res_file_base_dct = res_base.to_count_dct(by_file=True)
     logger.info(f"Starting {project_id}")
     logger.info(f"Files to resolve: {len(res_file_base_dct)}")
 
-    for filename in res_file_base_dct:
+    for filename, tag_dct in res_file_base_dct.items():
         file_path = Path(filename).resolve()
-        file_id = str(file_path.relative_to(project_dir)).replace("/", "--")
+        partial_file_id = str(file_path.relative_to(project_dir)).replace("/", "--")
 
-        clippy_tools = ClippyTools(lint_to_group_dct, tool_timeout, filename)
-        compile_tools = CompileTools(release, tool_timeout, filename)
-        tests_tools = TestsTools(tool_timeout)
-        editor_tools = EditorTools(allowed_files=[file_path])
-        git_tools = GitTools(project_dir, filename)
+        for tag in tag_dct:
+            file_id = f"{partial_file_id}_{tag}"
+            filter_keys = tag.split("::") + [filename]
 
-        available_tools = {
-            "refresh_compile_lints": [compile_tools.refresh_compile_lints],
-            "view_compile_lints": [compile_tools.view_compile_lints],
-            "refresh_clippy_lints": [clippy_tools.refresh_clippy_lints],
-            "view_clippy_lints": [clippy_tools.view_clippy_lints],
-            "run_tests": [tests_tools.run_tests],
-            "editor": editor_tools.get_tools(),
-            "git_tools": git_tools.get_tools(),
-        }
+            clippy_tools = ClippyTools(lint_to_group_dct, tool_timeout, filter_keys)
+            compile_tools = CompileTools(release, tool_timeout, filter_keys)
+            tests_tools = TestsTools(tool_timeout)
+            editor_tools = EditorTools(allowed_files=[file_path])
+            git_tools = GitTools(project_dir, filename)
 
-        tools = []
+            available_tools = {
+                "refresh_compile_lints": [compile_tools.refresh_compile_lints],
+                "view_compile_lints": [compile_tools.view_compile_lints],
+                "refresh_clippy_lints": [clippy_tools.refresh_clippy_lints],
+                "view_clippy_lints": [clippy_tools.view_clippy_lints],
+                "run_tests": [tests_tools.run_tests],
+                "editor": editor_tools.get_tools(),
+                "git_tools": git_tools.get_tools(),
+            }
 
-        # filter custom tools
-        custom_tool_names = []
-        custom_tools = custom_tools or []
-        for name in custom_tools:
-            if name not in available_tools:
-                logger.warning(f"Provided unavailable custom tool: {name}")
-                continue
+            tools = []
 
-            custom_tool_names.append(name)
-            tools.extend(available_tools[name])
+            # filter custom tools
+            custom_tool_names = []
+            custom_tools = custom_tools or []
+            for name in custom_tools:
+                if name not in available_tools:
+                    logger.warning(f"Provided unavailable custom tool: {name}")
+                    continue
 
-        prompt = create_instructions_prompt(custom_tool_names)
+                custom_tool_names.append(name)
+                tools.extend(available_tools[name])
 
-        # filter mcp tools
-        mcp_clients = []
-        mcp_tools = mcp_tools or []
-        for name in mcp_tools:
-            if name not in agent.mcp_clients:
-                logger.warning(f"Provided unavailable mcp tool: {name}")
-                continue
+            prompt = create_instructions_prompt(custom_tool_names)
 
-            mcp_client = agent.mcp_clients[name]
-            mcp_clients.append(mcp_client)
+            # filter mcp tools
+            mcp_clients = []
+            mcp_tools = mcp_tools or []
+            for name in mcp_tools:
+                if name not in agent.mcp_clients:
+                    logger.warning(f"Provided unavailable mcp tool: {name}")
+                    continue
 
-        logger.info(f"Starting processing {filename}")
+                mcp_client = agent.mcp_clients[name]
+                mcp_clients.append(mcp_client)
 
-        try:
-            st = time()
+            logger.info(f"Starting processing {filename} for {tag}")
 
-            with ExitStack() as stack:
-                for mcp_client in mcp_clients:
-                    stack.enter_context(mcp_client)
-                    mcp_tool_clients = mcp_client.list_tools_sync()
-                    tools.extend(mcp_tool_clients)
+            try:
+                st = time()
 
-                response = agent.query(
-                    prompt=prompt,
-                    tools=tools,
-                    timeout_sec=llm_timeout,
-                    temperature=0,
+                with ExitStack() as stack:
+                    for mcp_client in mcp_clients:
+                        stack.enter_context(mcp_client)
+                        mcp_tool_clients = mcp_client.list_tools_sync()
+                        tools.extend(mcp_tool_clients)
+
+                    response = agent.query(
+                        prompt=prompt,
+                        tools=tools,
+                        timeout_sec=llm_timeout,
+                        temperature=0,
+                    )
+
+                took_time = time() - st
+                logger.info(f"Took time: {took_time:.2f}s")
+
+                llm_out = llm_file_log_dir / f"llm_response_{file_id}.txt"
+                with llm_out.open("wt") as fp:
+                    fp.write(f"{response.to_string()}\n\n")
+                    fp.write(f"Took time: {took_time:.2f}s\n")
+
+            except Exception as e:
+                logger.error(f"Exception found processing {project_id}", exc_info=e)
+
+            finally:
+                status_json = status_logs_dir / f"status_{file_id}.json"
+                status_dct = create_status_json(
+                    model_id=agent.model_id,
+                    status_json=status_json,
+                    project_dir=project_dir,
+                    filter_keys=filter_keys,
+                    tag=tag,
+                    lint_to_group_dct=lint_to_group_dct,
+                    tool_timeout=tool_timeout,
+                    release=release,
                 )
-
-            took_time = time() - st
-            logger.info(f"Took time: {took_time:.2f}s")
-
-            llm_out = llm_file_log_dir / f"llm_response_{file_id}.txt"
-            with llm_out.open("wt") as fp:
-                fp.write(f"{response.to_string()}\n\n")
-                fp.write(f"Took time: {took_time:.2f}s\n")
-
-        except Exception as e:
-            logger.error(f"Exception found evaluating {project_id}", exc_info=e)
-
-        finally:
-            status_json = status_logs_dir / f"status_{file_id}.json"
-            status_dct = create_status_json(
-                model_id=agent.model_id,
-                status_json=status_json,
-                project_dir=project_dir,
-                filename=filename,
-                lint_to_group_dct=lint_to_group_dct,
-                tool_timeout=tool_timeout,
-                release=release,
-            )
-            logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
-            logger.info(f"Ending processing {filename}\n")
+                logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
+                logger.info(f"Ending processing {filename} for {tag}\n")
 
     logger.info(f"Ending {project_id}\n")
 
@@ -159,7 +163,8 @@ def create_status_json(
     model_id: str,
     status_json: Path,
     project_dir: Path,
-    filename: str,
+    filter_keys: list[str],
+    tag: str,
     lint_to_group_dct: dict,
     tool_timeout: float,
     release: bool,
@@ -183,19 +188,13 @@ def create_status_json(
         err: str,
         kind: str,
         key: str,
-        filename: str | None = None,
+        filter_keys: list[str],
     ):
         if err:
             logger.critical(f"Error during final {kind}: {err}")
             return
 
-        if filename is not None:
-            assert isinstance(res_common, CargoResultBase)
-
-            res_common, f_err = res_common.convert_to_file_base().filter([filename])
-            if f_err:
-                logger.critical(f"Error during final {kind} filtering: {f_err}")
-                return
+        res_common = res_common.filter(filter_keys)
 
         if not res_common.is_successful():
             logger.warning(f"Unsuccessful final {kind}")
@@ -204,13 +203,13 @@ def create_status_json(
             status_dct[key] = True
 
     res_base, err = Compile(release, tool_timeout).run_compile()
-    check_and_update(res_base, err, "compilation", "compile_lints_success", filename)
+    check_and_update(res_base, err, "compilation", "compile_lints_success", filter_keys)
 
     res_base, err = Clippy(lint_to_group_dct, tool_timeout).run_clippy()
-    check_and_update(res_base, err, "clippy", "clippy_lints_success", filename)
+    check_and_update(res_base, err, "clippy", "clippy_lints_success", filter_keys)
 
     res_tests, err = Tests(tool_timeout).run_tests()
-    check_and_update(res_tests, err, "tests", "tests_success")
+    check_and_update(res_tests, err, "tests", "tests_success", [])
 
     success = all(status_dct[val] for val in success_statuses)
     status_dct["success"] = success
@@ -239,9 +238,9 @@ def create_status_json(
             files = ", ".join(
                 [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
             )
-            commit_msg = f"Manual: Add modifications for {files}"
+            commit_msg = f"orch: add changes for {tag}\nfiles modified: {files}"
             msg = git.git_commit(commit_msg)
-            logger.info(commit_msg + "\n" + msg)
+            logger.info(f"{commit_msg}\n{msg}")
 
     with status_json.open("wt") as fp:
         fp.write(json.dumps(status_dct) + "\n")

@@ -3,80 +3,36 @@ import subprocess
 import pytest
 
 from agent.compile import Compile, CompileTools
-from agent.representation import CargoResultCount, CargoResultFile
+from agent.representation import CargoResultBase
 
 
 @pytest.fixture
-def good_compiler_log_tuple(
-    get_compiler_log, get_parsed_row
-) -> tuple[str, dict, dict, dict]:
+def good_compiler_log_tuple(get_compiler_log, get_parsed_row) -> tuple[str, list[dict]]:
     """
-    Returns: cargo_process_output, base_dct, file_base_dct, file_count_dct
+    Returns: cargo_process_output, base_list, file_base_list, file_count_list
     """
-    return (
-        "\n".join(
-            [
-                get_compiler_log(True, True, "warning", "unused_mut", "file_1"),
-                get_compiler_log(True, True, "error", "E017", "file_2"),
-                get_compiler_log(True, True, "warning", "unused_parens", "file_2"),
-                get_compiler_log(True, True, "error", "E042", "file_1"),
-                get_compiler_log(True, True, "warning", "unused_parens", "file_1"),
-                get_compiler_log(True, True, "error", "E093", "file_2"),
-            ]
-        ),
-        {
-            "rustc": {
-                "warning": {
-                    "unused_mut": [get_parsed_row("file_1", True)],
-                    "unused_parens": [
-                        get_parsed_row("file_2", True),
-                        get_parsed_row("file_1", True),
-                    ],
-                },
-                "error": {
-                    "E017": [get_parsed_row("file_2", True)],
-                    "E042": [get_parsed_row("file_1", True)],
-                    "E093": [get_parsed_row("file_2", True)],
-                },
-            },
-        },
-        {
-            "file_1": {
-                "rustc": {
-                    "warning": {
-                        "unused_mut": [get_parsed_row("file_1", True)],
-                        "unused_parens": [get_parsed_row("file_1", True)],
-                    },
-                    "error": {"E042": [get_parsed_row("file_1", True)]},
-                },
-            },
-            "file_2": {
-                "rustc": {
-                    "warning": {
-                        "unused_parens": [get_parsed_row("file_2", True)],
-                    },
-                    "error": {
-                        "E017": [get_parsed_row("file_2", True)],
-                        "E093": [get_parsed_row("file_2", True)],
-                    },
-                },
-            },
-        },
-        {
-            "file_1": {
-                "rustc": {
-                    "warning": {"unused_mut": 1, "unused_parens": 1},
-                    "error": {"E042": 1},
-                },
-            },
-            "file_2": {
-                "rustc": {
-                    "warning": {"unused_parens": 1},
-                    "error": {"E017": 1, "E093": 1},
-                },
-            },
-        },
+
+    log_str = "\n".join(
+        [
+            get_compiler_log(True, True, "warning", "unused_mut", "file_1"),
+            get_compiler_log(True, True, "error", "E017", "file_2"),
+            get_compiler_log(True, True, "warning", "unused_parens", "file_2"),
+            get_compiler_log(True, True, "error", "E042", "file_1"),
+            get_compiler_log(True, True, "warning", "unused_parens", "file_1"),
+            get_compiler_log(True, True, "error", "E093", "file_2"),
+        ]
     )
+
+    base_list = [
+        get_parsed_row("rustc::warning::unused_mut", "file_1", True),
+        get_parsed_row("rustc::error::E017", "file_2", True),
+        get_parsed_row("rustc::warning::unused_parens", "file_2", True),
+        get_parsed_row("rustc::error::E042", "file_1", True),
+        get_parsed_row("rustc::warning::unused_parens", "file_1", True),
+        get_parsed_row("rustc::error::E093", "file_2", True),
+    ]
+
+    return (log_str, base_list)
 
 
 def test_Compile_init():
@@ -101,107 +57,113 @@ def test_Compile_init():
 def test_compile__process_rendered_lints(postfix, get_parsed_row):
     compile = Compile(True, 300)
 
-    exp = get_parsed_row("file", True)["rendered"]
+    exp = get_parsed_row("tag", "file", True)["rendered"]
 
     before = exp + postfix
     after = compile._process_rendered_lints(before)
     assert after == exp
 
 
-def test_compile__collect_clints(good_compiler_log_tuple):
-    comp_logs, exp_dct, _, _ = good_compiler_log_tuple
+def test_compile__collect_lints(good_compiler_log_tuple):
+    comp_logs, exp_list = good_compiler_log_tuple
     compile = Compile(True, 300)
 
-    dct = compile._collect_lints(comp_logs)
-    assert dct == exp_dct
+    lst = compile._collect_lints(comp_logs)
+    assert lst == exp_list
 
 
 def test_CompileTools_init():
-    filename = "file_1"
     release = True
     timeout = 300
-    compile_tools = CompileTools(release, timeout, filename)
+    compile_tools = CompileTools(release, timeout)
 
     assert compile_tools.compile is not None
     assert compile_tools.compile.release == release
     assert compile_tools.compile.timeout == timeout
-    assert compile_tools.filename == filename
+    assert compile_tools.filter_keys == []
     assert compile_tools.res_file_base is None
 
 
-def test_CompileTools_refresh_compile_lints(good_compiler_log_tuple, monkeypatch):
-    compile_out, _, file_base_dct, file_count_dct = good_compiler_log_tuple
+@pytest.mark.parametrize(
+    "filter_keys",
+    [
+        [],
+        ["file_1"],
+        ["file_2"],
+        ["file_1", "rustc"],
+        ["rustc", "file_1"],
+        ["file_1", "rustc", "warning"],
+        ["warning", "rustc", "file_1"],
+        ["file_1", "rustc", "warning", "unused_mut"],
+        ["rustc", "warning"],
+        ["rustc"],
+    ],
+)
+def test_CompileTools_refresh_compile_lints(
+    good_compiler_log_tuple,
+    filter_keys,
+    filter_base_list,
+    monkeypatch,
+):
+    compile_out, base_list = good_compiler_log_tuple
 
-    def filter(dct, filename):
-        assert filename in dct
-        return {filename: dct[filename]}
+    def filter_list(lst, filename):
+        return [item for item in lst if item.get("filename") == filename]
 
     def mock_subprocess_run(*_args, **_kwargs):
         return subprocess.CompletedProcess("cmd", 0, compile_out, "")
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    filename = "file_1"
     release = True
     timeout = 300
-    filtered_file_base_dct = filter(file_base_dct, filename)
-    filtered_file_count_dct = filter(file_count_dct, filename)
+    filtered_list = filter_base_list(base_list, filter_keys)
 
-    compile_tools = CompileTools(release, timeout, filename)
+    compile_tools = CompileTools(release, timeout, filter_keys)
     dct_str, err = compile_tools.refresh_compile_lints()  # type: ignore
 
     assert not err
     assert compile_tools.res_file_base is not None
-    assert compile_tools.res_file_base.res_dct == filtered_file_base_dct
-    crc = CargoResultCount(filtered_file_count_dct)
-    assert dct_str == crc.format_readable()
+    assert compile_tools.res_file_base.res_data == filtered_list
+
+    crf = CargoResultBase(filtered_list)
+    assert dct_str == crf.format_readable(format="file_count")
 
 
-def test_compileTools_view_compile_lints(good_compiler_log_tuple, monkeypatch):
-    compile_out, _, file_base_dct, _ = good_compiler_log_tuple
-
-    def r_filter(dct, filename):
-        assert filename in dct
-        return {filename: dct[filename]}
-
-    def v_filter(dct, filename, k0, k1, k2):
-        assert filename in dct
-        assert k0 in dct[filename]
-        assert k1 in dct[filename][k0]
-        assert k2 in dct[filename][k0][k1]
-        return {
-            filename: {
-                k0: {
-                    k1: {
-                        k2: dct[filename][k0][k1][k2],
-                    },
-                },
-            },
-        }
+@pytest.mark.parametrize("offset", [-2, 0, 2, 4, 6, 8])
+@pytest.mark.parametrize("count", [-2, 0, 2, 4, 6, 8])
+def test_compileTools_view_compile_lints(
+    good_compiler_log_tuple,
+    filter_base_list,
+    offset,
+    count,
+    monkeypatch,
+):
+    compile_out, base_list = good_compiler_log_tuple
 
     def mock_subprocess_run(*_args, **_kwargs):
         return subprocess.CompletedProcess("cmd", 0, compile_out, "")
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    k0 = "rustc"
-    k1 = "warning"
-    k2 = "unused_mut"
-    filename = "file_1"
+    flt_keys = []
     release = True
     timeout = 300
-    r_filtered_file_base_dct = r_filter(file_base_dct, filename)
-    v_filtered_file_base_dct = v_filter(file_base_dct, filename, k0, k1, k2)
 
-    compile_tools = CompileTools(release, timeout, filename)
-    v_dct_str, err = compile_tools.view_compile_lints(k0=k0, k1=k1, k2=k2)  # type: ignore
+    filtered_list = filter_base_list(base_list, flt_keys, offset, count)
+
+    compile_tools = CompileTools(release, timeout)
+    v_dct_str, err = compile_tools.view_compile_lints(offset=offset, count=count)  # type: ignore
     assert v_dct_str == "" and err == "Nothing to view"
 
     _, err = compile_tools.refresh_compile_lints()  # type: ignore
-    v_dct_str, err = compile_tools.view_compile_lints(k0=k0, k1=k1, k2=k2)  # type: ignore
+    assert not err
+
+    v_dct_str, err = compile_tools.view_compile_lints(offset=offset, count=count)  # type: ignore
 
     assert not err
     assert compile_tools.res_file_base is not None
-    assert compile_tools.res_file_base.res_dct == r_filtered_file_base_dct
-    crf = CargoResultFile(v_filtered_file_base_dct, "file_base")
-    assert v_dct_str == crf.format_readable()
+    assert compile_tools.res_file_base.res_data == base_list
+
+    crf = CargoResultBase(filtered_list)
+    assert v_dct_str == crf.format_readable(format="file_base")

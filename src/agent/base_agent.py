@@ -6,7 +6,6 @@ from strands.agent import AgentResult
 from strands.telemetry import EventLoopMetrics, metrics_to_string
 from strands.tools.mcp import MCPClient
 from strands.types.content import ContentBlock, Message
-from strands.types.tools import ToolResultContent
 
 from agent.prompts import custom_tool_prompts
 from agent.utils import getLogger
@@ -91,7 +90,10 @@ class AgentResponse:
     def _format_message(self, message: Message) -> str:
         try:
             return "\n\n".join(
-                map(self._format_message_content_dct, message["content"])
+                [
+                    self._format_message_content_dct(dict(content_block))
+                    for content_block in message["content"]
+                ]
             )
 
         except Exception as e:
@@ -101,7 +103,7 @@ class AgentResponse:
 
     def _format_message_content_dct(
         self,
-        content_block: ContentBlock | ToolResultContent,
+        content_block: dict,
         indent=4,
         unicode_escape=False,
     ) -> str:
@@ -110,9 +112,6 @@ class AgentResponse:
             if unicode_escape:
                 text = text.encode().decode("unicode-escape")
             return text
-
-        # support only the text field of ToolResultContent
-        assert type(content_block) is ContentBlock
 
         if "toolUse" in content_block:
             prefix = indent * " "

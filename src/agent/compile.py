@@ -29,9 +29,10 @@ class Compile:
 
         return new_msg.strip()
 
-    def _collect_lints(self, out_channel: str) -> dict:
+    def _collect_lints(self, out_channel: str) -> list[dict]:
         rendered_filename_pattern = re.compile(r"--> (.*):\d+:\d+")
-        rustc_msgs = {}
+        messages = []
+        seen_messages = set()
 
         for line in out_channel.split("\n"):
             if not line.startswith("{"):
@@ -63,28 +64,25 @@ class Compile:
                 f"> kind: {kind}\n"
             )
 
-            info_dct = {
-                "rendered": self._process_rendered_lints(rendered),
-                "filename": filename,
-            }
-
             # skip one-line errors/warnings
             if rendered.count("\n") == 0:
                 logger.debug(f"Skipping: {rendered}")
                 continue
 
-            rustc_msgs.setdefault(level, {})
-            rustc_msgs[level].setdefault(kind, [])
+            processed_rendered = self._process_rendered_lints(rendered)
+            tag = f"rustc::{level}::{kind}"
+            entry = {
+                "tag": tag,
+                "filename": filename,
+                "rendered": processed_rendered,
+            }
 
-            msg_list = rustc_msgs[level][kind]
-            if info_dct not in msg_list:
-                msg_list.append(info_dct)
+            entry_tuple = (entry["tag"], entry["filename"], entry["rendered"])
+            if entry_tuple not in seen_messages:
+                seen_messages.add(entry_tuple)
+                messages.append(entry)
 
-        ret = {}
-        if rustc_msgs:
-            ret["rustc"] = rustc_msgs
-
-        return ret
+        return messages
 
     def run_compile(
         self,
@@ -97,13 +95,10 @@ class Compile:
 
         Returns a tuple of a dictionary and an error message.
         The dictionary is of the format:
-        {
-            "rustc": {
-                "level": {
-                    "code": [{}, ...],
-                }
-            },
-        }
+        [
+            {"tag": "rustc::level::code", "filename": filename, "rendered": rendered},
+            ...
+        ]
         """
         release = release or self.release
         timeout = timeout or self.timeout
@@ -142,16 +137,21 @@ class Compile:
 
         except Exception as e:
             logger.error("Exception occured during cargo build", exc_info=e)
-            res_base = {}
+            res_base = []
             error = str(e)
 
         return CargoResultBase(res_base), error
 
 
 class CompileTools:
-    def __init__(self, release: bool, timeout: float, filename: str):
+    def __init__(
+        self,
+        release: bool,
+        timeout: float,
+        filter_keys: list[str] | None = None,
+    ):
         self.compile = Compile(release, timeout)
-        self.filename = filename
+        self.filter_keys = filter_keys or []
         self.res_file_base = None
 
     refresh_compile_lints_prompt = """\
@@ -199,39 +199,22 @@ class CompileTools:
                 information about the error.
         """
         res_base, err_base = self.compile.run_compile()
+        res_filtered = res_base.filter(self.filter_keys)
+        self.res_file_base = res_filtered
 
-        flt_keys = [self.filename]
-        res_file_base, _ = res_base.convert_to_file_base().filter(flt_keys)
-        res_file_count, err_fcount = res_base.convert_to_file_count().filter(flt_keys)
-
-        self.res_file_base = res_file_base
-
-        err = err_base
-        if err_fcount:
-            err += f" {err_base}"
-
-        return res_file_count.format_readable(), err
+        return res_filtered.format_readable(format="file_count"), err_base
 
     @tool
     def view_compile_lints(
         self,
-        k0: str,
-        k1: str,
-        k2: str,
         offset: int = 0,
         count: int = 10,
     ) -> tuple[str, str]:
         """
-        Filter and view the underlying `k0::k1::k2` lints.
-        The k0, k1, k2 parameters do not contain the primary `filename` key.
-
-        Parameters for rustc:
-            - k0 = rustc
-            - k1 = level
-            - k2 = code
+        View the underlying compiler lints.
 
         You can limit the result starting from `offset` up to `count` elements.
-        Use this tool to render specific lints and compilation errors.
+        Use this tool to render specific compilation errors and warnings.
 
         Note: To refresh the lints use the `refresh_compile_lints`.
 
@@ -250,12 +233,9 @@ class CompileTools:
         if not self.res_file_base:
             return "", "Nothing to view"
 
-        flt_res_file_base, err = self.res_file_base.filter(
-            [self.filename, k0, k1, k2],
-            offset,
-            count,
-        )
-        return flt_res_file_base.format_readable(), err
+        flt_keys = []
+        flt_res_file_base = self.res_file_base.filter(flt_keys, offset, count)
+        return flt_res_file_base.format_readable(format="file_base"), ""
 
 
 def get_parser():
@@ -351,27 +331,17 @@ def main():
     res_common, err = compile.run_compile(dump_cargo_logs=dump_cargo_logs)
     print_exit_on_error(res_common, err)
 
-    if args.format == "count":
-        res_common = res_common.convert_to_count()
-
-    elif args.format == "file_base":
-        res_common = res_common.convert_to_file_base()
-
-    elif args.format == "file_count":
-        res_common = res_common.convert_to_file_count()
-
     if args.filter_keys:
-        res_common, err = res_common.filter(
+        res_common = res_common.filter(
             args.filter_keys,
             args.filter_offset,
             args.filter_count,
         )
-        print_exit_on_error(res_common, err)
 
     if args.raw:
         print(res_common.format_raw())
     else:
-        print(res_common.format_readable())
+        print(res_common.format_readable(format=args.format))
 
 
 if __name__ == "__main__":
