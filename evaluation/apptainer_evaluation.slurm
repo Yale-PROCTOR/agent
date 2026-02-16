@@ -8,19 +8,11 @@
 #SBATCH --time=48:00:00
 #SBATCH --partition=gpu_h200
 #SBATCH --gpus=h200:1
-#SBATCH --mem=100G
+#SBATCH --mem=150G
 #SBATCH --cpus-per-task=4
 
 run_in_apptainer() {
-    source_dir="$(realpath "${1}")"
-    source_dir_dir="$(dirname "${source_dir}")"
-
-    root_dir="${source_dir_dir%Public-Tests*}"
-    if [[ "${root_dir}" == "${source_dir_dir}" ]]; then
-        echo "source dir is not subset of Public-Tests: ${source_dir}"
-        exit 0
-    fi
-
+    common_root_dir="$(realpath "${1}")"
     code_dir="$(dirname "$(pwd -P)")"
 
     TMP_DIR="/tmp"
@@ -45,44 +37,40 @@ run_in_apptainer() {
         --bind "${VLLM_CONFIG_ROOT}" \
         --env VLLM_CONFIG_ROOT="${VLLM_CONFIG_ROOT}" \
         --bind "${code_dir}" \
-        --bind "${root_dir}" \
-        --bind "${source_dir_dir}" \
+        --bind "${common_root_dir}" \
         --pwd "$(pwd -P)" \
         "${apptainer_sif}" \
         "${@:2}"
 }
 
-run_translation() {
-    project_dir="${2}"
-    run_in_apptainer "${project_dir}" ./evaluation.slurm translation "${@}"
-}
+# use the following to run in apptainer:
+# common_root_dir=""
+# run_in_apptainer "${common_root_dir}" \
+# <command to run>
 
-run_idiomaticity() {
-    project_dir="${2}"
-    run_in_apptainer "${project_dir}" ./evaluation.slurm idiomaticity "${@}"
-}
+# uv run main translation --postfix postfix --agent_host local_openai --model_id model_id --tool_call_parser tool_call_parser project_dirs
+# uv run main translation --postfix postfix --agent_host remote_openai --model_id model_id --base_url base_url project_dirs
 
-run_unsafety() {
-    project_dir="${2}"
-    run_in_apptainer "${project_dir}" ./evaluation.slurm unsafety "${@}"
-}
+# uv run main idiomaticity project_dirs
+# uv run main unsafety project_dirs
+# uv run main tests project_dirs
+# uv run main clippy_fix project_dirs
 
-run_tests() {
-    project_dir="${2}"
-    run_in_apptainer "${project_dir}" ./evaluation.slurm tests "${@}"
-}
+bench_dir="$(realpath Test-Corpus/Public-Tests)"
+common_root_dir="${bench_dir}"
+translation_dir="translated_c2rust_crat_cfix"
 
-run_clippy_fix() {
-    project_dir="${2}"
-    run_in_apptainer "${project_dir}" ./evaluation.slurm clippy_fix "${@}"
-}
+mapfile -d '' project_dirs < <(find "${bench_dir}" -mindepth 3 -maxdepth 3 -type d -name "${translation_dir}" -print0)
 
-# project_dir is the directory of the originating project
-# the real project directory is computed dynamically
+postfix=""
+agent_host="local_openai"
+model_id="Qwen/Qwen3-Coder-30B-A3B-Instruct"
+tool_call_parser="qwen3_coder"
 
-# run_translation "-" project_dir local_openai model tool_call_parser
-# run_translation "-" project_dir remote_openai model base_url
-# run_idiomaticity "-" project_dir model
-# run_unsafety "-" project_dir model
-# run_tests "-" project_dir model
-# run_clippy_fix "-" project_dir
+run_in_apptainer "${common_root_dir}" \
+    uv run main translation \
+    "${project_dirs[@]}" \
+    --postfix "${postfix}" \
+    --agent_host "${agent_host}" \
+    --tool_call_parser "${tool_call_parser}" \
+    --model_id "${model_id}"
