@@ -14,9 +14,9 @@ from pathlib import Path
 
 from agent.translate import get_parser as translate_get_parser
 from agent.translate import main as translate_main
-from agent.utils import getLogger
+from agent.utils import getLogger, redirectStream
 
-logger = getLogger(__name__)
+logger = getLogger(__name__, is_root=True)
 
 
 def available_port():
@@ -147,32 +147,24 @@ def _fill_required_translate_args(args: list[str]) -> list[str]:
 
 
 def _translate_project(translate_args: Namespace):
-    res_dir = translate_args.project_dir / "llm"
+    project_dir = translate_args.project_dir
+    res_dir = project_dir / "llm"
     res_dir.mkdir(parents=True, exist_ok=True)
     translate_args.res_dir = str(res_dir)
 
     out_log = res_dir / "log.out"
     err_log = res_dir / "log.err"
 
-    with out_log.open("w") as f_out, err_log.open("w") as f_err:
-        original_stdout = sys.stdout
-        original_stderr = sys.stderr
-        sys.stdout = f_out
-        sys.stderr = f_err
-
-        exc_found = None
-
-        try:
+    try:
+        with (
+            out_log.open("w") as out_fp,
+            err_log.open("w") as err_fp,
+            redirectStream(out_fp, err_fp),
+        ):
             translate_main(translate_args)
-        except Exception as e:
-            exc_found = e
 
-        finally:
-            sys.stdout = original_stdout
-            sys.stderr = original_stderr
-
-            if exc_found:
-                sys.stderr.write(f"Error running translation: {exc_found}\n")
+    except Exception as e:
+        logger.error(f"Exception during translation of {project_dir}", exc_info=e)
 
 
 def run_translation(args: Namespace, translate_args: Namespace):
@@ -212,10 +204,10 @@ def run_translation(args: Namespace, translate_args: Namespace):
         project_dir = get_project_dir(
             source_project_dir, args.postfix, model_id
         ).resolve()
+        translate_args.project_dir = project_dir
 
         try:
             copy_rust_project(source_project_dir, project_dir)
-            translate_args.project_dir = project_dir
             logger.info(f"Processing {source_project_dir} -> {project_dir}")
 
             _translate_project(translate_args)
