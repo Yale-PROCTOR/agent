@@ -5,284 +5,73 @@
 #SBATCH --mail-type=ALL
 
 #SBATCH --job-name=evaluation
-#SBATCH --time=5:00:00
+#SBATCH --time=48:00:00
 #SBATCH --partition=gpu_h200
 #SBATCH --gpus=h200:1
-#SBATCH --mem=100G
-#SBATCH --cpus-per-task=2
+#SBATCH --mem=150G
+#SBATCH --cpus-per-task=4
 
-export TOKENIZERS_PARALLELISM=true
-export PYTORCH_ALLOC_CONF=expandable_segments:True
+run_in_apptainer() {
+    common_root_dir="$(realpath "${1}")"
+    code_dir="$(dirname "$(pwd -P)")"
 
-available_port() {
-    first_port=8000
-    last_port=8100
+    TMP_DIR="/tmp"
+    VAR_TMP_DIR="/var/tmp"
+    HF_HOME="$(realpath "${HF_HOME}")"
+    VLLM_CACHE_ROOT="$(realpath "${VLLM_CACHE_ROOT}")"
+    VLLM_CONFIG_ROOT="$(realpath "${VLLM_CONFIG_ROOT}")"
 
-    for port in $(seq "${first_port}" "${last_port}"); do
-        if ! (echo >"/dev/tcp/localhost/${port}") >/dev/null 2>&1; then
-            echo "${port}"
-            return 0
-        fi
-    done
+    apptainer_sif="${code_dir}/apptainer/apptainer.sif"
+    apptainer_overlay="${code_dir}/apptainer/apptainer_ext3.img"
 
-    echo "No available port found"
-    exit 1
+    apptainer exec \
+        --nv \
+        --overlay "${apptainer_overlay}" \
+        --containall \
+        --bind "${TMP_DIR}" \
+        --bind "${VAR_TMP_DIR}" \
+        --bind "${HF_HOME}" \
+        --env HF_HOME="${HF_HOME}" \
+        --bind "${VLLM_CACHE_ROOT}" \
+        --env VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT}" \
+        --bind "${VLLM_CONFIG_ROOT}" \
+        --env VLLM_CONFIG_ROOT="${VLLM_CONFIG_ROOT}" \
+        --bind "${code_dir}" \
+        --bind "${common_root_dir}" \
+        --pwd "$(pwd -P)" \
+        "${apptainer_sif}" \
+        "${@:2}"
 }
 
-start_vllm() {
-    res_dir="${1}"
-    port="${2}"
-    model_id="${3}"
-    tool_call_parser="${4}"
+# common root dir should be a common parent dir among the project dirs
+# use the following to run in apptainer if needed:
+# common_root_dir="common/dir"
+# run_in_apptainer "${common_root_dir}" \
+# <command to run>
 
-    vllm_log="${res_dir}/vllm_server.log"
-    host="localhost"
-    gpu_mem_util="0.9"
-    max_model_len="262144"
+# uv run main translation --postfix postfix --agent_host local_openai --model_id model_id --tool_call_parser tool_call_parser project_dirs
+# uv run main translation --postfix postfix --agent_host remote_openai --model_id model_id --base_url base_url project_dirs
 
-    echo "starting vllm"
+# uv run main idiomaticity project_dirs
+# uv run main unsafety project_dirs
+# uv run main tests project_dirs
+# uv run main clippy_fix project_dirs
 
-    # --enable-reasoning --reasoning-parser deepseek_r1 \
+bench_dir="$(realpath Test-Corpus/Public-Tests)"
+common_root_dir="${bench_dir}"
+translation_dir="translated_c2rust_crat_cfix"
 
-    # start vllm server in the background
-    vllm serve --host "${host}" --port "${port}" \
-        --gpu_memory_utilization "${gpu_mem_util}" \
-        --max_model_len "${max_model_len}" \
-        --enable-auto-tool-choice --tool-call-parser "${tool_call_parser}" \
-        --enable-chunked-prefill \
-        --enable-prefix-caching \
-        "${model_id}" \
-        &>"${vllm_log}" &
+mapfile -d '' project_dirs < <(find "${bench_dir}" -mindepth 3 -maxdepth 3 -type d -name "${translation_dir}" -print0)
 
-    VLLM_PID=$!
+postfix=""
+agent_host="local_openai"
+model_id="Qwen/Qwen3-Coder-30B-A3B-Instruct"
+tool_call_parser="qwen3_coder"
 
-    # wait for the vllm server to connect
-    until nc -z "${host}" "${port}" &>/dev/null; do
-        if ! kill -0 "${VLLM_PID}" &>/dev/null; then
-            echo "vllm terminated abruptly"
-            exit 1
-        else
-            echo "waiting for vllm to connect to ${host}:${port}"
-            sleep 10
-        fi
-    done
-
-    echo "vllm is connected"
-
-    # return the process id of vllm as exit status
-    return "${VLLM_PID}"
-}
-
-stop_vllm() {
-    VLLM_PID="${1}"
-
-    echo "shutting down vllm"
-
-    kill -SIGTERM "${VLLM_PID}"
-    wait "${VLLM_PID}"
-
-    echo "vllm has shut down"
-}
-
-copy_rust_project() {
-    source_dir="${1}"
-    dest_dir="${2}"
-
-    [[ -d "${dest_dir}" ]] && rm -rf "${dest_dir}"
-    mkdir -p "${dest_dir}"
-
-    find "${source_dir}" -mindepth 1 -maxdepth 1 -name "target" -prune -o -print0 |
-        while IFS= read -r -d $'\0' item; do
-            cp -r "${item}" "${dest_dir}"
-        done
-}
-
-run_translation() {
-    postfix="${1//-/}"
-    original_project_dir="${2}"
-    agent_host="${3}"
-    model_id="${4}"
-
-    model_norm="${model_id//\//--}"
-    model_norm="${model_norm//:/.}"
-
-    project_dir="${original_project_dir}_${model_norm}${postfix}"
-    copy_rust_project "${original_project_dir}" "${project_dir}"
-
-    res_dir="${project_dir}/llm"
-    mkdir -p "${res_dir}"
-
-    out_log="${res_dir}/log.out"
-    err_log="${res_dir}/log.err"
-
-    case "${agent_host}" in
-    local_openai)
-        tool_call_parser="${5}"
-        port=$(available_port)
-        start_vllm "${res_dir}" "${port}" "${model_id}" "${tool_call_parser}"
-        VLLM_PID=$!
-
-        agent_type="openai"
-        base_url="http://localhost:${port}/v1"
-        api_key="None"
-        rest_args=("${@:6}")
-
-        uv run translate \
-            --agent_type "${agent_type}" \
-            --model_id "${model_id}" \
-            --base_url "${base_url}" \
-            --api_key "${api_key}" \
-            --project_dir "${project_dir}" \
-            --res_dir "${res_dir}" \
-            "${rest_args[@]}" \
-            >"${out_log}" 2>"${err_log}"
-
-        stop_vllm "${VLLM_PID}"
-        ;;
-
-    remote_openai)
-        agent_type="openai"
-        base_url="${5}"
-        api_key="${OPENAI_API_KEY}"
-        rest_args=("${@:6}")
-
-        uv run translate \
-            --agent_type "${agent_type}" \
-            --model_id "${model_id}" \
-            --base_url "${base_url}" \
-            --api_key "${api_key}" \
-            --project_dir "${project_dir}" \
-            --res_dir "${res_dir}" \
-            "${rest_args[@]}" \
-            >"${out_log}" 2>"${err_log}"
-        ;;
-
-    *)
-        echo "Unsupported agent host: ${agent_host}"
-        ;;
-    esac
-
-    new_original_project_dir="${original_project_dir}_before_${model_norm}${postfix}"
-    status_json="${res_dir}/status.json"
-
-    if grep -q '"success": true' "${status_json}"; then
-        echo mv "${original_project_dir}" "${new_original_project_dir}"
-        echo mv "${project_dir}" "${original_project_dir}"
-    fi
-}
-
-run_idiomaticity() {
-    postfix="${1//-/}"
-    original_project_dir="${2}"
-    model_id="${3}"
-
-    model_norm="${model_id//\//--}"
-    model_norm="${model_norm//:/.}"
-
-    model_part="_${model_norm}"
-    [[ -z "${model_norm}" ]] && model_part=""
-
-    project_dir="${original_project_dir}${model_part}${postfix}"
-    out_file="${project_dir}/results/idiomaticity.json"
-
-    measure_idiomaticity \
-        --include_ccc \
-        --output "${out_file}" \
-        "${project_dir}"
-}
-
-run_unsafety() {
-    postfix="${1//-/}"
-    original_project_dir="${2}"
-    model_id="${3}"
-
-    model_norm="${model_id//\//--}"
-    model_norm="${model_norm//:/.}"
-
-    model_part="_${model_norm}"
-    [[ -z "${model_norm}" ]] && model_part=""
-
-    project_dir="${original_project_dir}${model_part}${postfix}"
-    out_file="${project_dir}/results/unsafety.json"
-
-    measure_unsafety \
-        "${project_dir}" \
-        2>&1 | tee "${out_file}"
-}
-
-run_tests_f() {
-    postfix="${1//-/}"
-    original_project_dir="${2}"
-    model_id="${3}"
-
-    model_norm="${model_id//\//--}"
-    model_norm="${model_norm//:/.}"
-
-    model_part="_${model_norm}"
-    [[ -z "${model_norm}" ]] && model_part=""
-
-    project_dir="${original_project_dir}${model_part}${postfix}"
-    tests_xml="${project_dir}/results/tests.xml"
-
-    run_tests "${project_dir}" "${tests_xml}" --verbose
-}
-
-run_clippy_fix() {
-    postfix="${1//-/}"
-    original_project_dir="${2}"
-    tag="_clippy_fix"
-
-    project_dir="${original_project_dir}${tag}${postfix}"
-    copy_rust_project "${original_project_dir}" "${project_dir}"
-
-    echo "Running clippy --fix in ${project_dir}"
-    while cargo clippy \
-        --fix \
-        --allow-no-vcs \
-        --allow-dirty \
-        --manifest-path "${project_dir}/Cargo.toml" 2>&1 |
-        tee /dev/tty |
-        grep -q "run \`cargo clippy --fix"; do
-        echo "Running nested clippy --fix"
-    done
-}
-
-mode="${1}"
-case "${mode}" in
-translation)
-    run_translation "${@:2}"
-    exit 0
-    ;;
-
-idiomaticity)
-    run_idiomaticity "${@:2}"
-    exit 0
-    ;;
-
-unsafety)
-    run_unsafety "${@:2}"
-    exit 0
-    ;;
-
-tests)
-    run_tests_f "${@:2}"
-    exit 0
-    ;;
-
-clippy_fix)
-    run_clippy_fix "${@:2}"
-    exit 0
-    ;;
-
-*)
-    echo "Running as main"
-    ;;
-esac
-
-# main content here
-# run_translation "-" project_dir local_openai model tool_call_parser
-# run_translation "-" project_dir remote_openai model base_url
-# run_idiomaticity "-" project_dir model
-# run_unsafety "-" project_dir model
-# run_tests "-" project_dir model
-# run_clippy_fix "-" project_dir
+run_in_apptainer "${common_root_dir}" \
+    uv run main translation \
+    "${project_dirs[@]}" \
+    --postfix "${postfix}" \
+    --agent_host "${agent_host}" \
+    --tool_call_parser "${tool_call_parser}" \
+    --model_id "${model_id}"

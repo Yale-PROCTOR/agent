@@ -1,6 +1,6 @@
 from typing import Any
 
-from func_timeout import func_timeout
+from func_timeout import FunctionTimedOut, func_timeout
 from strands.agent import Agent, AgentResult
 from strands.models.openai import OpenAIModel
 
@@ -76,8 +76,8 @@ class OpenAIAgent(BaseAgent):
                 agent_name=self.name,
             )
 
-        except Exception as e:
-            logger.error(f"Exception during {self.name} query: {e}")
+        except (Exception, FunctionTimedOut) as e:
+            logger.error(f"Exception during {self.name} query", exc_info=e)
             return AgentResponse.create_partial_response(
                 content=str(e),
                 partial_session_messages=get_messages(agent),

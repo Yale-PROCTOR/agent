@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
+main = "agent.main:main"
 translate = "agent.translate:main"
 clippy = "agent.clippy:main"
 compile = "agent.compile:main"

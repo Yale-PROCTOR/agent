@@ -1,5 +1,5 @@
-import argparse
 import json
+from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
 from contextlib import ExitStack
 from os import chdir, environ
 from pathlib import Path
@@ -248,10 +248,10 @@ def create_status_json(
     return status_dct
 
 
-def get_parser():
-    parser = argparse.ArgumentParser(
+def get_parser() -> ArgumentParser:
+    parser = ArgumentParser(
         usage="%(prog)s [options]",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        formatter_class=ArgumentDefaultsHelpFormatter,
     )
 
     parser.add_argument(
@@ -323,8 +323,8 @@ def get_parser():
     parser.add_argument(
         "--llm_timeout",
         type=float,
-        default=1800.0,
-        help="specify the timeout of an agent query",
+        default=150.0,
+        help="specify the timeout (sec) of an agent query",
     )
 
     parser.add_argument(
@@ -369,9 +369,10 @@ def get_agent_from_args(args):
     return agent
 
 
-def main():
-    parser = get_parser()
-    args = parser.parse_args()
+def main(args: Namespace | None = None):
+    if not args:
+        parser = get_parser()
+        args = parser.parse_args()
 
     agent = get_agent_from_args(args)
 
