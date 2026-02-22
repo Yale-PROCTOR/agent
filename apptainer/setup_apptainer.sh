@@ -57,17 +57,27 @@ else
 fi
 
 # the following will run in the apptainer with access to the host
-# the venv will be where the already set UV_PROJECT_ENVIRONMENT
-# variable points inside the apptainer
+# the apptainer has the environment variables already set
+# vllm is installed first, and then the project environment
+# uv is redirected to use the new environment using the UV_PROJECT_ENVIRONMENT
+# finally the strands patch is applied
 STRANDS_PATCH=strands.patch
 script="
-    VENV_DIR=\${UV_PROJECT_ENVIRONMENT}
-    echo \${VENV_DIR}
+    uv venv \${VLLM_VENV} &&
+        uv pip install vllm --torch-backend=auto --python \${VLLM_VENV}
+
+    PROJ_VENV=\${VENVS_DIR}/proj_venv
+    echo \${PROJ_VENV}
+
+    export UV_PROJECT_ENVIRONMENT=\${PROJ_VENV}
+    PROJ_VARS_APPTAINER=/.singularity.d/env/99-proj-vars.sh
+    echo export UV_PROJECT_ENVIRONMENT=\${PROJ_VENV} > \${PROJ_VARS_APPTAINER}
+    chmod +x \${PROJ_VARS_APPTAINER}
 
     cd ..
     uv sync
 
-    STRANDS_DIR=\$(find \${VENV_DIR}/lib -type d -name strands)
+    STRANDS_DIR=\$(find \${PROJ_VENV}/lib -type d -name strands)
     if [[ ! -f \${STRANDS_DIR}/${STRANDS_PATCH} ]]; then
         cp ${SCRIPT_DIR}/${STRANDS_PATCH} \${STRANDS_DIR}
         cd \${STRANDS_DIR}

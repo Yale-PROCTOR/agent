@@ -106,7 +106,7 @@ class VLLM:
                 with socket.create_connection((host, port), timeout=1):
                     break
 
-            except TimeoutError, ConnectionRefusedError, OSError:
+            except (TimeoutError, ConnectionRefusedError, OSError):
                 logger.info(f"waiting for vllm to connect to {host}:{port}")
                 time.sleep(10)
 
