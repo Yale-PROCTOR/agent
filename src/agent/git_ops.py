@@ -28,7 +28,7 @@ class Git:
             self.repo.git.commit(["-m", "Initial Commit"])
             logger.info(f"Created new repo in {project_dir}")
 
-        logger.info(f"Git repo found in {project_dir}")
+        logger.debug(f"Git repo found in {project_dir}")
 
     def _comma_join(self, files: list[str]) -> str:
         return ", ".join(files)

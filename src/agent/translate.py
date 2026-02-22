@@ -15,7 +15,7 @@ from agent.editor import EditorTools
 from agent.git_ops import Git, GitTools
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
-from agent.representation import CargoResultBase, ToolResult
+from agent.representation import CargoResultBase, TestsResult, ToolResult
 from agent.tests import Tests, TestsTools
 from agent.utils import getLogger
 
@@ -48,24 +48,40 @@ def translate(
 
     chdir(project_dir)
 
+    compile = Compile(release, tool_timeout)
+    initial_compile_result, err = compile.run_compile()
+    if err:
+        logger.warning(f"Error during initial compile: {err}")
+
+    logger.info(
+        "Initial compile result:\n"
+        + initial_compile_result.format_readable("file_count")
+    )
+
     clippy = Clippy(lint_to_group_dct, tool_timeout)
     clippy.rustup_add_clippy()
-
-    res_base, err = clippy.run_clippy(fix=True)
+    initial_clippy_result, err = clippy.run_clippy(fix=True)
     if err:
-        logger.critical(f"Error during initial clippy fix: {err}")
-        return
+        logger.warning(f"Error during initial clippy fix: {err}")
 
-    if res_base.is_successful():
+    logger.info(
+        "Initial clippy result:\n" + initial_clippy_result.format_readable("file_count")
+    )
+
+    if initial_clippy_result.is_successful():
         logger.info("Initial clippy fix resolved everything")
         return
 
-    res_file_count_dct = res_base.to_count_dct(by_file=True)
+    tests = Tests(tool_timeout)
+    initial_tests_result, err = tests.run_tests()
+    if err:
+        logger.warning(f"Error during initial tests: {err}")
+
+    logger.info("Initial tests result:\n" + initial_tests_result.format_readable())
+
+    res_file_count_dct = initial_clippy_result.to_count_dct(by_file=True)
     logger.info(f"Starting {project_id}")
-    logger.info(
-        f"Files to resolve: {len(res_file_count_dct)}\n"
-        f"Initial lints:\n{res_base.format_readable('file_count')}"
-    )
+    logger.info(f"Files to resolve: {len(res_file_count_dct)}\n")
 
     for filename, tag_dct in res_file_count_dct.items():
         file_path = Path(filename).resolve()
@@ -77,7 +93,9 @@ def translate(
 
             logger.info(
                 "Lints to process:\n"
-                + res_base.filter(filter_keys).format_readable("file_count")
+                + initial_clippy_result.filter(filter_keys).format_readable(
+                    "file_count"
+                )
             )
 
             clippy_tools = ClippyTools(lint_to_group_dct, tool_timeout, filter_keys)
@@ -160,10 +178,12 @@ def translate(
                     project_dir=project_dir,
                     filter_keys=filter_keys,
                     tag=tag,
-                    lint_to_group_dct=lint_to_group_dct,
-                    tool_timeout=tool_timeout,
-                    release=release,
-                    initial_clippy_result=res_base,
+                    compile=compile,
+                    initial_compile_result=initial_compile_result,
+                    clippy=clippy,
+                    initial_clippy_result=initial_clippy_result,
+                    tests=tests,
+                    initial_tests_result=initial_tests_result,
                 )
                 logger.info(f"Ending processing {filename} for {tag}\n")
 
@@ -176,10 +196,12 @@ def create_status_json(
     project_dir: Path,
     filter_keys: list[str],
     tag: str,
-    lint_to_group_dct: dict,
-    tool_timeout: float,
-    release: bool,
+    compile: Compile,
+    initial_compile_result: CargoResultBase,
+    clippy: Clippy,
     initial_clippy_result: CargoResultBase,
+    tests: Tests,
+    initial_tests_result: TestsResult,
 ) -> dict:
     success_statuses = [
         "compile_lints_success",
@@ -219,10 +241,17 @@ def create_status_json(
             logger.info(f"Successful final {kind}")
             status_dct[key] = True
 
-    res_base, err = Compile(release, tool_timeout).run_compile()
-    check_and_update(res_base, err, "compile", "compile_lints_success", filter_keys)
+    res_base, err = compile.run_compile()
+    check_and_update(
+        res_base,
+        err,
+        "compile",
+        "compile_lints_success",
+        filter_keys,
+        initial_compile_result,
+    )
 
-    res_base, err = Clippy(lint_to_group_dct, tool_timeout).run_clippy()
+    res_base, err = clippy.run_clippy()
     check_and_update(
         res_base,
         err,
@@ -232,8 +261,15 @@ def create_status_json(
         initial_clippy_result,
     )
 
-    res_tests, err = Tests(tool_timeout).run_tests()
-    check_and_update(res_tests, err, "tests", "tests_success", [])
+    res_tests, err = tests.run_tests()
+    check_and_update(
+        res_tests,
+        err,
+        "tests",
+        "tests_success",
+        [],
+        initial_tests_result,
+    )
 
     success = all(status_dct[val] for val in success_statuses)
     status_dct["success"] = success

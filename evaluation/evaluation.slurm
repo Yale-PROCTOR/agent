@@ -8,7 +8,7 @@
 #SBATCH --time=48:00:00
 #SBATCH --partition=gpu_h200
 #SBATCH --gpus=h200:1
-#SBATCH --mem=150G
+#SBATCH --mem=200G
 #SBATCH --cpus-per-task=4
 
 run_in_apptainer() {
