@@ -201,7 +201,7 @@ class BaseAgent:
         )
     }
 
-    custom_tool_names = list(custom_tool_prompts.keys())
+    available_tool_names = list(custom_tool_prompts.keys()) + ["stop"]
 
     def __init__(
         self,

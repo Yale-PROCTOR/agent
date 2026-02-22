@@ -5,6 +5,8 @@ from os import chdir, environ
 from pathlib import Path
 from time import time
 
+from strands_tools import stop
+
 from agent.base_agent import BaseAgent
 from agent.clippy import Clippy, ClippyTools
 from agent.clippy_lint_map import ClippyLintMap
@@ -58,11 +60,14 @@ def translate(
         logger.info("Initial clippy fix resolved everything")
         return
 
-    res_file_base_dct = res_base.to_count_dct(by_file=True)
+    res_file_count_dct = res_base.to_count_dct(by_file=True)
     logger.info(f"Starting {project_id}")
-    logger.info(f"Files to resolve: {len(res_file_base_dct)}")
+    logger.info(
+        f"Files to resolve: {len(res_file_count_dct)}\n"
+        f"Initial lints: {res_base.format_readable('file_count')}"
+    )
 
-    for filename, tag_dct in res_file_base_dct.items():
+    for filename, tag_dct in res_file_count_dct.items():
         file_path = Path(filename).resolve()
         partial_file_id = str(file_path.relative_to(project_dir)).replace("/", "--")
 
@@ -84,6 +89,7 @@ def translate(
                 "run_tests": [tests_tools.run_tests],
                 "editor": editor_tools.get_tools(),
                 "git_tools": git_tools.get_tools(),
+                "stop": [stop],
             }
 
             tools = []
@@ -297,11 +303,12 @@ def get_parser() -> ArgumentParser:
         "obtained from the environment by default",
     )
 
+    all_tools = list(BaseAgent.available_tool_names)
     parser.add_argument(
         "--custom_tools",
         nargs="*",
-        default=list(BaseAgent.custom_tool_names),
-        choices=list(BaseAgent.custom_tool_names),
+        default=all_tools,
+        choices=all_tools,
         help="specify which custom tools to use",
     )
 

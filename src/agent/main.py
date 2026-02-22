@@ -12,6 +12,7 @@ from argparse import (
 from io import TextIOWrapper
 from pathlib import Path
 from subprocess import Popen
+from sys import stderr
 
 from agent.translate import get_parser as translate_get_parser
 from agent.translate import main as translate_main
@@ -36,12 +37,11 @@ class VLLM:
             return s.connect_ex(("localhost", port)) != 0
 
     def get_available_port(self, first_port: int, last_port: int) -> int | None:
-        ret_port = None
         for port in range(first_port, last_port + 1):
             if self.is_available_port(port):
-                ret_port = port
+                return port
 
-        return ret_port
+        return None
 
     def start(
         self,
@@ -137,7 +137,7 @@ def copy_rust_project(source_dir, dest_dir):
     dest_path = Path(dest_dir)
 
     if dest_path.exists():
-        shutil.rmtree(dest_path)
+        shutil.rmtree(dest_path, ignore_errors=True)
 
     shutil.copytree(
         source_path,
@@ -242,7 +242,7 @@ class Translation:
                 Tests.run_single(translate_args.project_dir)
 
             except Exception as e:
-                logger.error(f"Exception processing {project_dir}: {e}")
+                logger.error(f"Exception processing {project_dir}", exc_info=e)
 
         if vllm:
             vllm.stop()
@@ -253,13 +253,14 @@ class Unsafety:
         out_file = project_dir / "results/unsafety.json"
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
-        with out_file.open("w") as fp:
+        with out_file.open("w+") as fp:
             subprocess.run(
                 ["measure_unsafety", str(project_dir)],
                 stdout=fp,
                 stderr=subprocess.STDOUT,
                 check=True,
             )
+            print(out_file.read_text(), file=stderr)
 
     def run(project_dirs: list[Path]):
         for project_dir in project_dirs:
