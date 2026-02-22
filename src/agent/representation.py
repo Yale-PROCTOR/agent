@@ -44,7 +44,7 @@ class ToolResult:
         raise NotImplementedError()
 
 
-class CargoResultBase(ToolResult):
+class CargoResult(ToolResult):
     def __init__(self, res_data: list[dict]):
         super().__init__(res_data)
 
@@ -54,7 +54,7 @@ class CargoResultBase(ToolResult):
             return True
 
         if initial_result:
-            assert isinstance(initial_result, CargoResultBase)
+            assert isinstance(initial_result, CargoResult)
 
             initial_res_count_dct = initial_result.to_count_dct()
             less_known_tags = False
@@ -88,7 +88,7 @@ class CargoResultBase(ToolResult):
         keys: list[str],
         offset: int = 0,
         count: int = 10,
-    ) -> CargoResultBase:
+    ) -> CargoResult:
         filtered_items = self.res_data
 
         if keys:
@@ -106,7 +106,7 @@ class CargoResultBase(ToolResult):
         count = max(0, count)
         filtered_items = filtered_items[offset : offset + count]
 
-        return CargoResultBase(filtered_items)
+        return CargoResult(filtered_items)
 
     def to_count_dct(self, by_file: bool = False) -> dict:
         counts = {}

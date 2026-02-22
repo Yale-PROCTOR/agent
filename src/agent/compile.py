@@ -6,7 +6,7 @@ from pathlib import Path
 
 from strands.tools import tool
 
-from agent.representation import CargoResultBase
+from agent.representation import CargoResult
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -89,7 +89,7 @@ class Compile:
         release: bool | None = None,
         timeout: float | None = None,
         dump_cargo_logs: Path | None = None,
-    ) -> tuple[CargoResultBase, str]:
+    ) -> tuple[CargoResult, str]:
         """
         Runs cargo build in the current directory, which needs to be a Rust project.
 
@@ -140,7 +140,7 @@ class Compile:
             res_base = []
             error = str(e)
 
-        return CargoResultBase(res_base), error
+        return CargoResult(res_base), error
 
 
 class CompileTools:

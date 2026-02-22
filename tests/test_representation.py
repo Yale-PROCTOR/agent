@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from agent.representation import CargoResultBase, TestsResult, ToolResult
+from agent.representation import CargoResult, TestsResult, ToolResult
 
 
 def make_rustc_warning(
@@ -206,15 +206,15 @@ def test_ToolResult_basic(inp):
 
 
 def test_CargoResultBase_init(base_list):
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     assert crb.res_data is base_list
 
 
 def test_CargoResultBase_is_successful_no_initial_result(base_list):
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     assert not crb.is_successful()
 
-    crb = CargoResultBase([])
+    crb = CargoResult([])
     assert crb.is_successful()
 
 
@@ -292,8 +292,8 @@ def test_CargoResultBase_is_successful_no_initial_result(base_list):
     ],
 )
 def test_CargoResultBase_is_successful(initial_res_data, res_data, success):
-    initial_crb = CargoResultBase(initial_res_data)
-    crb = CargoResultBase(res_data)
+    initial_crb = CargoResult(initial_res_data)
+    crb = CargoResult(res_data)
     assert crb.is_successful(initial_crb) == success
 
 
@@ -334,7 +334,7 @@ def test_CargoResultBase_is_successful(initial_res_data, res_data, success):
     indirect=["inp", "exp_1"],
 )
 def test_CargoResultBase_filter(inp, exp_1, keys):
-    crb = CargoResultBase(inp)
+    crb = CargoResult(inp)
     fcrb = crb.filter(keys)
     assert fcrb.res_data == exp_1
 
@@ -348,7 +348,7 @@ def test_CargoResultBase_filter(inp, exp_1, keys):
     ],
 )
 def test_CargoResultBase_filter_nothing(base_list, keys):
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     fcrb = crb.filter(keys)
     exp_list = base_list if not keys else []
     assert fcrb.res_data == exp_list
@@ -363,14 +363,14 @@ def test_CargoResultBase_filter_with_offset_count(base_list, offset, count):
         return lst[offset : offset + count]
 
     fkeys = []
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     fcrb = crb.filter(fkeys, offset, count)
     exp_list = filter_list(base_list, offset, count)
     assert fcrb.res_data == exp_list
 
 
 def test_CargoResultBase_to_count_dct(base_list, count_dct, file_count_dct):
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     cdct = crb.to_count_dct(by_file=False)
     assert cdct == count_dct
 
@@ -379,26 +379,26 @@ def test_CargoResultBase_to_count_dct(base_list, count_dct, file_count_dct):
 
 
 def test_CargoResultBase_format_count(base_list, count_dct):
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     dct_str = crb.format_readable(format="count")
     dct = json.loads(dct_str)
     assert dct == count_dct
 
 
 def test_CargoResultBase_format_file_count(base_list, file_count_dct):
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     dct_str = crb.format_readable(format="file_count")
     dct = json.loads(dct_str)
     assert dct == file_count_dct
 
 
 def test_CargoResultBase_format_base(base_list, format_readable_base):
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     assert crb.format_readable(format="base") == format_readable_base
 
 
 def test_CargoResultBase_format_file_base(base_list, format_readable_file_base):
-    crb = CargoResultBase(base_list)
+    crb = CargoResult(base_list)
     assert crb.format_readable(format="file_base") == format_readable_file_base
 
 

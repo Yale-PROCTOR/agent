@@ -4,7 +4,7 @@ import pytest
 
 from agent.clippy import Clippy, ClippyTools
 from agent.clippy_lint_map import ClippyLintMap
-from agent.representation import CargoResultBase
+from agent.representation import CargoResult
 
 
 @pytest.fixture(scope="module")
@@ -127,7 +127,7 @@ def test_ClippyTools_refresh_clippy_lints(
     assert clippy_tools.res_file_base is not None
     assert clippy_tools.res_file_base.res_data == filtered_list
 
-    crf = CargoResultBase(filtered_list)
+    crf = CargoResult(filtered_list)
     assert dct_str == crf.format_readable(format="file_count")
 
 
@@ -165,5 +165,5 @@ def test_ClippyTools_view_clippy_lints(
     assert clippy_tools.res_file_base is not None
     assert clippy_tools.res_file_base.res_data == base_list
 
-    crf = CargoResultBase(filtered_list)
+    crf = CargoResult(filtered_list)
     assert v_dct_str == crf.format_readable(format="file_base")

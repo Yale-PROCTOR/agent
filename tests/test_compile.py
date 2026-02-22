@@ -3,7 +3,7 @@ import subprocess
 import pytest
 
 from agent.compile import Compile, CompileTools
-from agent.representation import CargoResultBase
+from agent.representation import CargoResult
 
 
 @pytest.fixture
@@ -126,7 +126,7 @@ def test_CompileTools_refresh_compile_lints(
     assert compile_tools.res_file_base is not None
     assert compile_tools.res_file_base.res_data == filtered_list
 
-    crf = CargoResultBase(filtered_list)
+    crf = CargoResult(filtered_list)
     assert dct_str == crf.format_readable(format="file_count")
 
 
@@ -165,5 +165,5 @@ def test_compileTools_view_compile_lints(
     assert compile_tools.res_file_base is not None
     assert compile_tools.res_file_base.res_data == base_list
 
-    crf = CargoResultBase(filtered_list)
+    crf = CargoResult(filtered_list)
     assert v_dct_str == crf.format_readable(format="file_base")

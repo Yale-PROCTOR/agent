@@ -7,7 +7,7 @@ from pathlib import Path
 from strands.tools import tool
 
 from agent.clippy_lint_map import ClippyLintMap
-from agent.representation import CargoResultBase
+from agent.representation import CargoResult
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -145,7 +145,7 @@ class Clippy:
         fix: bool = False,
         ccc_counts: bool = False,
         dump_cargo_logs: Path | None = None,
-    ) -> tuple[CargoResultBase, str]:
+    ) -> tuple[CargoResult, str]:
         """
         Runs clippy in the current directory, which needs to be a Rust project.
 
@@ -218,7 +218,7 @@ class Clippy:
             res_base = []
             error = str(e)
 
-        return CargoResultBase(res_base), error
+        return CargoResult(res_base), error
 
 
 class ClippyTools:

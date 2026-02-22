@@ -15,7 +15,7 @@ from agent.editor import EditorTools
 from agent.git_ops import Git, GitTools
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
-from agent.representation import CargoResultBase, TestsResult, ToolResult
+from agent.representation import CargoResult, TestsResult, ToolResult
 from agent.tests import Tests, TestsTools
 from agent.utils import getLogger
 
@@ -197,9 +197,9 @@ def create_status_json(
     filter_keys: list[str],
     tag: str,
     compile: Compile,
-    initial_compile_result: CargoResultBase,
+    initial_compile_result: CargoResult,
     clippy: Clippy,
-    initial_clippy_result: CargoResultBase,
+    initial_clippy_result: CargoResult,
     tests: Tests,
     initial_tests_result: TestsResult,
 ) -> dict:
