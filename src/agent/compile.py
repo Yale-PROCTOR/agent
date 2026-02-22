@@ -136,7 +136,7 @@ class Compile:
             error = str(e.stderr.strip())
 
         except Exception as e:
-            logger.error("Exception occured during cargo build", exc_info=e)
+            logger.error("Exception occurred during cargo build", exc_info=e)
             res_base = []
             error = str(e)
 

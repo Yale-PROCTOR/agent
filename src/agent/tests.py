@@ -112,7 +112,7 @@ class Tests:
             error = str(e.stderr.strip())
 
         except Exception as e:
-            logger.error("Exception occured during run_tests", exc_info=e)
+            logger.error("Exception occurred during run_tests", exc_info=e)
             res_dct = {}
             error = str(e)
 
