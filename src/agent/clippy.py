@@ -34,7 +34,7 @@ class Clippy:
             )
 
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            logger.error("Exception occured during rustup add clippy", exc_info=e)
+            logger.error("Exception occurred during rustup add clippy", exc_info=e)
             logger.error(f"stdout: {e.stdout}")
             logger.error(f"stderr: {e.stderr}")
 
@@ -214,7 +214,7 @@ class Clippy:
             error = str(e.stderr.strip())
 
         except Exception as e:
-            logger.error("Exception occured during clippy", exc_info=e)
+            logger.error("Exception occurred during clippy", exc_info=e)
             res_base = []
             error = str(e)
 

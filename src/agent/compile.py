@@ -136,7 +136,7 @@ class Compile:
             error = str(e.stderr.strip())
 
         except Exception as e:
-            logger.error("Exception occured during cargo build", exc_info=e)
+            logger.error("Exception occurred during cargo build", exc_info=e)
             res_base = []
             error = str(e)
 
@@ -258,7 +258,7 @@ def get_parser():
 
     parser.add_argument(
         "--format",
-        default="readable",
+        default="base",
         choices=("base", "count", "file_base", "file_count"),
         help="the output format when no error occurs",
     )
@@ -323,8 +323,11 @@ def main():
     if args.debug:
         setLevel(logger, "DEBUG")
 
+    dump_cargo_logs = args.dump_cargo_logs
+    if dump_cargo_logs:
+        dump_cargo_logs = dump_cargo_logs.resolve()
+
     compile = Compile(not args.cargo_debug, args.timeout)
-    dump_cargo_logs = args.dump_cargo_logs.resolve()
 
     chdir(args.project_dir)
 

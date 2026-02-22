@@ -27,7 +27,7 @@ class CustomSlidingWindowConversationManager(SlidingWindowConversationManager):
             trim_index = len(messages) - self.window_size
 
         logger.info(
-            f"reduce context: "
+            f"Reduce context: "
             f"initial trim_index: {trim_index} | "
             f"initial msgs: {len(messages)}"
         )
@@ -71,7 +71,7 @@ class CustomSlidingWindowConversationManager(SlidingWindowConversationManager):
         messages[:] = messages[trim_index:]
 
         logger.info(
-            f"reduce context: "
+            f"Reduce context: "
             f"final trim_index: {trim_index} | "
             f"final msgs: {len(messages)}"
         )

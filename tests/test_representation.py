@@ -5,6 +5,43 @@ import pytest
 from agent.representation import CargoResultBase, TestsResult, ToolResult
 
 
+def make_rustc_warning(
+    file_idx: int,
+    warning_idx: int,
+    rendered: str,
+) -> dict:
+    return {
+        "tag": f"rustc::warning::warning_{warning_idx}",
+        "filename": f"file_{file_idx}",
+        "rendered": rendered,
+    }
+
+
+def make_rustc_error(
+    file_idx: int,
+    error_idx: int,
+    rendered: str,
+) -> dict:
+    return {
+        "tag": f"rustc::error::error_{error_idx}",
+        "filename": f"file_{file_idx}",
+        "rendered": rendered,
+    }
+
+
+def make_clippy_lint(
+    file_idx: int,
+    group_idx: int,
+    lint_idx: int,
+    rendered: str,
+) -> dict:
+    return {
+        "tag": f"clippy::group_{group_idx}::lint_g{group_idx}_{lint_idx}",
+        "filename": f"file_{file_idx}",
+        "rendered": rendered,
+    }
+
+
 @pytest.fixture
 def inp(request):
     return request.getfixturevalue(request.param)
@@ -23,132 +60,60 @@ def exp_2(request):
 @pytest.fixture
 def base_list() -> list[dict]:
     return [
-        {
-            "tag": "rustc::warning::warning_1",
-            "filename": "file_1",
-            "rendered": "content_1",
-        },
-        {
-            "tag": "rustc::error::error_1",
-            "filename": "file_1",
-            "rendered": "content_1",
-        },
-        {
-            "tag": "rustc::error::error_1",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
-        {
-            "tag": "clippy::group_1::lint_g1_1",
-            "filename": "file_1",
-            "rendered": "content_1",
-        },
-        {
-            "tag": "clippy::group_1::lint_g1_2",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
-        {
-            "tag": "clippy::group_2::lint_g2_1",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
+        make_rustc_warning(1, 1, "content_1"),
+        make_rustc_error(1, 1, "content_1"),
+        make_rustc_error(2, 1, "content_2"),
+        make_clippy_lint(1, 1, 1, "content_1"),
+        make_clippy_lint(2, 1, 2, "content_2"),
+        make_clippy_lint(2, 2, 1, "content_2"),
     ]
 
 
 @pytest.fixture
 def base_list_filter_clippy(base_list) -> list[dict]:
     return [
-        {
-            "tag": "clippy::group_1::lint_g1_1",
-            "filename": "file_1",
-            "rendered": "content_1",
-        },
-        {
-            "tag": "clippy::group_1::lint_g1_2",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
-        {
-            "tag": "clippy::group_2::lint_g2_1",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
+        make_clippy_lint(1, 1, 1, "content_1"),
+        make_clippy_lint(2, 1, 2, "content_2"),
+        make_clippy_lint(2, 2, 1, "content_2"),
     ]
 
 
 @pytest.fixture
 def base_list_filter_clippy_group_1(base_list) -> list[dict]:
     return [
-        {
-            "tag": "clippy::group_1::lint_g1_1",
-            "filename": "file_1",
-            "rendered": "content_1",
-        },
-        {
-            "tag": "clippy::group_1::lint_g1_2",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
+        make_clippy_lint(1, 1, 1, "content_1"),
+        make_clippy_lint(2, 1, 2, "content_2"),
     ]
 
 
 @pytest.fixture
 def base_list_filter_clippy_group_1_lint_g1_1(base_list) -> list[dict]:
     return [
-        {
-            "tag": "clippy::group_1::lint_g1_1",
-            "filename": "file_1",
-            "rendered": "content_1",
-        },
+        make_clippy_lint(1, 1, 1, "content_1"),
     ]
 
 
 @pytest.fixture
 def base_list_filter_file_2(base_list) -> list[dict]:
     return [
-        {
-            "tag": "rustc::error::error_1",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
-        {
-            "tag": "clippy::group_1::lint_g1_2",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
-        {
-            "tag": "clippy::group_2::lint_g2_1",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
+        make_rustc_error(2, 1, "content_2"),
+        make_clippy_lint(2, 1, 2, "content_2"),
+        make_clippy_lint(2, 2, 1, "content_2"),
     ]
 
 
 @pytest.fixture
 def base_list_filter_file_2_clippy(base_list) -> list[dict]:
     return [
-        {
-            "tag": "clippy::group_1::lint_g1_2",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
-        {
-            "tag": "clippy::group_2::lint_g2_1",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
+        make_clippy_lint(2, 1, 2, "content_2"),
+        make_clippy_lint(2, 2, 1, "content_2"),
     ]
 
 
 @pytest.fixture
 def base_list_filter_file_2_clippy_group_2(base_list) -> list[dict]:
     return [
-        {
-            "tag": "clippy::group_2::lint_g2_1",
-            "filename": "file_2",
-            "rendered": "content_2",
-        },
+        make_clippy_lint(2, 2, 1, "content_2"),
     ]
 
 
@@ -228,11 +193,10 @@ def make_tests_dct():
     indirect=["inp"],
 )
 def test_ToolResult_basic(inp):
-    tr = ToolResult([])
-    assert tr.is_successful()
-
     tr = ToolResult(inp)
-    assert not tr.is_successful()
+
+    with pytest.raises(NotImplementedError):
+        tr.is_successful()
 
     with pytest.raises(NotImplementedError):
         tr.format_readable()
@@ -244,6 +208,93 @@ def test_ToolResult_basic(inp):
 def test_CargoResultBase_init(base_list):
     crb = CargoResultBase(base_list)
     assert crb.res_data is base_list
+
+
+def test_CargoResultBase_is_successful_no_initial_result(base_list):
+    crb = CargoResultBase(base_list)
+    assert not crb.is_successful()
+
+    crb = CargoResultBase([])
+    assert crb.is_successful()
+
+
+@pytest.mark.parametrize(
+    ["initial_res_data", "res_data", "success"],
+    [
+        (
+            [],
+            [make_clippy_lint(1, 1, 1, "no initial - any content")],
+            False,
+        ),
+        (
+            [],
+            [],
+            True,
+        ),
+        (
+            [
+                make_rustc_warning(1, 1, "content_1"),
+                make_clippy_lint(1, 1, 1, "content_1"),
+            ],
+            [],
+            True,
+        ),
+        (
+            [
+                make_rustc_warning(1, 1, "content_1"),
+                make_clippy_lint(2, 1, 1, "content_2"),
+            ],
+            [
+                make_rustc_warning(1, 1, "reduced known tags"),
+            ],
+            True,
+        ),
+        (
+            [
+                make_rustc_warning(1, 1, "content_1"),
+                make_rustc_warning(2, 1, "content_2"),
+                make_clippy_lint(1, 1, 1, "content_1"),
+            ],
+            [
+                make_rustc_warning(1, 1, "reduced known lints of tag"),
+                make_clippy_lint(2, 1, 1, "reduced known lints of tag"),
+            ],
+            True,
+        ),
+        (
+            [make_clippy_lint(1, 1, 1, "content_1")],
+            [make_clippy_lint(1, 1, 2, "introduced new lint same group")],
+            False,
+        ),
+        (
+            [make_clippy_lint(1, 1, 1, "content_1")],
+            [make_clippy_lint(1, 2, 1, "introduced new lint new group")],
+            False,
+        ),
+        (
+            [make_clippy_lint(1, 1, 1, "content_1")],
+            [make_rustc_error(1, 1, "introduced rustc error")],
+            False,
+        ),
+        (
+            [make_clippy_lint(1, 1, 1, "content_1")],
+            [
+                make_clippy_lint(1, 1, 1, "increased known lint"),
+                make_clippy_lint(1, 1, 1, "increased known lint"),
+            ],
+            False,
+        ),
+        (
+            [make_rustc_warning(1, 1, "no change")],
+            [make_rustc_warning(1, 1, "no change")],
+            False,
+        ),
+    ],
+)
+def test_CargoResultBase_is_successful(initial_res_data, res_data, success):
+    initial_crb = CargoResultBase(initial_res_data)
+    crb = CargoResultBase(res_data)
+    assert crb.is_successful(initial_crb) == success
 
 
 @pytest.mark.parametrize(
@@ -369,7 +420,7 @@ def test_TestsResult_init(make_tests_dct):
         (1, 1, 0, 0, False),
     ],
 )
-def test_TestsResult_basic(
+def test_TestsResult_is_successful_no_initial_result(
     errors,
     failures,
     skipped,
@@ -380,6 +431,34 @@ def test_TestsResult_basic(
     tests_dct = make_tests_dct(errors, failures, skipped, successes)
     tr = TestsResult(tests_dct)
     assert tr.is_successful() == is_successful
+
+
+@pytest.mark.parametrize(
+    ["initial_er_fa_sk_su_args", "found_er_fa_sk_su_args", "is_successful"],
+    [
+        ((0, 0, 0, 0), (0, 0, 0, 0), True),
+        ((1, 0, 0, 0), (1, 0, 0, 0), True),
+        ((1, 0, 0, 0), (0, 0, 0, 1), True),
+        ((0, 1, 0, 0), (0, 1, 0, 0), True),
+        ((0, 1, 0, 0), (0, 0, 1, 0), True),
+        ((1, 1, 0, 0), (1, 1, 0, 0), True),
+        ((1, 1, 0, 0), (0, 1, 1, 0), True),
+        ((1, 1, 0, 0), (1, 0, 0, 1), True),
+        ((1, 1, 0, 0), (0, 0, 1, 1), True),
+    ],
+)
+def test_TestsResult_is_successful(
+    initial_er_fa_sk_su_args,
+    found_er_fa_sk_su_args,
+    is_successful,
+    make_tests_dct,
+):
+    initial_tests_dct = make_tests_dct(*initial_er_fa_sk_su_args)
+    initial_tr = TestsResult(initial_tests_dct)
+
+    tests_dct = make_tests_dct(*found_er_fa_sk_su_args)
+    tr = TestsResult(tests_dct)
+    assert tr.is_successful(initial_tr) == is_successful
 
 
 @pytest.mark.parametrize(

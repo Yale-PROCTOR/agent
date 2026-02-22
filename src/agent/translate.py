@@ -15,7 +15,7 @@ from agent.editor import EditorTools
 from agent.git_ops import Git, GitTools
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
-from agent.representation import ToolResult
+from agent.representation import CargoResultBase, ToolResult
 from agent.tests import Tests, TestsTools
 from agent.utils import getLogger
 
@@ -64,7 +64,7 @@ def translate(
     logger.info(f"Starting {project_id}")
     logger.info(
         f"Files to resolve: {len(res_file_count_dct)}\n"
-        f"Initial lints: {res_base.format_readable('file_count')}"
+        f"Initial lints:\n{res_base.format_readable('file_count')}"
     )
 
     for filename, tag_dct in res_file_count_dct.items():
@@ -74,6 +74,11 @@ def translate(
         for tag in tag_dct:
             file_id = f"{partial_file_id}_{tag}"
             filter_keys = tag.split("::") + [filename]
+
+            logger.info(
+                "Lints to process:\n"
+                + res_base.filter(filter_keys).format_readable("file_count")
+            )
 
             clippy_tools = ClippyTools(lint_to_group_dct, tool_timeout, filter_keys)
             compile_tools = CompileTools(release, tool_timeout, filter_keys)
@@ -149,7 +154,7 @@ def translate(
 
             finally:
                 status_json = status_logs_dir / f"status_{file_id}.json"
-                status_dct = create_status_json(
+                create_status_json(
                     model_id=agent.model_id,
                     status_json=status_json,
                     project_dir=project_dir,
@@ -158,8 +163,8 @@ def translate(
                     lint_to_group_dct=lint_to_group_dct,
                     tool_timeout=tool_timeout,
                     release=release,
+                    initial_clippy_result=res_base,
                 )
-                logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
                 logger.info(f"Ending processing {filename} for {tag}\n")
 
     logger.info(f"Ending {project_id}\n")
@@ -174,6 +179,7 @@ def create_status_json(
     lint_to_group_dct: dict,
     tool_timeout: float,
     release: bool,
+    initial_clippy_result: CargoResultBase,
 ) -> dict:
     success_statuses = [
         "compile_lints_success",
@@ -195,24 +201,36 @@ def create_status_json(
         kind: str,
         key: str,
         filter_keys: list[str],
+        initial_result: ToolResult | None = None,
     ):
         if err:
             logger.critical(f"Error during final {kind}: {err}")
             return
 
         res_common = res_common.filter(filter_keys)
+        logger.info(f"{kind}:\n{res_common.format_readable('file_count')}")
 
-        if not res_common.is_successful():
+        if initial_result:
+            initial_result = initial_result.filter(filter_keys)
+
+        if not res_common.is_successful(initial_result):
             logger.warning(f"Unsuccessful final {kind}")
         else:
             logger.info(f"Successful final {kind}")
             status_dct[key] = True
 
     res_base, err = Compile(release, tool_timeout).run_compile()
-    check_and_update(res_base, err, "compilation", "compile_lints_success", filter_keys)
+    check_and_update(res_base, err, "compile", "compile_lints_success", filter_keys)
 
     res_base, err = Clippy(lint_to_group_dct, tool_timeout).run_clippy()
-    check_and_update(res_base, err, "clippy", "clippy_lints_success", filter_keys)
+    check_and_update(
+        res_base,
+        err,
+        "clippy",
+        "clippy_lints_success",
+        filter_keys,
+        initial_clippy_result,
+    )
 
     res_tests, err = Tests(tool_timeout).run_tests()
     check_and_update(res_tests, err, "tests", "tests_success", [])
@@ -251,6 +269,7 @@ def create_status_json(
     with status_json.open("wt") as fp:
         fp.write(json.dumps(status_dct) + "\n")
 
+    logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
     return status_dct
 
 
@@ -411,7 +430,7 @@ def main(args: Namespace | None = None):
         release=release,
     )
 
-    logger.info(f"Total Time: {time() - st:.2f}s")
+    logger.info(f"Total time: {time() - st:.2f}s")
 
 
 if __name__ == "__main__":
