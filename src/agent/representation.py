@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from abc import abstractmethod
 from dataclasses import asdict, dataclass
+from queue import Queue
 from typing import Any, Literal
 
 from agent.utils import getLogger
@@ -125,6 +126,18 @@ class CargoResult(ToolResult):
 
         return CargoResult(filtered_items)
 
+    def to_queue(self) -> Queue[CargoResultItemLint]:
+        results = set(self.res_data)
+
+        queue = Queue()
+        for item in results:
+            if isinstance(item, CargoResultItemCCC):
+                continue
+
+            queue.put(item)
+
+        return queue
+
     def to_count_dct(self, by_file: bool = False) -> dict:
         counts = {}
         for item in self.res_data:
@@ -141,6 +154,11 @@ class CargoResult(ToolResult):
 
         return counts
 
+    def sort_by_file(self) -> CargoResult:
+        """Sorts in-place the underlying results"""
+        self.res_data = sorted(self.res_data, key=lambda x: x.filename)
+        return self
+
     def format_raw(self) -> str:
         return json.dumps([item.to_dict() for item in self.res_data], indent=2)
 
@@ -151,26 +169,23 @@ class CargoResult(ToolResult):
             return json.dumps(counts, indent=2)
 
         if format in ["base", "file_base"]:
-            items_to_print = self.res_data
             if format == "file_base":
-                items_to_print = sorted(self.res_data, key=lambda x: x.filename)
+                self.sort_by_file()
+
+            ret_items = self.res_data
 
             res = ""
-            idx = 1
-            for idx, item in enumerate(items_to_print, 1):
-                tag = str(item.tag)
-                if tag.startswith("ccc"):
+            for idx, item in enumerate(ret_items, 1):
+                if isinstance(item, CargoResultItemCCC):
                     continue
 
-                content = item.rendered
-                filename = item.filename
-                tag_brackets = "".join([f"[{p}]" for p in tag.split("::")])
+                tag_brackets = "".join([f"[{p}]" for p in item.tag.split("::")])
+                header = f"[{item.filename}]{tag_brackets}"
+                res += f"{idx}) {header}\n{item.rendered}\n\n"
 
-                header = f"[{filename}]{tag_brackets}"
-                res += f"{idx}) {header}\n{content}\n\n"
             return res
 
-        raise ValueError(f"Unknown format: {format}")
+        return f"Unknown format: {format}"
 
 
 @dataclass(frozen=True)
@@ -182,7 +197,6 @@ class TestsResultItem:
     failures: int = -1
     skipped: int = -1
     successes: int = -1
-    total: int = -1
     incorrect_testcases: list[dict] | None = None
 
     def to_dict(self) -> dict:
