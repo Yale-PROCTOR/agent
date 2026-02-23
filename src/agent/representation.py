@@ -112,6 +112,11 @@ class CargoResult(ToolResult):
         if keys:
             filtered_items = []
             for item in self.res_data:
+                # always add existing errors
+                if item.tag.startswith("rustc::error"):
+                    filtered_items.append(item)
+                    continue
+
                 tag_parts = item.tag.split("::")
                 filename = item.filename
                 searchable = set(tag_parts + [filename])

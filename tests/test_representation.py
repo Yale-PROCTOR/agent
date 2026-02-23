@@ -42,6 +42,8 @@ def base_list() -> list[CargoResultItemLint]:
 @pytest.fixture
 def base_list_filter_clippy() -> list[CargoResultItemLint]:
     return [
+        make_rustc_error(1, 1, "content_1"),
+        make_rustc_error(2, 1, "content_2"),
         make_clippy_lint(1, 1, 1, "content_1"),
         make_clippy_lint(2, 1, 2, "content_2"),
         make_clippy_lint(2, 2, 1, "content_2"),
@@ -51,6 +53,8 @@ def base_list_filter_clippy() -> list[CargoResultItemLint]:
 @pytest.fixture
 def base_list_filter_clippy_group_1() -> list[CargoResultItemLint]:
     return [
+        make_rustc_error(1, 1, "content_1"),
+        make_rustc_error(2, 1, "content_2"),
         make_clippy_lint(1, 1, 1, "content_1"),
         make_clippy_lint(2, 1, 2, "content_2"),
     ]
@@ -59,6 +63,8 @@ def base_list_filter_clippy_group_1() -> list[CargoResultItemLint]:
 @pytest.fixture
 def base_list_filter_clippy_group_1_lint_g1_1() -> list[CargoResultItemLint]:
     return [
+        make_rustc_error(1, 1, "content_1"),
+        make_rustc_error(2, 1, "content_2"),
         make_clippy_lint(1, 1, 1, "content_1"),
     ]
 
@@ -66,6 +72,7 @@ def base_list_filter_clippy_group_1_lint_g1_1() -> list[CargoResultItemLint]:
 @pytest.fixture
 def base_list_filter_file_2() -> list[CargoResultItemLint]:
     return [
+        make_rustc_error(1, 1, "content_1"),
         make_rustc_error(2, 1, "content_2"),
         make_clippy_lint(2, 1, 2, "content_2"),
         make_clippy_lint(2, 2, 1, "content_2"),
@@ -75,6 +82,8 @@ def base_list_filter_file_2() -> list[CargoResultItemLint]:
 @pytest.fixture
 def base_list_filter_file_2_clippy() -> list[CargoResultItemLint]:
     return [
+        make_rustc_error(1, 1, "content_1"),
+        make_rustc_error(2, 1, "content_2"),
         make_clippy_lint(2, 1, 2, "content_2"),
         make_clippy_lint(2, 2, 1, "content_2"),
     ]
@@ -83,6 +92,8 @@ def base_list_filter_file_2_clippy() -> list[CargoResultItemLint]:
 @pytest.fixture
 def base_list_filter_file_2_clippy_group_2() -> list[CargoResultItemLint]:
     return [
+        make_rustc_error(1, 1, "content_1"),
+        make_rustc_error(2, 1, "content_2"),
         make_clippy_lint(2, 2, 1, "content_2"),
     ]
 
@@ -308,18 +319,21 @@ class TestCargoResult:
         assert fcrb.res_data == exp_1
 
     @pytest.mark.parametrize(
-        "keys",
+        "unknown_keys",
         [
             [],
             ["unknown-field"],
             ["unknown-field-1", "unknown-field-2"],
         ],
     )
-    def test_CargoResultBase_filter_nothing(self, base_list, keys):
+    def test_CargoResultBase_filter_nothing(self, base_list, unknown_keys):
         crb = CargoResult(base_list)
-        fcrb = crb.filter(keys)
-        exp_list = base_list if not keys else []
-        assert fcrb.res_data == exp_list
+        fcrb = crb.filter(unknown_keys)
+        if not unknown_keys:
+            exp_list = base_list
+            assert fcrb.res_data == exp_list
+        else:
+            assert all(item.tag.startswith("rustc::error") for item in fcrb.res_data)
 
     @pytest.mark.parametrize("offset", [-2, 0, 2, 4, 6, 8])
     @pytest.mark.parametrize("count", [-2, 0, 2, 4, 6, 8])

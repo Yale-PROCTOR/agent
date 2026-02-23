@@ -219,7 +219,7 @@ class Clippy:
 
         except Exception as e:
             logger.error("Exception occurred during clippy", exc_info=e)
-            res_base = []
+            res_base: list[CargoResultItem] = []
             error = str(e)
 
         return CargoResult(res_base), error

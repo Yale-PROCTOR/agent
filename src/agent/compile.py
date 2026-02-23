@@ -136,7 +136,7 @@ class Compile:
 
         except Exception as e:
             logger.error("Exception occurred during cargo build", exc_info=e)
-            res_base = []
+            res_base: list[CargoResultItem] = []
             error = str(e)
 
         return CargoResult(res_base), error

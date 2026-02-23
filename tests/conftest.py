@@ -102,6 +102,10 @@ def filter_base_list(base_list, keys, offset=0, count=10):
     if keys:
         res = []
         for item in base_list:
+            if item.tag.startswith("rustc::error"):
+                res.append(item)
+                continue
+
             tags = item.tag.split("::")
             filename = item.filename
             searchable = set(tags + [filename])
