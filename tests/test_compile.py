@@ -3,33 +3,40 @@ import subprocess
 import pytest
 
 from agent.compile import Compile, CompileTools
-from agent.representation import CargoResultBase
+from agent.representation import CargoResult, CargoResultItemLint
+from tests.conftest import (
+    filter_base_list,
+    get_compiler_log,
+    make_content,
+    make_rustc_error,
+    make_rustc_warning,
+)
 
 
 @pytest.fixture
-def good_compiler_log_tuple(get_compiler_log, get_parsed_row) -> tuple[str, list[dict]]:
+def good_compiler_log_tuple() -> tuple[str, list[CargoResultItemLint]]:
     """
     Returns: cargo_process_output, base_list, file_base_list, file_count_list
     """
 
     log_str = "\n".join(
         [
-            get_compiler_log(True, True, "warning", "unused_mut", "file_1"),
-            get_compiler_log(True, True, "error", "E017", "file_2"),
-            get_compiler_log(True, True, "warning", "unused_parens", "file_2"),
-            get_compiler_log(True, True, "error", "E042", "file_1"),
-            get_compiler_log(True, True, "warning", "unused_parens", "file_1"),
-            get_compiler_log(True, True, "error", "E093", "file_2"),
+            get_compiler_log(1, True, True, True, "warning", "warning_1"),
+            get_compiler_log(2, True, True, True, "error", "error_1"),
+            get_compiler_log(2, True, True, True, "warning", "warning_2"),
+            get_compiler_log(1, True, True, True, "error", "error_2"),
+            get_compiler_log(1, True, True, True, "warning", "warning_2"),
+            get_compiler_log(2, True, True, True, "error", "error_3"),
         ]
     )
 
     base_list = [
-        get_parsed_row("rustc::warning::unused_mut", "file_1", True),
-        get_parsed_row("rustc::error::E017", "file_2", True),
-        get_parsed_row("rustc::warning::unused_parens", "file_2", True),
-        get_parsed_row("rustc::error::E042", "file_1", True),
-        get_parsed_row("rustc::warning::unused_parens", "file_1", True),
-        get_parsed_row("rustc::error::E093", "file_2", True),
+        make_rustc_warning(1, 1, make_content(1)),
+        make_rustc_error(2, 1, make_content(2)),
+        make_rustc_warning(2, 2, make_content(2)),
+        make_rustc_error(1, 2, make_content(1)),
+        make_rustc_warning(1, 2, make_content(1)),
+        make_rustc_error(2, 3, make_content(2)),
     ]
 
     return (log_str, base_list)
@@ -54,10 +61,10 @@ def test_Compile_init():
         "\n\n  = note: try the following...",
     ],
 )
-def test_compile__process_rendered_lints(postfix, get_parsed_row):
+def test_compile__process_rendered_lints(postfix):
     compile = Compile(True, 300)
 
-    exp = get_parsed_row("tag", "file", True)["rendered"]
+    exp = make_rustc_warning(1, 1, "content").rendered
 
     before = exp + postfix
     after = compile._process_rendered_lints(before)
@@ -102,7 +109,6 @@ def test_CompileTools_init():
 def test_CompileTools_refresh_compile_lints(
     good_compiler_log_tuple,
     filter_keys,
-    filter_base_list,
     monkeypatch,
 ):
     compile_out, base_list = good_compiler_log_tuple
@@ -126,7 +132,7 @@ def test_CompileTools_refresh_compile_lints(
     assert compile_tools.res_file_base is not None
     assert compile_tools.res_file_base.res_data == filtered_list
 
-    crf = CargoResultBase(filtered_list)
+    crf = CargoResult(filtered_list)
     assert dct_str == crf.format_readable(format="file_count")
 
 
@@ -134,7 +140,6 @@ def test_CompileTools_refresh_compile_lints(
 @pytest.mark.parametrize("count", [-2, 0, 2, 4, 6, 8])
 def test_compileTools_view_compile_lints(
     good_compiler_log_tuple,
-    filter_base_list,
     offset,
     count,
     monkeypatch,
@@ -165,5 +170,5 @@ def test_compileTools_view_compile_lints(
     assert compile_tools.res_file_base is not None
     assert compile_tools.res_file_base.res_data == base_list
 
-    crf = CargoResultBase(filtered_list)
+    crf = CargoResult(filtered_list)
     assert v_dct_str == crf.format_readable(format="file_base")

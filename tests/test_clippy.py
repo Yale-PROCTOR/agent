@@ -3,39 +3,49 @@ import subprocess
 import pytest
 
 from agent.clippy import Clippy, ClippyTools
-from agent.clippy_lint_map import ClippyLintMap
-from agent.representation import CargoResultBase
+from agent.representation import CargoResult, CargoResultItemLint
+from tests.conftest import (
+    filter_base_list,
+    get_compiler_log,
+    make_clippy_lint,
+    make_content,
+    make_rustc_error,
+    make_rustc_warning,
+)
 
 
 @pytest.fixture(scope="module")
-def lint_to_group_dct():
-    return ClippyLintMap().load_lint_to_group()
+def lint_to_group_dct() -> dict:
+    return {
+        "lint_g1_1": "group_1",
+        "lint_g2_2": "group_2",
+    }
 
 
 @pytest.fixture
-def good_compiler_log_tuple(get_compiler_log, get_parsed_row) -> tuple[str, list[dict]]:
+def good_compiler_log_tuple() -> tuple[str, list[CargoResultItemLint]]:
     """
     Returns: clippy_process_output, base_list
     """
 
     log_str = "\n".join(
         [
-            get_compiler_log(True, True, "warning", "unused_mut", "file_1"),
-            get_compiler_log(True, True, "warning", "unused_parens", "file_2"),
-            get_compiler_log(True, True, "error", "E042", "file_1"),
-            get_compiler_log(True, True, "style", "clippy::cmp_null", "file_1"),
-            get_compiler_log(True, True, "style", "clippy::cmp_null", "file_2"),
-            get_compiler_log(True, True, "perf", "clippy::boxed_local", "file_2"),
+            get_compiler_log(1, True, True, True, "warning", "warning_1"),
+            get_compiler_log(2, True, True, True, "warning", "warning_2"),
+            get_compiler_log(1, True, True, True, "error", "error_1"),
+            get_compiler_log(1, True, True, True, "group_1", "clippy::lint_g1_1"),
+            get_compiler_log(2, True, True, True, "group_1", "clippy::lint_g1_1"),
+            get_compiler_log(2, True, True, True, "group_2", "clippy::lint_g2_2"),
         ]
     )
 
     base_list = [
-        get_parsed_row("rustc::warning::unused_mut", "file_1", True),
-        get_parsed_row("rustc::warning::unused_parens", "file_2", True),
-        get_parsed_row("rustc::error::E042", "file_1", True),
-        get_parsed_row("clippy::style::cmp_null", "file_1", True),
-        get_parsed_row("clippy::style::cmp_null", "file_2", True),
-        get_parsed_row("clippy::perf::boxed_local", "file_2", True),
+        make_rustc_warning(1, 1, make_content(1)),
+        make_rustc_warning(2, 2, make_content(2)),
+        make_rustc_error(1, 1, make_content(1)),
+        make_clippy_lint(1, 1, 1, make_content(1)),
+        make_clippy_lint(2, 1, 1, make_content(2)),
+        make_clippy_lint(2, 2, 2, make_content(2)),
     ]
 
     return (log_str, base_list)
@@ -59,10 +69,10 @@ def test_Clippy_init_and_lint_group_dct(lint_to_group_dct):
         "\n\n  = note: try the following...",
     ],
 )
-def test_Clippy__process_rendered_lints(postfix, lint_to_group_dct, get_parsed_row):
+def test_Clippy__process_rendered_lints(postfix, lint_to_group_dct):
     clippy = Clippy(lint_to_group_dct, 300)
 
-    exp = get_parsed_row("tag", "file", True)["rendered"]
+    exp = make_rustc_warning(1, 1, "content").rendered
 
     before = exp + postfix
     after = clippy._process_rendered_lints(before)
@@ -107,7 +117,6 @@ def test_ClippyTools_refresh_clippy_lints(
     lint_to_group_dct,
     good_compiler_log_tuple,
     filter_keys,
-    filter_base_list,
     monkeypatch,
 ):
     clippy_out, base_list = good_compiler_log_tuple
@@ -127,7 +136,7 @@ def test_ClippyTools_refresh_clippy_lints(
     assert clippy_tools.res_file_base is not None
     assert clippy_tools.res_file_base.res_data == filtered_list
 
-    crf = CargoResultBase(filtered_list)
+    crf = CargoResult(filtered_list)
     assert dct_str == crf.format_readable(format="file_count")
 
 
@@ -136,7 +145,6 @@ def test_ClippyTools_refresh_clippy_lints(
 def test_ClippyTools_view_clippy_lints(
     lint_to_group_dct,
     good_compiler_log_tuple,
-    filter_base_list,
     offset,
     count,
     monkeypatch,
@@ -153,17 +161,17 @@ def test_ClippyTools_view_clippy_lints(
     filtered_list = filter_base_list(base_list, flt_keys, offset, count)
 
     clippy_tools = ClippyTools(lint_to_group_dct, timeout)
-    v_dct_str, err = clippy_tools.view_clippy_lints(offset=offset, count=count)  # type: ignore
-    assert v_dct_str == "" and err == "Nothing to view"
+    view_str, err = clippy_tools.view_clippy_lints(offset=offset, count=count)  # type: ignore
+    assert view_str == "" and err == "Nothing to view"
 
     _, err = clippy_tools.refresh_clippy_lints()  # type: ignore
     assert not err
 
-    v_dct_str, err = clippy_tools.view_clippy_lints(offset=offset, count=count)  # type: ignore
+    view_str, err = clippy_tools.view_clippy_lints(offset=offset, count=count)  # type: ignore
 
     assert not err
     assert clippy_tools.res_file_base is not None
     assert clippy_tools.res_file_base.res_data == base_list
 
-    crf = CargoResultBase(filtered_list)
-    assert v_dct_str == crf.format_readable(format="file_base")
+    crf = CargoResult(filtered_list)
+    assert view_str == crf.format_readable(format="file_base")

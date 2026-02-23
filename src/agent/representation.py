@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from abc import abstractmethod
+from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from agent.utils import getLogger
@@ -31,21 +32,37 @@ class ToolResult:
     def format_readable(self, format: FORMAT = "base") -> str:
         raise NotImplementedError()
 
+    @abstractmethod
     def format_raw(self) -> str:
-        return json.dumps(self.res_data, indent=2)
+        raise NotImplementedError()
 
     @abstractmethod
-    def filter(
-        self,
-        keys: list[str],
-        offset: int = 0,
-        count: int = 0,
-    ) -> ToolResult:
+    def filter(self, keys: list[str], offset: int = 0, count: int = 0) -> ToolResult:
         raise NotImplementedError()
 
 
-class CargoResultBase(ToolResult):
-    def __init__(self, res_data: list[dict]):
+@dataclass(frozen=True)
+class CargoResultItem:
+    tag: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class CargoResultItemLint(CargoResultItem):
+    filename: str
+    rendered: str
+
+
+@dataclass(frozen=True)
+class CargoResultItemCCC(CargoResultItem):
+    complexity: int
+    count: int
+
+
+class CargoResult(ToolResult):
+    def __init__(self, res_data: list[CargoResultItem]):
         super().__init__(res_data)
 
     def is_successful(self, initial_result: ToolResult | None = None) -> bool:
@@ -54,7 +71,7 @@ class CargoResultBase(ToolResult):
             return True
 
         if initial_result:
-            assert isinstance(initial_result, CargoResultBase)
+            assert isinstance(initial_result, CargoResult)
 
             initial_res_count_dct = initial_result.to_count_dct()
             less_known_tags = False
@@ -88,14 +105,14 @@ class CargoResultBase(ToolResult):
         keys: list[str],
         offset: int = 0,
         count: int = 10,
-    ) -> CargoResultBase:
+    ) -> CargoResult:
         filtered_items = self.res_data
 
         if keys:
             filtered_items = []
             for item in self.res_data:
-                tag_parts = item["tag"].split("::")
-                filename = item.get("filename", "unknown")
+                tag_parts = item.tag.split("::")
+                filename = item.filename
                 searchable = set(tag_parts + [filename])
 
                 if all(k in searchable for k in keys):
@@ -106,25 +123,26 @@ class CargoResultBase(ToolResult):
         count = max(0, count)
         filtered_items = filtered_items[offset : offset + count]
 
-        return CargoResultBase(filtered_items)
+        return CargoResult(filtered_items)
 
     def to_count_dct(self, by_file: bool = False) -> dict:
         counts = {}
         for item in self.res_data:
-            tag = str(item["tag"])
-            if tag.startswith("ccc"):
+            if isinstance(item, CargoResultItemCCC):
                 continue
 
             dct = counts
-            filename = item.get("filename", "unknown")
             if by_file:
-                counts.setdefault(filename, {})
-                dct = counts[filename]
+                counts.setdefault(item.filename, {})
+                dct = counts[item.filename]
 
-            dct.setdefault(tag, 0)
-            dct[tag] += 1
+            dct.setdefault(item.tag, 0)
+            dct[item.tag] += 1
 
         return counts
+
+    def format_raw(self) -> str:
+        return json.dumps([item.to_dict() for item in self.res_data], indent=2)
 
     def format_readable(self, format: FORMAT = "base") -> str:
         if format in ["count", "file_count"]:
@@ -135,19 +153,17 @@ class CargoResultBase(ToolResult):
         if format in ["base", "file_base"]:
             items_to_print = self.res_data
             if format == "file_base":
-                items_to_print = sorted(
-                    self.res_data, key=lambda x: x.get("filename", "unknown")
-                )
+                items_to_print = sorted(self.res_data, key=lambda x: x.filename)
 
             res = ""
             idx = 1
             for idx, item in enumerate(items_to_print, 1):
-                tag = str(item["tag"])
+                tag = str(item.tag)
                 if tag.startswith("ccc"):
                     continue
 
-                content = item["rendered"]
-                filename = item.get("filename", "unknown")
+                content = item.rendered
+                filename = item.filename
                 tag_brackets = "".join([f"[{p}]" for p in tag.split("::")])
 
                 header = f"[{filename}]{tag_brackets}"
@@ -157,10 +173,26 @@ class CargoResultBase(ToolResult):
         raise ValueError(f"Unknown format: {format}")
 
 
+@dataclass(frozen=True)
+class TestsResultItem:
+    __test__ = False
+
+    tests: int = -1
+    errors: int = -1
+    failures: int = -1
+    skipped: int = -1
+    successes: int = -1
+    total: int = -1
+    incorrect_testcases: list[dict] | None = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
 class TestsResult(ToolResult):
     __test__ = False
 
-    def __init__(self, res_data: dict):
+    def __init__(self, res_data: TestsResultItem):
         super().__init__(res_data)
 
     def is_successful(self, initial_result: ToolResult | None = None) -> bool:
@@ -170,15 +202,14 @@ class TestsResult(ToolResult):
         if initial_result:
             assert isinstance(initial_result, TestsResult)
             initial_res_data = initial_result.res_data
+            assert isinstance(initial_res_data, TestsResultItem)
 
             for key in keys:
-                assert key in initial_res_data
-                exp_error_count += initial_res_data[key]
+                exp_error_count += initial_res_data.to_dict().get(key, 0)
 
         found_error_count = 0
         for key in keys:
-            assert key in self.res_data
-            found_error_count += self.res_data[key]
+            found_error_count += self.res_data.to_dict().get(key, 0)
 
         return found_error_count <= exp_error_count
 
@@ -188,5 +219,8 @@ class TestsResult(ToolResult):
     ) -> TestsResult:
         return self
 
+    def format_raw(self) -> str:
+        return json.dumps(self.res_data.to_dict(), indent=2)
+
     def format_readable(self, format: FORMAT = "base") -> str:
-        return json.dumps(self.res_data, indent=2)
+        return self.format_raw()

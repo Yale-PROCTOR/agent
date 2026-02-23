@@ -7,7 +7,12 @@ from pathlib import Path
 from strands.tools import tool
 
 from agent.clippy_lint_map import ClippyLintMap
-from agent.representation import CargoResultBase
+from agent.representation import (
+    CargoResult,
+    CargoResultItem,
+    CargoResultItemCCC,
+    CargoResultItemLint,
+)
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -54,14 +59,14 @@ class Clippy:
         self,
         out_channel: str,
         lint_to_group_dct: dict,
-    ) -> list[dict]:
+    ) -> list[CargoResultItem]:
         rendered_filename_pattern = re.compile(r"--> (.*):\d+:\d+")
         cog_comp_pattern = re.compile(
             r"^the function has a cognitive complexity of \((\d+)/0\)$"
         )
         cog_counts = {}
-        messages = []
-        seen_messages = set()
+        messages: list[CargoResultItem] = []
+        seen_items: set[CargoResultItem] = set()
 
         for line in out_channel.split("\n"):
             if not line.startswith("{"):
@@ -109,32 +114,31 @@ class Clippy:
                     cog_counts[cog_value] += 1
                 continue
 
-            entry = {}
             if kind.startswith("clippy::"):
                 lint = kind.removeprefix("clippy::")
                 group = lint_to_group_dct.get(lint, "unknown")
                 tag = f"clippy::{group}::{lint}"
-                entry = {
-                    "tag": tag,
-                    "filename": filename,
-                    "rendered": processed_rendered,
-                }
             else:
                 tag = f"rustc::{level}::{kind}"
-                entry = {
-                    "tag": tag,
-                    "filename": filename,
-                    "rendered": processed_rendered,
-                }
 
-            entry_tuple = (entry["tag"], entry["filename"], entry["rendered"])
-            if entry_tuple not in seen_messages:
-                seen_messages.add(entry_tuple)
-                messages.append(entry)
+            item = CargoResultItemLint(
+                tag=tag,
+                filename=filename,
+                rendered=processed_rendered,
+            )
+
+            if item not in seen_items:
+                seen_items.add(item)
+                messages.append(item)
 
         # Add cognitive complexity counts
         for complexity, count in cog_counts.items():
-            messages.append({"tag": "ccc::::", str(complexity): count})
+            item = CargoResultItemCCC(
+                tag="ccc::::",
+                complexity=complexity,
+                count=count,
+            )
+            messages.append(item)
 
         return messages
 
@@ -145,7 +149,7 @@ class Clippy:
         fix: bool = False,
         ccc_counts: bool = False,
         dump_cargo_logs: Path | None = None,
-    ) -> tuple[CargoResultBase, str]:
+    ) -> tuple[CargoResult, str]:
         """
         Runs clippy in the current directory, which needs to be a Rust project.
 
@@ -218,7 +222,7 @@ class Clippy:
             res_base = []
             error = str(e)
 
-        return CargoResultBase(res_base), error
+        return CargoResult(res_base), error
 
 
 class ClippyTools:

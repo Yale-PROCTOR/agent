@@ -7,7 +7,7 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 from strands.tools import tool
 
-from agent.representation import TestsResult
+from agent.representation import TestsResult, TestsResultItem
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -16,18 +16,10 @@ logger = getLogger(__name__)
 class Tests:
     __test__ = False
 
-    empty_result_dct = {
-        "errors": -1,
-        "failures": -1,
-        "skipped": -1,
-        "successes": -1,
-        "total": -1,
-    }
-
     def __init__(self, timeout: float):
         self.timeout = timeout
 
-    def _parse_xml(self, xml_path: Path, test_vectors_path: Path) -> dict[str, int]:
+    def _parse_xml(self, xml_path: Path, test_vectors_path: Path) -> TestsResultItem:
         if not xml_path.exists():
             raise FileNotFoundError(xml_path)
 
@@ -78,7 +70,7 @@ class Tests:
 
             ret_dct["incorrect_testcases"].append(test_dct)
 
-        return ret_dct
+        return TestsResultItem(**ret_dct)
 
     def run_tests(self, timeout: float | None = None) -> tuple[TestsResult, str]:
         timeout = timeout or self.timeout
@@ -89,7 +81,7 @@ class Tests:
         if script_path is None:
             msg = f"Internal error: Script not found in PATH: {script}"
             logger.error(msg)
-            return TestsResult(self.empty_result_dct), msg
+            return TestsResult(TestsResultItem()), msg
 
         test_vectors_path = "../test_vectors"
         res_xml = ".tests.xml"
@@ -103,23 +95,23 @@ class Tests:
                 capture_output=True,
                 text=True,
             )
-            res_dct = self._parse_xml(Path(res_xml), Path(test_vectors_path))
+            res_item = self._parse_xml(Path(res_xml), Path(test_vectors_path))
             error = ""
 
         except subprocess.CalledProcessError as e:
             logger.warning(f"run_tests terminated with return code: {e.returncode}")
-            res_dct = {"stdout": e.stdout}
-            error = str(e.stderr.strip())
+            res_item = TestsResultItem()
+            error = f"{e.stdout.strip()}\n{e.stderr.strip()}"
 
         except Exception as e:
             logger.error("Exception occurred during run_tests", exc_info=e)
-            res_dct = {}
+            res_item = TestsResultItem()
             error = str(e)
 
         finally:
             Path(res_xml).unlink(missing_ok=True)
 
-        return TestsResult(res_dct), error
+        return TestsResult(res_item), error
 
 
 class TestsTools:
