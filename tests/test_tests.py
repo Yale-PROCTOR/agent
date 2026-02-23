@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.representation import TestsResult
+from agent.representation import TestsResult, TestsResultItem
 from agent.tests import Tests, TestsTools
 
 
@@ -139,16 +139,19 @@ def test_Tests__parse_xml(tests, failures, errors, skipped, make_test_xml, monke
     monkeypatch.setattr(Path, "exists", lambda _: True)
 
     _tests = Tests(300)
-    dct = _tests._parse_xml(dummy_xml_path, dummy_test_vectors_path)
+    item = _tests._parse_xml(dummy_xml_path, dummy_test_vectors_path)
 
-    assert "tests" in dct and dct["tests"] == tests
-    assert "failures" in dct and dct["failures"] == failures
-    assert "errors" in dct and dct["errors"] == errors
-    assert "skipped" in dct and dct["skipped"] == skipped
+    assert item.tests == tests
+    assert item.failures == failures
+    assert item.errors == errors
+    assert item.skipped == skipped
 
-    if failures > 0:
-        assert "incorrect_testcases" in dct
-        inc_tests_list = dct["incorrect_testcases"]
+    if failures <= 0:
+        assert item.incorrect_testcases is None
+
+    elif failures > 0:
+        assert item.incorrect_testcases is not None
+        inc_tests_list = item.incorrect_testcases
 
         assert isinstance(inc_tests_list, list)
         assert len(inc_tests_list) > 0
@@ -211,4 +214,6 @@ def test_TestsTools_run_tests(
 
     dct_str, err = tt.run_tests()  # type: ignore
     assert not err
-    assert dct_str == TestsResult(json.loads(dct_str)).format_readable()
+    assert (
+        dct_str == TestsResult(TestsResultItem(**json.loads(dct_str))).format_readable()
+    )

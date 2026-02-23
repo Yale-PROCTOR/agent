@@ -6,7 +6,7 @@ from pathlib import Path
 
 from strands.tools import tool
 
-from agent.representation import CargoResult
+from agent.representation import CargoResult, CargoResultItem, CargoResultItemLint
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -29,10 +29,10 @@ class Compile:
 
         return new_msg.strip()
 
-    def _collect_lints(self, out_channel: str) -> list[dict]:
+    def _collect_lints(self, out_channel: str) -> list[CargoResultItem]:
         rendered_filename_pattern = re.compile(r"--> (.*):\d+:\d+")
-        messages = []
-        seen_messages = set()
+        items: list[CargoResultItem] = []
+        seen_items: set[CargoResultItem] = set()
 
         for line in out_channel.split("\n"):
             if not line.startswith("{"):
@@ -71,18 +71,17 @@ class Compile:
 
             processed_rendered = self._process_rendered_lints(rendered)
             tag = f"rustc::{level}::{kind}"
-            entry = {
-                "tag": tag,
-                "filename": filename,
-                "rendered": processed_rendered,
-            }
+            item = CargoResultItemLint(
+                tag=tag,
+                filename=filename,
+                rendered=processed_rendered,
+            )
 
-            entry_tuple = (entry["tag"], entry["filename"], entry["rendered"])
-            if entry_tuple not in seen_messages:
-                seen_messages.add(entry_tuple)
-                messages.append(entry)
+            if item not in seen_items:
+                seen_items.add(item)
+                items.append(item)
 
-        return messages
+        return items
 
     def run_compile(
         self,
