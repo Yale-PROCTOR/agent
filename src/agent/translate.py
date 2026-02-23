@@ -3,6 +3,7 @@ from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
 from contextlib import ExitStack
 from os import chdir, environ
 from pathlib import Path
+from queue import Queue
 from time import time
 
 from strands_tools import stop
@@ -15,7 +16,12 @@ from agent.editor import EditorTools
 from agent.git_ops import Git, GitTools
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
-from agent.representation import CargoResult, TestsResult, ToolResult
+from agent.representation import (
+    CargoResult,
+    CargoResultItemLint,
+    TestsResult,
+    ToolResult,
+)
 from agent.tests import Tests, TestsTools
 from agent.utils import getLogger
 
@@ -54,11 +60,17 @@ class Translate:
         self.tests: Tests = Tests(tool_timeout)
         self.git: Git = Git(project_dir)
 
-        self.initial_compile_result: CargoResult
-        self.initial_clippy_result: CargoResult
-        self.initial_tests_result: TestsResult
+        self.current_compile_result: CargoResult
+        self.current_clippy_result: CargoResult
+        self.current_tests_result: TestsResult
 
-    def setup(self) -> bool:
+        self.compile_queue: Queue[CargoResultItemLint] = Queue()
+        self.clippy_queue: Queue[CargoResultItemLint] = Queue()
+
+        self.solved_items: set[CargoResultItemLint] = set()
+        self.unsolved_items: set[CargoResultItemLint] = set()
+
+    def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
         if not cargo_toml.exists():
             logger.critical(f"{cargo_toml} does not exist")
@@ -69,37 +81,40 @@ class Translate:
 
         chdir(self.project_dir)
 
-        self.initial_compile_result, err = self.compile.run_compile()
+        self.current_compile_result, err = self.compile.run_compile()
         if err:
             logger.warning(f"Error during initial compile: {err}")
 
         logger.info(
-            f"Initial compile result: ({len(self.initial_compile_result.res_data)})\n"
-            + self.initial_compile_result.format_readable("file_count")
+            f"Initial compile result: ({len(self.current_compile_result.res_data)})\n"
+            + self.current_compile_result.format_readable("file_count")
         )
 
         self.clippy.rustup_add_clippy()
-        self.initial_clippy_result, err = self.clippy.run_clippy(fix=True)
+        self.current_clippy_result, err = self.clippy.run_clippy(fix=True)
         if err:
             logger.warning(f"Error during initial clippy fix: {err}")
 
-        self.initial_clippy_result.sort_by_file()
+        self.current_clippy_result.sort_by_file()
         logger.info(
-            f"Initial clippy result: ({len(self.initial_clippy_result.res_data)})\n"
-            + self.initial_clippy_result.format_readable("file_count")
+            f"Initial clippy result: ({len(self.current_clippy_result.res_data)})\n"
+            + self.current_clippy_result.format_readable("file_count")
         )
 
-        if self.initial_clippy_result.is_successful():
+        if self.current_clippy_result.is_successful():
             logger.info("Initial clippy fix resolved everything")
             return False
 
-        self.initial_tests_result, err = self.tests.run_tests()
+        self.current_tests_result, err = self.tests.run_tests()
         if err:
             logger.warning(f"Error during initial tests: {err}")
 
         logger.info(
-            "Initial tests result:\n" + self.initial_tests_result.format_readable()
+            "Initial tests result:\n" + self.current_tests_result.format_readable()
         )
+
+        self.compile_queue = self.current_compile_result.to_queue()
+        self.clippy_queue = self.current_clippy_result.to_queue()
 
         return True
 
@@ -202,12 +217,12 @@ class Translate:
             logger.info(f"Successful final {kind}")
             status_dct[key] = True
 
-    def _create_status_json(
+    def _status_check(
         self,
         status_json: Path,
         filter_keys: list[str],
         tag: str,
-    ) -> dict:
+    ) -> tuple[dict, CargoResult, CargoResult, TestsResult]:
         success_statuses = [
             "compile_lints_success",
             "clippy_lints_success",
@@ -220,26 +235,26 @@ class Translate:
             "success": False,
         }
 
-        res_base, err = self.compile.run_compile()
+        res_compile, err = self.compile.run_compile()
         self._check_and_update(
             status_dct,
-            res_base,
+            res_compile,
             err,
             "compile",
             "compile_lints_success",
             filter_keys,
-            self.initial_compile_result,
+            self.current_compile_result,
         )
 
-        res_base, err = self.clippy.run_clippy()
+        res_clippy, err = self.clippy.run_clippy()
         self._check_and_update(
             status_dct,
-            res_base,
+            res_clippy,
             err,
             "clippy",
             "clippy_lints_success",
             filter_keys,
-            self.initial_clippy_result,
+            self.current_clippy_result,
         )
 
         res_tests, err = self.tests.run_tests()
@@ -250,7 +265,7 @@ class Translate:
             "tests",
             "tests_success",
             [],
-            self.initial_tests_result,
+            self.current_tests_result,
         )
 
         success = all(status_dct[val] for val in success_statuses)
@@ -265,22 +280,31 @@ class Translate:
             fp.write(json.dumps(status_dct) + "\n")
 
         logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
-        return status_dct
+        return status_dct, res_compile, res_clippy, res_tests
 
-    def _process_tag(
-        self, filename: str, tag: str, partial_file_id: str, file_path: Path
+    def _process_item(
+        self,
+        item: CargoResultItemLint,
+        source_result: CargoResult,
     ):
+        # the item is treated as a sample of its elements
+
+        filename = item.filename
+        tag = item.tag
+
+        file_path = Path(item.filename).resolve()
+        partial_file_id = str(file_path.relative_to(self.project_dir)).replace(
+            "/", "--"
+        )
+
         file_id = f"{partial_file_id}_{tag}"
         filter_keys = tag.split("::") + [filename]
 
-        if not self.initial_clippy_result:
-            return
+        filtered_source_result = source_result.filter(filter_keys)
+        target_items = set(filtered_source_result.res_data)
 
         logger.info(
-            "Lints to process:\n"
-            + self.initial_clippy_result.filter(filter_keys).format_readable(
-                "file_count"
-            )
+            "Lints to process:\n" + filtered_source_result.format_readable("file_count")
         )
 
         prompt, tools, mcp_clients = self._get_prompt_and_tools(
@@ -319,32 +343,65 @@ class Translate:
 
         finally:
             status_json = self.status_logs_dir / f"status_{file_id}.json"
-            self._create_status_json(
+            status_dct, res_compile, res_clippy, res_tests = self._status_check(
                 status_json=status_json,
                 filter_keys=filter_keys,
                 tag=tag,
             )
+
+            if not status_dct["success"]:
+                self.unsolved_items.update(target_items)
+            else:
+                new_result_data = set(res_compile.res_data).union(res_clippy.res_data)
+
+                actually_solved = target_items - new_result_data
+                self.solved_items.update(actually_solved)
+
+                actually_failed = target_items.intersection(new_result_data)
+                self.unsolved_items.update(actually_failed)
+
+                self.current_compile_result = res_compile
+                self.compile_queue = res_compile.to_queue()
+
+                self.current_clippy_result = res_clippy
+                self.clippy_queue = res_clippy.to_queue()
+
+                self.current_tests_result = res_tests
+
             logger.info(f"Ending processing {filename} for {tag}\n")
 
-    def run(self):
-        proceed = self.setup()
-        if not proceed:
-            return
+    def _format_items(self, items: set[CargoResultItemLint]) -> str:
+        return CargoResult(list(items)).format_readable("file_count")
 
-        res_file_count_dct = self.initial_clippy_result.to_count_dct(by_file=True)
-        if not res_file_count_dct:
+    def run(self):
+        proceed = self._setup()
+        if not proceed:
             return
 
         logger.info(f"Starting {self.project_id}")
 
-        for filename, tag_dct in res_file_count_dct.items():
-            file_path = Path(filename).resolve()
-            partial_file_id = str(file_path.relative_to(self.project_dir)).replace(
-                "/", "--"
-            )
+        while not self.compile_queue.empty() or not self.clippy_queue.empty():
+            if not self.clippy_queue.empty():
+                item = self.clippy_queue.get()
+                source_result = self.current_clippy_result
+            else:
+                item = self.compile_queue.get()
+                source_result = self.current_compile_result
 
-            for tag in tag_dct:
-                self._process_tag(filename, tag, partial_file_id, file_path)
+            if not isinstance(item, CargoResultItemLint):
+                logger.warning(f"Provided non CargoResultItemLint item: {item}")
+                continue
+
+            if not source_result or not source_result.res_data:
+                continue
+
+            if item in self.solved_items or item in self.unsolved_items:
+                continue
+
+            logger.info(f"Solved items:\n{self._format_items(self.solved_items)}")
+            logger.info(f"Unsolved items:\n{self._format_items(self.unsolved_items)}")
+
+            self._process_item(item, source_result)
 
 
 def get_parser() -> ArgumentParser:
