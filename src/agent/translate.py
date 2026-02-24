@@ -3,6 +3,7 @@ from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
 from contextlib import ExitStack
 from os import chdir, environ
 from pathlib import Path
+from queue import Queue
 from time import time
 
 from strands_tools import stop
@@ -15,209 +16,184 @@ from agent.editor import EditorTools
 from agent.git_ops import Git, GitTools
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
-from agent.representation import CargoResult, TestsResult, ToolResult
+from agent.representation import (
+    CargoResult,
+    CargoResultItemLint,
+    TestsResult,
+    ToolResult,
+)
 from agent.tests import Tests, TestsTools
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
 
-def translate(
-    project_dir: Path,
-    res_dir: Path,
-    agent: BaseAgent,
-    custom_tools: list[str],
-    mcp_tools: list[str],
-    tool_timeout: float,
-    llm_timeout: float,
-    lint_to_group_dct: dict,
-    release: bool,
-):
-    project_id = project_dir.as_posix()
+class Translate:
+    def __init__(
+        self,
+        project_dir: Path,
+        res_dir: Path,
+        agent: BaseAgent,
+        custom_tools: list[str],
+        mcp_tools: list[str],
+        tool_timeout: float,
+        llm_timeout: float,
+        lint_to_group_dct: dict,
+        release: bool,
+    ):
+        self.project_dir = project_dir
+        self.project_id = project_dir.as_posix()
+        self.res_dir = res_dir
+        self.agent = agent
+        self.custom_tools = custom_tools or []
+        self.mcp_tools = mcp_tools or []
+        self.tool_timeout = tool_timeout
+        self.llm_timeout = llm_timeout
+        self.lint_to_group_dct = lint_to_group_dct
+        self.release = release
 
-    llm_file_log_dir = res_dir / "llm_response_logs"
-    llm_file_log_dir.mkdir(parents=True, exist_ok=True)
+        self.llm_file_log_dir = res_dir / "llm_response_logs"
+        self.status_logs_dir = res_dir / "status_logs"
 
-    status_logs_dir = res_dir / "status_logs"
-    status_logs_dir.mkdir(parents=True, exist_ok=True)
+        self.compile: Compile = Compile(release, tool_timeout)
+        self.clippy: Clippy = Clippy(lint_to_group_dct, tool_timeout)
+        self.tests: Tests = Tests(tool_timeout)
+        self.git: Git = Git(project_dir)
 
-    cargo_toml = project_dir / "Cargo.toml"
-    if not cargo_toml.exists():
-        logger.critical(f"{cargo_toml} does not exist")
-        return
+        self.current_compile_result: CargoResult
+        self.current_clippy_result: CargoResult
+        self.current_tests_result: TestsResult
 
-    chdir(project_dir)
+        self.compile_queue: Queue[CargoResultItemLint] = Queue()
+        self.clippy_queue: Queue[CargoResultItemLint] = Queue()
 
-    compile = Compile(release, tool_timeout)
-    initial_compile_result, err = compile.run_compile()
-    if err:
-        logger.warning(f"Error during initial compile: {err}")
+        self.solved_items: set[CargoResultItemLint] = set()
+        self.unsolved_items: set[CargoResultItemLint] = set()
 
-    logger.info(
-        "Initial compile result:\n"
-        + initial_compile_result.format_readable("file_count")
-    )
+    def _setup(self) -> bool:
+        cargo_toml = self.project_dir / "Cargo.toml"
+        if not cargo_toml.exists():
+            logger.critical(f"{cargo_toml} does not exist")
+            return False
 
-    clippy = Clippy(lint_to_group_dct, tool_timeout)
-    clippy.rustup_add_clippy()
-    initial_clippy_result, err = clippy.run_clippy(fix=True)
-    if err:
-        logger.warning(f"Error during initial clippy fix: {err}")
+        self.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
+        self.status_logs_dir.mkdir(parents=True, exist_ok=True)
 
-    logger.info(
-        "Initial clippy result:\n" + initial_clippy_result.format_readable("file_count")
-    )
+        chdir(self.project_dir)
 
-    if initial_clippy_result.is_successful():
-        logger.info("Initial clippy fix resolved everything")
-        return
+        self.current_compile_result, err = self.compile.run_compile()
+        if err:
+            logger.warning(f"Error during initial compile: {err}")
 
-    tests = Tests(tool_timeout)
-    initial_tests_result, err = tests.run_tests()
-    if err:
-        logger.warning(f"Error during initial tests: {err}")
+        logger.info(
+            f"Initial compile result: ({len(self.current_compile_result.res_data)})\n"
+            + self.current_compile_result.format_readable("file_count")
+        )
 
-    logger.info("Initial tests result:\n" + initial_tests_result.format_readable())
+        self.clippy.rustup_add_clippy()
+        self.current_clippy_result, err = self.clippy.run_clippy(fix=True)
+        if err:
+            logger.warning(f"Error during initial clippy fix: {err}")
 
-    res_file_count_dct = initial_clippy_result.to_count_dct(by_file=True)
-    logger.info(f"Starting {project_id}")
-    logger.info(f"Files to resolve: {len(res_file_count_dct)}\n")
+        self.current_clippy_result.sort_by_file()
+        logger.info(
+            f"Initial clippy result: ({len(self.current_clippy_result.res_data)})\n"
+            + self.current_clippy_result.format_readable("file_count")
+        )
 
-    for filename, tag_dct in res_file_count_dct.items():
-        file_path = Path(filename).resolve()
-        partial_file_id = str(file_path.relative_to(project_dir)).replace("/", "--")
+        if self.current_clippy_result.is_successful():
+            logger.info("Initial clippy fix resolved everything")
+            return False
 
-        for tag in tag_dct:
-            file_id = f"{partial_file_id}_{tag}"
-            filter_keys = tag.split("::") + [filename]
+        self.current_tests_result, err = self.tests.run_tests()
+        if err:
+            logger.warning(f"Error during initial tests: {err}")
 
-            logger.info(
-                "Lints to process:\n"
-                + initial_clippy_result.filter(filter_keys).format_readable(
-                    "file_count"
-                )
+        logger.info(
+            "Initial tests result:\n" + self.current_tests_result.format_readable()
+        )
+
+        self.compile_queue = self.current_compile_result.to_queue()
+        self.clippy_queue = self.current_clippy_result.to_queue()
+
+        return True
+
+    def _get_prompt_and_tools(
+        self,
+        filename: str,
+        file_path: Path,
+        filter_keys: list[str],
+    ) -> tuple[str, list, list]:
+        clippy_tools = ClippyTools(
+            self.lint_to_group_dct, self.tool_timeout, filter_keys
+        )
+        compile_tools = CompileTools(self.release, self.tool_timeout, filter_keys)
+        tests_tools = TestsTools(self.tool_timeout)
+        editor_tools = EditorTools(allowed_files=[file_path])
+        git_tools = GitTools(self.project_dir, filename)
+
+        available_tools = {
+            "refresh_compile_lints": [compile_tools.refresh_compile_lints],
+            "view_compile_lints": [compile_tools.view_compile_lints],
+            "refresh_clippy_lints": [clippy_tools.refresh_clippy_lints],
+            "view_clippy_lints": [clippy_tools.view_clippy_lints],
+            "run_tests": [tests_tools.run_tests],
+            "editor": editor_tools.get_tools(),
+            "git_tools": git_tools.get_tools(),
+            "stop": [stop],
+        }
+
+        tools = []
+        custom_tool_names = []
+        for name in self.custom_tools:
+            if name not in available_tools:
+                logger.warning(f"Provided unavailable custom tool: {name}")
+                continue
+            custom_tool_names.append(name)
+            tools.extend(available_tools[name])
+
+        prompt = create_instructions_prompt(custom_tool_names)
+
+        mcp_clients = []
+        for name in self.mcp_tools:
+            if name not in self.agent.mcp_clients:
+                logger.warning(f"Provided unavailable mcp tool: {name}")
+                continue
+            mcp_client = self.agent.mcp_clients[name]
+            mcp_clients.append(mcp_client)
+
+        return prompt, tools, mcp_clients
+
+    def _revert_changes(self):
+        logger.warning("Reverting changes...")
+        msg = self.git.git_status()
+        logger.info(f"Status before:\n{msg}")
+
+        msg = self.git.git_restore_staged(["."])
+        logger.info(f"Restoring staged changes:\n{msg}")
+
+        msg = self.git.git_restore_unstaged(["."])
+        logger.info(f"Restoring unstaged changes:\n{msg}")
+
+        msg = self.git.git_status()
+        logger.info(f"Status after:\n{msg}")
+
+    def _commit_changes(self, tag: str):
+        msg = self.git.git_status()
+        if msg != "":
+            logger.info("Committing changes...")
+            logger.info(f"Status:\n{msg}")
+            self.git.git_add(["."])
+            files = ", ".join(
+                [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
             )
+            commit_msg = f"orch: add changes for {tag}\nfiles modified: {files}"
+            msg = self.git.git_commit(commit_msg)
+            logger.info(f"{commit_msg}\n{msg}")
 
-            clippy_tools = ClippyTools(lint_to_group_dct, tool_timeout, filter_keys)
-            compile_tools = CompileTools(release, tool_timeout, filter_keys)
-            tests_tools = TestsTools(tool_timeout)
-            editor_tools = EditorTools(allowed_files=[file_path])
-            git_tools = GitTools(project_dir, filename)
-
-            available_tools = {
-                "refresh_compile_lints": [compile_tools.refresh_compile_lints],
-                "view_compile_lints": [compile_tools.view_compile_lints],
-                "refresh_clippy_lints": [clippy_tools.refresh_clippy_lints],
-                "view_clippy_lints": [clippy_tools.view_clippy_lints],
-                "run_tests": [tests_tools.run_tests],
-                "editor": editor_tools.get_tools(),
-                "git_tools": git_tools.get_tools(),
-                "stop": [stop],
-            }
-
-            tools = []
-
-            # filter custom tools
-            custom_tool_names = []
-            custom_tools = custom_tools or []
-            for name in custom_tools:
-                if name not in available_tools:
-                    logger.warning(f"Provided unavailable custom tool: {name}")
-                    continue
-
-                custom_tool_names.append(name)
-                tools.extend(available_tools[name])
-
-            prompt = create_instructions_prompt(custom_tool_names)
-
-            # filter mcp tools
-            mcp_clients = []
-            mcp_tools = mcp_tools or []
-            for name in mcp_tools:
-                if name not in agent.mcp_clients:
-                    logger.warning(f"Provided unavailable mcp tool: {name}")
-                    continue
-
-                mcp_client = agent.mcp_clients[name]
-                mcp_clients.append(mcp_client)
-
-            logger.info(f"Starting processing {filename} for {tag}")
-
-            try:
-                st = time()
-
-                with ExitStack() as stack:
-                    for mcp_client in mcp_clients:
-                        stack.enter_context(mcp_client)
-                        mcp_tool_clients = mcp_client.list_tools_sync()
-                        tools.extend(mcp_tool_clients)
-
-                    response = agent.query(
-                        prompt=prompt,
-                        tools=tools,
-                        timeout_sec=llm_timeout,
-                        temperature=0,
-                    )
-
-                took_time = time() - st
-                logger.info(f"Took time: {took_time:.2f}s")
-
-                llm_out = llm_file_log_dir / f"llm_response_{file_id}.txt"
-                with llm_out.open("wt") as fp:
-                    fp.write(f"{response.to_string()}\n\n")
-                    fp.write(f"Took time: {took_time:.2f}s\n")
-
-            except Exception as e:
-                logger.error(f"Exception found processing {project_id}", exc_info=e)
-
-            finally:
-                status_json = status_logs_dir / f"status_{file_id}.json"
-                create_status_json(
-                    model_id=agent.model_id,
-                    status_json=status_json,
-                    project_dir=project_dir,
-                    filter_keys=filter_keys,
-                    tag=tag,
-                    compile=compile,
-                    initial_compile_result=initial_compile_result,
-                    clippy=clippy,
-                    initial_clippy_result=initial_clippy_result,
-                    tests=tests,
-                    initial_tests_result=initial_tests_result,
-                )
-                logger.info(f"Ending processing {filename} for {tag}\n")
-
-    logger.info(f"Ending {project_id}\n")
-
-
-def create_status_json(
-    model_id: str,
-    status_json: Path,
-    project_dir: Path,
-    filter_keys: list[str],
-    tag: str,
-    compile: Compile,
-    initial_compile_result: CargoResult,
-    clippy: Clippy,
-    initial_clippy_result: CargoResult,
-    tests: Tests,
-    initial_tests_result: TestsResult,
-) -> dict:
-    success_statuses = [
-        "compile_lints_success",
-        "clippy_lints_success",
-        "tests_success",
-    ]
-
-    status_dct = {
-        "model_id": model_id,
-        **dict.fromkeys(success_statuses, False),
-        "success": False,
-    }
-
-    git = Git(project_dir)
-
-    def check_and_update(
+    def _check_and_update(
+        self,
+        status_dct: dict,
         res_common: ToolResult,
         err: str,
         kind: str,
@@ -241,72 +217,191 @@ def create_status_json(
             logger.info(f"Successful final {kind}")
             status_dct[key] = True
 
-    res_base, err = compile.run_compile()
-    check_and_update(
-        res_base,
-        err,
-        "compile",
-        "compile_lints_success",
-        filter_keys,
-        initial_compile_result,
-    )
+    def _status_check(
+        self,
+        status_json: Path,
+        filter_keys: list[str],
+        tag: str,
+    ) -> tuple[dict, CargoResult, CargoResult, TestsResult]:
+        success_statuses = [
+            "compile_lints_success",
+            "clippy_lints_success",
+            "tests_success",
+        ]
 
-    res_base, err = clippy.run_clippy()
-    check_and_update(
-        res_base,
-        err,
-        "clippy",
-        "clippy_lints_success",
-        filter_keys,
-        initial_clippy_result,
-    )
+        status_dct = {
+            "model_id": self.agent.model_id,
+            **dict.fromkeys(success_statuses, False),
+            "success": False,
+        }
 
-    res_tests, err = tests.run_tests()
-    check_and_update(
-        res_tests,
-        err,
-        "tests",
-        "tests_success",
-        [],
-        initial_tests_result,
-    )
+        res_compile, err = self.compile.run_compile()
+        self._check_and_update(
+            status_dct,
+            res_compile,
+            err,
+            "compile",
+            "compile_lints_success",
+            filter_keys,
+            self.current_compile_result,
+        )
 
-    success = all(status_dct[val] for val in success_statuses)
-    status_dct["success"] = success
+        res_clippy, err = self.clippy.run_clippy()
+        self._check_and_update(
+            status_dct,
+            res_clippy,
+            err,
+            "clippy",
+            "clippy_lints_success",
+            filter_keys,
+            self.current_clippy_result,
+        )
 
-    if not success:
-        logger.warning("Reverting changes...")
+        res_tests, err = self.tests.run_tests()
+        self._check_and_update(
+            status_dct,
+            res_tests,
+            err,
+            "tests",
+            "tests_success",
+            [],
+            self.current_tests_result,
+        )
 
-        msg = git.git_status()
-        logger.info(f"Status before:\n{msg}")
+        success = all(status_dct[val] for val in success_statuses)
+        status_dct["success"] = success
 
-        msg = git.git_restore_staged(["."])
-        logger.info(f"Restoring staged changes:\n{msg}")
+        if not success:
+            self._revert_changes()
+        else:
+            self._commit_changes(tag)
 
-        msg = git.git_restore_unstaged(["."])
-        logger.info(f"Restoring unstaged changes:\n{msg}")
+        with status_json.open("wt") as fp:
+            fp.write(json.dumps(status_dct) + "\n")
 
-        msg = git.git_status()
-        logger.info(f"Status after:\n{msg}")
+        logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
+        return status_dct, res_compile, res_clippy, res_tests
 
-    else:
-        msg = git.git_status()
-        if msg != "":
-            logger.info("Committing changes...")
-            logger.info(f"Status:\n{msg}")
-            git.git_add(["."])
-            files = ", ".join(
-                [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
+    def _process_item(
+        self,
+        item: CargoResultItemLint,
+        source_result: CargoResult,
+    ):
+        # the item is treated as a sample for its filter_keys
+
+        filename = item.filename
+        tag = item.tag
+
+        file_path = Path(item.filename).resolve()
+        partial_file_id = str(file_path.relative_to(self.project_dir)).replace(
+            "/", "--"
+        )
+
+        file_id = f"{partial_file_id}_{tag}"
+        filter_keys = tag.split("::") + [filename]
+
+        filtered_source_result = source_result.filter(filter_keys)
+        target_items = set(filtered_source_result.res_data)
+
+        logger.info(
+            "Lints to process:\n" + filtered_source_result.format_readable("file_count")
+        )
+
+        prompt, tools, mcp_clients = self._get_prompt_and_tools(
+            filename,
+            file_path,
+            filter_keys,
+        )
+
+        logger.info(f"Starting processing {filename} for {tag}")
+
+        try:
+            st = time()
+            with ExitStack() as stack:
+                for mcp_client in mcp_clients:
+                    stack.enter_context(mcp_client)
+                    mcp_tool_clients = mcp_client.list_tools_sync()
+                    tools.extend(mcp_tool_clients)
+
+                response = self.agent.query(
+                    prompt=prompt,
+                    tools=tools,
+                    timeout_sec=self.llm_timeout,
+                    temperature=0,
+                )
+
+            took_time = time() - st
+            logger.info(f"Took time: {took_time:.2f}s")
+
+            llm_out = self.llm_file_log_dir / f"llm_response_{file_id}.txt"
+            with llm_out.open("wt") as fp:
+                fp.write(f"{response.to_string()}\n\n")
+                fp.write(f"Took time: {took_time:.2f}s\n")
+
+        except Exception as e:
+            logger.error(f"Exception found processing {self.project_id}", exc_info=e)
+
+        finally:
+            status_json = self.status_logs_dir / f"status_{file_id}.json"
+            status_dct, res_compile, res_clippy, res_tests = self._status_check(
+                status_json=status_json,
+                filter_keys=filter_keys,
+                tag=tag,
             )
-            commit_msg = f"orch: add changes for {tag}\nfiles modified: {files}"
-            msg = git.git_commit(commit_msg)
-            logger.info(f"{commit_msg}\n{msg}")
 
-    with status_json.open("wt") as fp:
-        fp.write(json.dumps(status_dct) + "\n")
+            if not status_dct["success"]:
+                self.unsolved_items.update(target_items)
+            else:
+                new_result_data = set(res_compile.res_data).union(res_clippy.res_data)
 
-    logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
-    return status_dct
+                solved = target_items - new_result_data
+                self.solved_items.update(solved)
+
+                failed = target_items.intersection(new_result_data)
+                self.unsolved_items.update(failed)
+
+                self.current_compile_result = res_compile
+                self.compile_queue = res_compile.to_queue()
+
+                self.current_clippy_result = res_clippy
+                self.clippy_queue = res_clippy.to_queue()
+
+                self.current_tests_result = res_tests
+
+            logger.info(f"Ending processing {filename} for {tag}\n")
+
+    def _format_items(self, items: set[CargoResultItemLint]) -> str:
+        return CargoResult(list(items)).format_readable("file_count")
+
+    def run(self):
+        proceed = self._setup()
+        if not proceed:
+            return
+
+        logger.info(f"Starting {self.project_id}")
+
+        while not self.compile_queue.empty() or not self.clippy_queue.empty():
+            if not self.clippy_queue.empty():
+                item = self.clippy_queue.get()
+                source_result = self.current_clippy_result
+            else:
+                item = self.compile_queue.get()
+                source_result = self.current_compile_result
+
+            if not isinstance(item, CargoResultItemLint):
+                logger.warning(f"Provided non CargoResultItemLint item: {item}")
+                continue
+
+            if not source_result or not source_result.res_data:
+                continue
+
+            if item in self.solved_items or item in self.unsolved_items:
+                continue
+
+            logger.info(f"Solved items:\n{self._format_items(self.solved_items)}")
+            logger.info(f"Unsolved items:\n{self._format_items(self.unsolved_items)}")
+
+            self._process_item(item, source_result)
 
 
 def get_parser() -> ArgumentParser:
@@ -454,7 +549,7 @@ def main(args: Namespace | None = None):
 
     st = time()
 
-    translate(
+    Translate(
         project_dir=project_dir,
         res_dir=res_dir,
         agent=agent,
@@ -464,7 +559,7 @@ def main(args: Namespace | None = None):
         llm_timeout=llm_timeout,
         lint_to_group_dct=lint_to_group_dct,
         release=release,
-    )
+    ).run()
 
     logger.info(f"Total time: {time() - st:.2f}s")
 
