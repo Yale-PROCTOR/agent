@@ -287,7 +287,7 @@ class Translate:
         item: CargoResultItemLint,
         source_result: CargoResult,
     ):
-        # the item is treated as a sample of its elements
+        # the item is treated as a sample for its filter_keys
 
         filename = item.filename
         tag = item.tag
@@ -354,11 +354,11 @@ class Translate:
             else:
                 new_result_data = set(res_compile.res_data).union(res_clippy.res_data)
 
-                actually_solved = target_items - new_result_data
-                self.solved_items.update(actually_solved)
+                solved = target_items - new_result_data
+                self.solved_items.update(solved)
 
-                actually_failed = target_items.intersection(new_result_data)
-                self.unsolved_items.update(actually_failed)
+                failed = target_items.intersection(new_result_data)
+                self.unsolved_items.update(failed)
 
                 self.current_compile_result = res_compile
                 self.compile_queue = res_compile.to_queue()
