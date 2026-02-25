@@ -67,11 +67,16 @@ postfix=""
 agent_host="local_openai"
 model_id="Qwen/Qwen3-Coder-30B-A3B-Instruct"
 tool_call_parser="qwen3_coder"
+max_model_len="262144"
+gpu_mem_util="0.9"
 
 run_in_apptainer "${common_root_dir}" \
     uv run main translation \
     "${project_dirs[@]}" \
     --postfix "${postfix}" \
     --agent_host "${agent_host}" \
-    --tool_call_parser "${tool_call_parser}" \
-    --model_id "${model_id}"
+    --model_id "${model_id}" \
+    --vllm_args \
+    --tool-call-parser "${tool_call_parser}" \
+    --max-model-len "${max_model_len}" \
+    --gpu-memory-utilization "${gpu_mem_util}"
