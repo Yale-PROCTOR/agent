@@ -64,9 +64,8 @@ class Git:
 
 
 class GitTools:
-    def __init__(self, project_dir: Path, filename: str):
+    def __init__(self, project_dir: Path):
         self.gitc = Git(project_dir)
-        self.filename = filename
 
     git_tools_prompt = """\
     >> git tools <<
@@ -103,9 +102,9 @@ class GitTools:
         return self.gitc.git_log()
 
     @tool
-    def git_add(self) -> str:
-        """Adds the current file to the staging area"""
-        return self.gitc.git_add([self.filename])
+    def git_add(self, files: list[str]) -> str:
+        """Adds the provided files to the staging area"""
+        return self.gitc.git_add(files)
 
     @tool
     def git_diff_unstaged(self) -> str:
@@ -113,14 +112,14 @@ class GitTools:
         return self.gitc.git_diff_unstaged()
 
     @tool
-    def git_restore_staged(self) -> str:
-        """Restores the current file only if it is staged"""
-        return self.gitc.git_restore_staged([self.filename])
+    def git_restore_staged(self, files: list[str]) -> str:
+        """Restores the provided files only if they are staged"""
+        return self.gitc.git_restore_staged(files)
 
     @tool
-    def git_restore_unstaged(self) -> str:
-        """Restores the current file only if it is not staged yet"""
-        return self.gitc.git_restore_unstaged([self.filename])
+    def git_restore_unstaged(self, files: list[str]) -> str:
+        """Restores the provided files only if they are not staged yet"""
+        return self.gitc.git_restore_unstaged(files)
 
     @tool
     def git_commit(self, message: str) -> str:
