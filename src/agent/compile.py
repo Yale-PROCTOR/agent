@@ -159,12 +159,8 @@ class CompileTools:
     - Use the `refresh_compile_lints` tool to find the remaining rustc warnings
     and errors that need to be resolved. The goal is to resolve all of them.
 
-    - Most times, the rustc issues are the same reported using the clippy tools,
-    because they both use `rustc` internally. Thus, there is no need to use the
-    `refresh_compile_lints` excessively.
-
-    - However, it is important in the end always to invoke the `refresh_compile_lints`
-    one last time to verify that there are no other errors left."""
+    - Clippy also runs rustc internally, so you rarely need this, unless it shows
+    something that clippy does not."""
 
     view_compile_lints_prompt = """\
     >> view_compile_lints <<
@@ -174,11 +170,10 @@ class CompileTools:
 
     - Use the `offset` and `count` parameters to explore as many as possible.
 
-    - Pay attention to the possible rustc error messages that might arise due
-    to the proposed changes. The final code should be compiled successfully.
-
-    - Use these only for the elements in `refresh_compile_lints`, not for the
-    ones in `refresh_clippy_lints`."""
+    - This tool only views the state captured by the **last**
+    `refresh_compile_lints` call. If you have made edits, you must call
+    `refresh_compile_lints` again before viewing to see the updated compilation
+    state."""
 
     @tool
     def refresh_compile_lints(self) -> tuple[str, str]:

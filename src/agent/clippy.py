@@ -242,10 +242,7 @@ class ClippyTools:
     - Use the `refresh_clippy_lints` tool in order to find the remaining lints that
     need to be resolved. The goal is to resolve all of them.
 
-    - In the end, always invoke the `refresh_clippy_lints` one last time, in order
-    to verify that there are no other errors or lints left to be resolved.
-    This tool is **always right**, and you **must** follow its output. If it finds
-    lints and errors, then these exist and should be resolved."""
+    - If it finds lints and errors, then these exist and should be resolved."""
 
     view_clippy_lints_prompt = """\
     >> view_clippy_lints <<
@@ -255,12 +252,9 @@ class ClippyTools:
 
     - Use the `offset` and `count` parameters to explore as many lints as possible.
 
-    - Pay attention to the possible rustc error messages
-    that might arise due to the proposed changes. The final code should
-    be compiled successfully.
-
-    - Use these only for the elements in `refresh_clippy_lints`, not for the
-    ones in `refresh_compile_lints`."""
+    - This tool only views the state captured by the **last**
+    `refresh_clippy_lints` call. If you have made edits, you must call
+    `refresh_clippy_lints` again before viewing to see the updated lints state."""
 
     @tool
     def refresh_clippy_lints(self) -> tuple[str, str]:

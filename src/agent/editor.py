@@ -377,8 +377,11 @@ class EditorTools:
     arguments to the editor tools should be relative, like `src/main.rs` or
     `./src/main.rs`.
 
-    - Try to conserve context and use the `editor_view` tool wisely focusing on
-    specific useful `view_range`s.
+    - CRITICAL: Do NOT load entire files. Use `editor_view` ONLY with specific,
+    narrow `view_range`s (e.g., viewing 10-20 lines around the error).
+
+    - Do NOT use `editor_view` to verify your edits after making them. Use
+    `git_diff_unstaged` instead.
 
     - To add missing safety documentation use only the `insert_fun_doc` command.
     Given the function signature and the doc comment, it will automatically insert

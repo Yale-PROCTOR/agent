@@ -71,13 +71,15 @@ class GitTools:
     git_tools_prompt = """\
     >> git tools <<
 
-    - You can use the available git tools to inspect the current state of
-    your changes. The `git_diff_unstaged` tool is very useful for checking your
-    changes concisely.
+    - You must use `git_diff_unstaged` to inspect the exact changes you have made
+    after editing files. This is much faster and cleaner than reloading the file
+    with the editor tools. Rely on this diff to verify your changes are correct
+    before deciding you are finished with an item.
 
-    - If you need to revert any changes, you **should** use the `git_restore_unstaged`
-    tool to revert all your current modifications. The files to be reverted can be
-    shown using the `git_status` tool."""
+    - In case you need to revert your changes, use the `git_restore_unstaged`.
+    Be careful, however, that this will revert all your unstaged changes and you
+    will have to redo them.
+    """
 
     def get_tools(self) -> list[Any]:
         return [
