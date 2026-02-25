@@ -129,7 +129,7 @@ class Translate:
         )
         compile_tools = CompileTools(self.release, self.tool_timeout, filter_keys)
         tests_tools = TestsTools(self.tool_timeout)
-        editor_tools = EditorTools(allowed_files=[file_path])
+        editor_tools = EditorTools(allowed_dirs=[self.project_dir])
         git_tools = GitTools(self.project_dir, filename)
 
         available_tools = {
