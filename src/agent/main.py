@@ -4,6 +4,7 @@ import socket
 import subprocess
 import time
 from argparse import (
+    REMAINDER,
     ArgumentDefaultsHelpFormatter,
     ArgumentParser,
     Namespace,
@@ -46,10 +47,8 @@ class VLLM:
     def start(
         self,
         model_id: str,
-        tool_call_parser: str,
+        vllm_args: list[str],
         port: int | None = None,
-        gpu_mem_util: float = 0.9,
-        max_model_len: int = 262144,
     ) -> str | None:
         host = "localhost"
 
@@ -74,15 +73,7 @@ class VLLM:
             host,
             "--port",
             f"{port}",
-            "--gpu-memory-utilization",
-            f"{gpu_mem_util}",
-            "--max-model-len",
-            f"{max_model_len}",
-            "--enable-auto-tool-choice",
-            "--tool-call-parser",
-            tool_call_parser,
-            "--enable-chunked-prefill",
-            "--enable-prefix-caching",
+            *vllm_args,
             model_id,
         ]
 
@@ -202,12 +193,15 @@ class Translation:
         vllm = None
 
         if args.agent_host == "local_openai":
-            if not args.tool_call_parser:
-                logger.critical("--tool_call_parser is required for local_openai")
+            if "--tool-call-parser" not in args.vllm_args:
+                logger.critical(
+                    "required for local_openai: --vllm_args --tool-call-parser <name>"
+                )
                 return
 
             vllm = VLLM()
-            base_url = vllm.start(model_id, args.tool_call_parser)
+            all_vllm_args = args.default_vllm_args + args.vllm_args
+            base_url = vllm.start(model_id, all_vllm_args)
             if not base_url:
                 return
 
@@ -411,8 +405,22 @@ def get_parser() -> ArgumentParser:
         help="agent host type",
     )
     parser_trans.add_argument(
-        "--tool_call_parser",
-        help="[local_openai|required] the tool_call_parser for vLLM",
+        "--default_vllm_args",
+        nargs="*",
+        default=[
+            "--enable-auto-tool-choice",
+            "--enable-chunked-prefill",
+            "--enable-prefix-caching",
+            "--async-scheduling",
+        ],
+        help="default arguments passed to vLLM in addition to --vllm_args",
+    )
+    parser_trans.add_argument(
+        "--vllm_args",
+        dest="vllm_args",
+        nargs=REMAINDER,
+        default=[],
+        help="all arguments after --vllm_args are passed to vLLM",
     )
 
     # unsafety

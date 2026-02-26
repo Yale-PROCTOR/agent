@@ -64,7 +64,7 @@ fi
 STRANDS_PATCH=strands.patch
 script="
     uv venv \${VLLM_VENV} &&
-        uv pip install vllm --torch-backend=auto --python \${VLLM_VENV}
+        uv pip install vllm torch-c-dlpack-ext --torch-backend=auto --python \${VLLM_VENV}
 
     PROJ_VENV=\${VENVS_DIR}/proj_venv
     echo \${PROJ_VENV}
