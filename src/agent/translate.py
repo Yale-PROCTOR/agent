@@ -41,8 +41,8 @@ class Translate:
         lint_to_group_dct: dict,
         release: bool,
     ):
-        self.project_dir = project_dir
         self.project_id = project_dir.as_posix()
+        self.project_dir = project_dir.resolve()
         self.res_dir = res_dir
         self.agent = agent
         self.custom_tools = custom_tools or []
@@ -278,6 +278,7 @@ class Translate:
 
         with status_json.open("wt") as fp:
             fp.write(json.dumps(status_dct) + "\n")
+            logger.info(f"Status stored in {status_json}")
 
         logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
         return status_dct, res_compile, res_clippy, res_tests
@@ -315,33 +316,39 @@ class Translate:
 
         logger.info(f"Starting processing {filename} for {tag}")
 
+        st = time()
+        response_str = "No response"
         try:
-            st = time()
             with ExitStack() as stack:
                 for mcp_client in mcp_clients:
                     stack.enter_context(mcp_client)
                     mcp_tool_clients = mcp_client.list_tools_sync()
                     tools.extend(mcp_tool_clients)
 
-                response = self.agent.query(
+                response_str = self.agent.query(
                     prompt=prompt,
                     tools=tools,
                     timeout_sec=self.llm_timeout,
                     temperature=0,
-                )
+                ).to_string()
 
-            took_time = time() - st
-            logger.info(f"Took time: {took_time:.2f}s")
-
-            llm_out = self.llm_file_log_dir / f"llm_response_{file_id}.txt"
-            with llm_out.open("wt") as fp:
-                fp.write(f"{response.to_string()}\n\n")
-                fp.write(f"Took time: {took_time:.2f}s\n")
+        except RuntimeError as e:
+            # do not log the traceback for the runtime error
+            logger.error(f"RuntimeError found processing {self.project_id}: {e}")
 
         except Exception as e:
             logger.error(f"Exception found processing {self.project_id}", exc_info=e)
 
         finally:
+            took_time = time() - st
+            logger.info(f"Took time: {took_time:.2f}s")
+
+            llm_out = self.llm_file_log_dir / f"llm_response_{file_id}.txt"
+            with llm_out.open("wt") as fp:
+                fp.write(f"{response_str}\n\n")
+                fp.write(f"Took time: {took_time:.2f}s\n")
+                logger.info(f"LLM response stored in {llm_out}")
+
             status_json = self.status_logs_dir / f"status_{file_id}.json"
             status_dct, res_compile, res_clippy, res_tests = self._status_check(
                 status_json=status_json,
@@ -420,8 +427,8 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--res_dir",
         type=Path,
-        default=Path("./results"),
-        help="the results directory",
+        required=True,
+        help="the results directory; e.g. <project_dir>/llm",
     )
 
     parser.add_argument(
