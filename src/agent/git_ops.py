@@ -64,20 +64,21 @@ class Git:
 
 
 class GitTools:
-    def __init__(self, project_dir: Path, filename: str):
+    def __init__(self, project_dir: Path):
         self.gitc = Git(project_dir)
-        self.filename = filename
 
     git_tools_prompt = """\
     >> git tools <<
 
-    - You can use the available git tools to inspect the current state of
-    your changes. The `git_diff_unstaged` tool is very useful for checking your
-    changes concisely.
+    - You must use `git_diff_unstaged` to inspect the exact changes you have made
+    after editing files. This is much faster and cleaner than reloading the file
+    with the editor tools. Rely on this diff to verify your changes are correct
+    before deciding you are finished with an item.
 
-    - If you need to revert any changes, you **should** use the `git_restore_unstaged`
-    tool to revert all your current modifications. The files to be reverted can be
-    shown using the `git_status` tool."""
+    - In case you need to revert your changes, use the `git_restore_unstaged`.
+    Be careful, however, that this will revert all your unstaged changes and you
+    will have to redo them.
+    """
 
     def get_tools(self) -> list[Any]:
         return [
@@ -101,9 +102,9 @@ class GitTools:
         return self.gitc.git_log()
 
     @tool
-    def git_add(self) -> str:
-        """Adds the current file to the staging area"""
-        return self.gitc.git_add([self.filename])
+    def git_add(self, files: list[str]) -> str:
+        """Adds the provided files to the staging area"""
+        return self.gitc.git_add(files)
 
     @tool
     def git_diff_unstaged(self) -> str:
@@ -111,14 +112,14 @@ class GitTools:
         return self.gitc.git_diff_unstaged()
 
     @tool
-    def git_restore_staged(self) -> str:
-        """Restores the current file only if it is staged"""
-        return self.gitc.git_restore_staged([self.filename])
+    def git_restore_staged(self, files: list[str]) -> str:
+        """Restores the provided files only if they are staged"""
+        return self.gitc.git_restore_staged(files)
 
     @tool
-    def git_restore_unstaged(self) -> str:
-        """Restores the current file only if it is not staged yet"""
-        return self.gitc.git_restore_unstaged([self.filename])
+    def git_restore_unstaged(self, files: list[str]) -> str:
+        """Restores the provided files only if they are not staged yet"""
+        return self.gitc.git_restore_unstaged(files)
 
     @tool
     def git_commit(self, message: str) -> str:

@@ -11,7 +11,8 @@ SYSTEM_PROMPT = """\
 You are an expert in analyzing Rust code and improving its idiomaticity.
 The Clippy tool is responsible for providing the necessary lints that need
 to be resolved. Your role is to try to resolve as many clippy lints as
-possible by rewriting only the necessary parts of the source code."""
+possible by rewriting only the necessary parts of the source code.
+Make minimal, precise changes, and preserve the original functionality."""
 
 
 TOOL_USAGE_PROMPT_TEMPLATE = """\
@@ -25,9 +26,35 @@ You can call them as many times as you want. Specific notes about the tools foll
 
 INSTRUCTION_PROMPT_TEMPLATE = """\
 <instructions>
-The current working directory contains a Rust project that doesn't
-conform to clippy lints. You should try to resolve all the lints
-that clippy provides, improving the idiomaticity of the Rust code.
+The current working directory contains a Rust project that doesn't conform to clippy
+lints. You should try to resolve the lints that clippy and rustc provide,
+improving the idiomaticity of the Rust code.
+
+Follow this execution plan to avoid excessive tool calls:
+
+1. **Information Gathering**:
+   - Use `view_clippy_lints` or `view_compile_lints` to identify the
+     exact file, line number, and error message.
+   - Use `editor_view` with a **narrow `view_range`** to read only the
+     specific lines of code that need fixing. Do NOT load the entire file.
+
+2. **Targeted Editing**:
+   - Apply your changes using the editor tools (e.g. `editor_str_replace`,
+     `editor_pattern_replace`, `editor_insert`).
+   - You can batch multiple edits together if you are confident in your plan.
+   - **It is PROHIBITED** to use #[allow(clippy::.)] directives, it is better to
+     stop your turn than use them to circumvent lints.
+
+3. **Inspection and Verification**:
+   - Do NOT use `editor_view` to verify your edits.
+   - Instead, use `git_diff_unstaged` to quickly inspect exactly what
+     changes you have made.
+   - You can run `refresh_compile_lints` or `refresh_clippy_lints` to verify
+     your edits if you are unsure they fix the issue or if they might
+     introduce new errors.
+   - Otherwise, if you are confident in your changes, you do NOT need to
+     re-run the linters or tests. The orchestrator will automatically
+     verify your work and commit successful changes once your turn is complete.
 </instructions>
 
 {tool_usage_prompt}
