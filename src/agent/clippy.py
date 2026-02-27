@@ -266,7 +266,9 @@ class ClippyTools:
         By default, clippy uses the Rust compiler to compile the project,
         which means that rustc errors are included in the output as well.
 
-        Note: To view specific lints use the `view_clippy_lints`.
+        Note: To view any item from this output - including rustc errors -
+        always use `view_clippy_lints`, never `view_compile_lints`.
+        `view_compile_lints` only shows state from `refresh_compile_lints`.
 
         Returns:
             A tuple of two strings:

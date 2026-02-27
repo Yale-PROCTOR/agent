@@ -34,8 +34,12 @@ improving the idiomaticity of the Rust code.
 Follow this execution plan to avoid excessive tool calls:
 
 1. **Information Gathering**:
-   - Use `view_clippy_lints` or `view_compile_lints` to identify the
-     exact file, line number, and error message.
+   - Use `refresh_clippy_lints` then `view_clippy_lints` to identify lints
+     and errors. Use `refresh_compile_lints` then `view_compile_lints` for
+     pure compiler output. **Always pair each `refresh_*` with its matching
+     `view_*` - never use `view_compile_lints` to inspect items from
+     `refresh_clippy_lints` or vice-versa**, even if the output contains
+     rustc errors (clippy always includes rustc errors in its own output).
    - Use `editor_view` with a **narrow `view_range`** to read only the
      specific lines of code that need fixing. Do NOT load the entire file.
 
