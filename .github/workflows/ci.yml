@@ -38,5 +38,8 @@ jobs:
       - name: Type check (ty)
         run: uv run ty check src evaluation tests
 
-      - name: Run Tests (pytest)
-        run: uv run pytest tests -l -m ""
+      - name: Run Quick Tests (pytest)
+        run: uv run pytest tests -m "not slow" -lvvv
+
+      - name: Run Slow Tests (pytest)
+        run: uv run pytest tests -m "slow" -lvvv --log-cli-level DEBUG
