@@ -39,19 +39,12 @@ Follow this execution plan to avoid excessive tool calls:
    - Use `editor_view` with a **narrow `view_range`** to read only the
      specific lines of code that need fixing. Do NOT load the entire file.
 
-2. **Cross-file Navigation (LSP - if available)**:
-   - When a lint references a symbol that is **defined in another file**,
-     use `get_definition` or `get_type_definition` instead of opening
-     that file with `editor_view`.
-   - Use `get_hover` to inspect a function or type signature without
-     loading the full file into context.
-   - Use `get_document_symbols` to get a high-level map of a file's
-     symbols (functions, structs, traits, etc.) before deciding which
-     lines to read.
-   - Use `get_references` to find all call sites of a symbol when the
-     fix must be applied in multiple places.
-   - **Prefer LSP tools over `editor_view`** for any lookup that does
-     not require surrounding context lines.
+2. **Cross-file Navigation and Code Understanding (LSP)**:
+   *(Available only when rust-analyzer tools are listed in the tool usage notes below.)*
+   When available, prefer LSP tools over `editor_view` for any lookup that does not
+   require surrounding context lines. See the **rust-analyzer LSP tools** section
+   below for the full decision tree. If no LSP tools are listed, use `editor_view`
+   for cross-file lookups.
 
 3. **Targeted Editing**:
    - Apply your changes using the editor tools (e.g. `editor_str_replace`,

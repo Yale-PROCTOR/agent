@@ -1011,22 +1011,30 @@ rust_analyzer_mcp_prompt = """\
 
 ### When to use LSP tools instead of `editor_view`
 
-- A lint names a symbol defined in **another file** ->
-  use `get_definition` or `get_type_definition` to jump to
-  the definition without opening the file.
+LSP tools are faster and cheaper than `editor_view` for any lookup that
+does not require surrounding context lines -- use them first.
 
-- You need a function's signature or return type ->
-  use `get_hover`; it returns the full type signature and rustdoc in one call.
+Finding definitions and types:
+- Symbol defined in another file -> `get_definition` or `get_type_definition`
+- Full type signature / rustdoc of a function or type -> `get_hover`
+- Structural map of an unfamiliar file -> `get_document_symbols`
+- Don't know which file a symbol lives in -> `workspace_symbol`
 
-- You need a structural overview of an unfamiliar file ->
-  use `get_document_symbols` to see all top-level names and their line ranges
-  before deciding which lines to read.
+Understanding call structure:
+- All call sites of a function (must fix each one) -> `get_references`
+- Who calls a function (impact before refactoring) ->
+  `get_call_hierarchy` with `direction="incoming"`
+- What a function calls (understanding dependencies) ->
+  `get_call_hierarchy` with `direction="outgoing"`
 
-- A rename or fix must be applied at every call site ->
-  use `get_references` to find every location, then edit each one.
+Understanding types at a specific location:
+- Parameter signature at a call site -> `get_signature_help`
+- Inferred types of `let` bindings / chained expressions -> `get_inlay_hints`
+- All `impl` blocks for a trait or struct -> `get_implementations`
 
-- **Rule of thumb**: prefer LSP tools over `editor_view` for any lookup that
-  does not require surrounding source lines for context.
+Applying rust-analyzer's own fixes:
+- Check `get_code_actions` first; if a relevant action exists, apply it
+  with `apply_code_action` before writing edits manually.
 
 ### Conventions (apply to all LSP tools)
 
