@@ -198,7 +198,19 @@ class BaseAgent:
                     ],
                 )
             )
-        )
+        ),
+        "rust_analyzer": MCPClient(
+            lambda: stdio_client(
+                StdioServerParameters(
+                    command="python",
+                    args=[
+                        "-m",
+                        "agent.rust_analyzer_mcp",
+                        "path",
+                    ],
+                )
+            )
+        ),
     }
 
     available_tool_names = list(custom_tool_prompts.keys()) + ["stop"]
