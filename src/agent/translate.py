@@ -159,7 +159,7 @@ class Translate:
             if name not in self.agent.mcp_clients:
                 logger.warning(f"Provided unavailable mcp tool: {name}")
                 continue
-            mcp_client = self.agent.mcp_clients[name]
+            mcp_client = self.agent.mcp_clients[name](self.project_dir)
             mcp_clients.append(mcp_client)
 
         return prompt, tools, mcp_clients
@@ -322,8 +322,7 @@ class Translate:
             with ExitStack() as stack:
                 for mcp_client in mcp_clients:
                     stack.enter_context(mcp_client)
-                    mcp_tool_clients = mcp_client.list_tools_sync()
-                    tools.extend(mcp_tool_clients)
+                    tools.extend(mcp_client.list_tools_sync())
 
                 response_str = self.agent.query(
                     prompt=prompt,
@@ -472,7 +471,7 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--mcp_tools",
         nargs="*",
-        default=[],
+        default=["rust_analyzer_mcp"],
         choices=list(BaseAgent.mcp_clients.keys()),
         help="specify which mcp tools to use, ",
     )

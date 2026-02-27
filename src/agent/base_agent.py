@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from os import environ
 from typing import Any
 
 from mcp import StdioServerParameters, stdio_client
@@ -188,7 +189,7 @@ class AgentResponse:
 
 class BaseAgent:
     mcp_clients = {
-        "sequential_thinking": MCPClient(
+        "sequential_thinking": lambda _: MCPClient(
             lambda: stdio_client(
                 StdioServerParameters(
                     command="npx",
@@ -199,15 +200,18 @@ class BaseAgent:
                 )
             )
         ),
-        "rust_analyzer": MCPClient(
+        "rust_analyzer_mcp": lambda workspace_path: MCPClient(
             lambda: stdio_client(
                 StdioServerParameters(
-                    command="python",
+                    command="uv",
                     args=[
+                        "run",
+                        "python",
                         "-m",
                         "agent.rust_analyzer_mcp",
-                        "path",
+                        str(workspace_path),
                     ],
+                    env=dict(environ),
                 )
             )
         ),
