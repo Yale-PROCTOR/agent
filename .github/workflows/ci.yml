@@ -24,6 +24,11 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
+      - name: Install Rust and rust-analyzer
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: "rust-analyzer"
+
       - name: Lint check (ruff)
         run: uv run ruff check src evaluation tests
 
@@ -34,4 +39,4 @@ jobs:
         run: uv run ty check src evaluation tests
 
       - name: Run Tests (pytest)
-        run: uv run pytest tests -l
+        run: uv run pytest tests -l -m ""
