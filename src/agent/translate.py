@@ -70,6 +70,8 @@ class Translate:
         self.solved_items: set[CargoResultItemLint] = set()
         self.unsolved_items: set[CargoResultItemLint] = set()
 
+        self._mcp_tool_fns: list = []
+
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
         if not cargo_toml.exists():
@@ -123,7 +125,7 @@ class Translate:
         filename: str,
         file_path: Path,
         filter_keys: list[str],
-    ) -> tuple[str, list, list]:
+    ) -> tuple[str, list]:
         clippy_tools = ClippyTools(
             self.lint_to_group_dct, self.tool_timeout, filter_keys
         )
@@ -154,15 +156,10 @@ class Translate:
 
         prompt = create_instructions_prompt(custom_tool_names)
 
-        mcp_clients = []
-        for name in self.mcp_tools:
-            if name not in self.agent.mcp_clients:
-                logger.warning(f"Provided unavailable mcp tool: {name}")
-                continue
-            mcp_client = self.agent.mcp_clients[name](self.project_dir)
-            mcp_clients.append(mcp_client)
+        # MCP tools are already resolved
+        tools.extend(self._mcp_tool_fns)
 
-        return prompt, tools, mcp_clients
+        return prompt, tools
 
     def _revert_changes(self):
         logger.warning("Reverting changes...")
@@ -308,7 +305,7 @@ class Translate:
             "Lints to process:\n" + filtered_source_result.format_readable("file_count")
         )
 
-        prompt, tools, mcp_clients = self._get_prompt_and_tools(
+        prompt, tools = self._get_prompt_and_tools(
             filename,
             file_path,
             filter_keys,
@@ -319,17 +316,12 @@ class Translate:
         st = time()
         response_str = "No response"
         try:
-            with ExitStack() as stack:
-                for mcp_client in mcp_clients:
-                    stack.enter_context(mcp_client)
-                    tools.extend(mcp_client.list_tools_sync())
-
-                response_str = self.agent.query(
-                    prompt=prompt,
-                    tools=tools,
-                    timeout_sec=self.llm_timeout,
-                    temperature=0,
-                ).to_string()
+            response_str = self.agent.query(
+                prompt=prompt,
+                tools=tools,
+                timeout_sec=self.llm_timeout,
+                temperature=0,
+            ).to_string()
 
         except RuntimeError as e:
             # do not log the traceback for the runtime error
@@ -377,7 +369,7 @@ class Translate:
             logger.info(f"Ending processing {filename} for {tag}\n")
 
     def _format_items(self, items: set[CargoResultItemLint]) -> str:
-        return CargoResult(list(items)).format_readable("file_count")
+        return CargoResult(list(items)).format_readable("count")
 
     def run(self):
         proceed = self._setup()
@@ -386,28 +378,45 @@ class Translate:
 
         logger.info(f"Starting {self.project_id}")
 
-        while not self.compile_queue.empty() or not self.clippy_queue.empty():
-            if not self.clippy_queue.empty():
-                item = self.clippy_queue.get()
-                source_result = self.current_clippy_result
-            else:
-                item = self.compile_queue.get()
-                source_result = self.current_compile_result
+        with ExitStack() as stack:
+            for name in self.mcp_tools:
+                if name not in self.agent.mcp_clients:
+                    logger.warning(f"Provided unavailable mcp tool: {name}")
+                    continue
 
-            if not isinstance(item, CargoResultItemLint):
-                logger.warning(f"Provided non CargoResultItemLint item: {item}")
-                continue
+                client = self.agent.mcp_clients[name](self.project_dir)
+                stack.enter_context(client)
+                self._mcp_tool_fns.extend(client.list_tools_sync())
+                logger.info(f"MCP client '{name}' started and tools loaded")
 
-            if not source_result or not source_result.res_data:
-                continue
+            while not self.compile_queue.empty() or not self.clippy_queue.empty():
+                if not self.clippy_queue.empty():
+                    item = self.clippy_queue.get()
+                    source_result = self.current_clippy_result
+                else:
+                    item = self.compile_queue.get()
+                    source_result = self.current_compile_result
 
-            if item in self.solved_items or item in self.unsolved_items:
-                continue
+                if not isinstance(item, CargoResultItemLint):
+                    logger.warning(f"Provided non CargoResultItemLint item: {item}")
+                    continue
 
-            logger.info(f"Solved items:\n{self._format_items(self.solved_items)}")
-            logger.info(f"Unsolved items:\n{self._format_items(self.unsolved_items)}")
+                if not source_result or not source_result.res_data:
+                    continue
 
-            self._process_item(item, source_result)
+                if item in self.solved_items or item in self.unsolved_items:
+                    continue
+
+                logger.info(
+                    f"Solved items ({len(self.solved_items)}):\n"
+                    f"{self._format_items(self.solved_items)}"
+                )
+                logger.info(
+                    f"Unsolved items ({len(self.unsolved_items)}):\n"
+                    f"{self._format_items(self.unsolved_items)}"
+                )
+
+                self._process_item(item, source_result)
 
 
 def get_parser() -> ArgumentParser:
