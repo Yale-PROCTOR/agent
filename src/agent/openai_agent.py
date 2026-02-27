@@ -41,6 +41,14 @@ class OpenAIAgent(BaseAgent):
             "api_key": self.api_key,
         }
 
+        params.update(
+            {
+                "extra_body": {
+                    "chat_template_kwargs": {"enable_thinking": False},
+                }
+            }
+        )
+
         model = OpenAIModel(
             client_args=model_config,
             model_id=self.model_id,
