@@ -1,15 +1,40 @@
+from __future__ import annotations
+
 from typing import Any
 
 from func_timeout import FunctionTimedOut, func_timeout
-from strands.agent import Agent, AgentResult
-from strands.models.openai import OpenAIModel
+from openhands.sdk import (
+    LLM,
+    Agent,
+    LocalConversation,
+    MessageEvent,
+    ToolDefinition,
+)
+from pydantic import ConfigDict, Field
 
 from agent.base_agent import AgentResponse, BaseAgent
-from agent.conversation_manager import CustomSlidingWindowConversationManager
-from agent.prompts import SYSTEM_PROMPT
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
+
+
+class _CustomAgent(Agent):
+    """Agent subclass that injects a pre-built list of ToolDefinitions at
+    initialization time."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    extra_tools: list[ToolDefinition] = Field(default_factory=list)
+
+    def _initialize(self, state: Any) -> None:
+        super()._initialize(state)
+        for tool in self.extra_tools:
+            if tool.name not in self._tools:
+                self._tools[tool.name] = tool
+            else:
+                logger.warning(
+                    f"Tool '{tool.name}' already registered; skipping duplicate."
+                )
 
 
 class OpenAIAgent(BaseAgent):
@@ -30,65 +55,69 @@ class OpenAIAgent(BaseAgent):
     def query(
         self,
         prompt: str,
-        tools: list[Any] | None = None,
+        tools: list[ToolDefinition] | None = None,
         timeout_sec: float | None = None,
         **params,
     ) -> AgentResponse:
         tools = tools or []
 
-        model_config = {
-            "base_url": self.base_url,
-            "api_key": self.api_key,
+        litellm_extra_body: dict[str, Any] = {
+            "chat_template_kwargs": {"enable_thinking": False},
         }
 
-        params.update(
-            {
-                "extra_body": {
-                    "chat_template_kwargs": {"enable_thinking": False},
-                }
-            }
+        llm = LLM(
+            model=self.model_id,
+            base_url=self.base_url,
+            api_key=self.api_key,
+            temperature=params.pop("temperature", 0),
+            timeout=int(timeout_sec) if timeout_sec is not None else None,
+            litellm_extra_body=litellm_extra_body,
         )
 
-        model = OpenAIModel(
-            client_args=model_config,
-            model_id=self.model_id,
-            params=params,
+        agent = _CustomAgent(
+            llm=llm,
+            system_prompt_kwargs={"llm_security_analyzer": False},
+            extra_tools=tools,
         )
 
-        conversation_manager = CustomSlidingWindowConversationManager()
-        agent = Agent(
-            model=model,
-            system_prompt=SYSTEM_PROMPT,
-            tools=tools,
-            callback_handler=None,
-            conversation_manager=conversation_manager,
+        conv = LocalConversation(
+            agent=agent,
+            workspace=".",
+            persistence_dir=None,
         )
+        conv.send_message(prompt)
 
-        def query_agent(prompt):
-            return agent(prompt)
-
-        def get_messages(agent):
-            return conversation_manager.removed_messages + agent.messages
+        exception: Exception | None = None
 
         try:
-            agent_result = func_timeout(
-                timeout=timeout_sec,
-                func=query_agent,
-                args=(prompt,),
-            )
-            assert isinstance(agent_result, AgentResult)
+            if timeout_sec is not None:
+                func_timeout(timeout_sec, conv.run)
+            else:
+                conv.run()
+            stop_reason = conv.state.execution_status.value
 
-            return AgentResponse(
-                agent_result=agent_result,
-                session_messages=get_messages(agent),
-                agent_name=self.name,
-            )
+        except FunctionTimedOut:
+            logger.error(f"Timeout ({timeout_sec}s) exceeded for {self.name}")
+            stop_reason = "timeout"
 
-        except (Exception, FunctionTimedOut) as e:
+        except Exception as e:
             logger.error(f"Exception during {self.name} query", exc_info=e)
+            exception = e
+            stop_reason = f"error: {e}"
+
+        message_events = [
+            event for event in conv.state.events if isinstance(event, MessageEvent)
+        ]
+
+        if not message_events and exception is not None:
             return AgentResponse.create_partial_response(
-                content=str(e),
-                partial_session_messages=get_messages(agent),
-                partial_metrics=agent.event_loop_metrics,
+                content=str(exception),
                 agent_name=self.name,
             )
+
+        return AgentResponse(
+            events=message_events,
+            stats=conv.conversation_stats,
+            stop_reason=stop_reason,
+            agent_name=self.name,
+        )
