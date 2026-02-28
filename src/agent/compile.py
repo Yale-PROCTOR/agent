@@ -1,15 +1,30 @@
+from __future__ import annotations
+
 import argparse
 import json
 import re
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from strands.tools import tool
+from openhands.sdk import (
+    Action,
+    Observation,
+    TextContent,
+    ToolDefinition,
+    get_logger,
+    register_tool,
+)
+from openhands.sdk.tool import ToolExecutor
+from pydantic import ConfigDict, Field
 
 from agent.representation import CargoResult, CargoResultItem, CargoResultItemLint
-from agent.utils import getLogger
 
-logger = getLogger(__name__)
+if TYPE_CHECKING:
+    from openhands.sdk.conversation.state import ConversationState
+
+logger = get_logger(__name__)
 
 
 class Compile:
@@ -142,7 +157,129 @@ class Compile:
         return CargoResult(res_base), error
 
 
-class CompileTools:
+_REFRESH_DESCRIPTION = """\
+Run cargo build on the current Rust project to find remaining compilation errors.
+
+Use this tool to check for remaining compilation warnings and errors. Clippy
+also runs rustc internally, so you rarely need this unless it shows something
+that clippy does not.
+
+Note: To view specific lints use `view_compile_lints`.
+
+Returns a tuple (counts_summary, error_message) where:
+  - counts_summary: total counts of rustc errors and warnings grouped by file.
+  - error_message: non-empty string if the cargo build invocation itself failed.
+"""
+
+
+class RefreshCompileLintsAction(Action):
+    """Input schema for the refresh_compile_lints tool. No parameters needed."""
+
+
+class RefreshCompileLintsObservation(Observation):
+    """Output schema for the refresh_compile_lints tool."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", frozen=True, arbitrary_types_allowed=True
+    )
+
+    result: CargoResult = Field(
+        description="class containing rustc warnings and errors",
+        default_factory=lambda: CargoResult([]),
+    )
+    error: str = Field(
+        description="optional error messages during cargo build execution",
+        default="",
+    )
+
+    @property
+    def to_llm_content(self) -> Sequence[TextContent]:
+        text = str((self.result.format_readable(format="file_count"), self.error))
+        return [TextContent(text=text)]
+
+
+class RefreshCompileLintsTool(
+    ToolDefinition[RefreshCompileLintsAction, RefreshCompileLintsObservation]
+):
+    @classmethod
+    def create(
+        cls,
+        executor: CompileExecutor,
+    ) -> Sequence[RefreshCompileLintsTool]:
+        return [
+            cls(
+                description=_REFRESH_DESCRIPTION,
+                action_type=RefreshCompileLintsAction,
+                observation_type=RefreshCompileLintsObservation,
+                executor=executor,
+            )
+        ]
+
+
+_VIEW_DESCRIPTION = """\
+View the lints captured by the last `refresh_compile_lints` call.
+
+You can paginate with `offset` and `count`. To see updated lints after editing
+code, call `refresh_compile_lints` first.
+
+Returns a tuple (lints_text, error_message) where:
+  - lints_text: numbered, tagged lint messages in the format
+      [filename][rustc][level][code]
+    with the file path and line numbers for easy navigation.
+  - error_message: non-empty string if there is nothing to view.
+"""
+
+
+class ViewCompileLintsAction(Action):
+    """Input schema for the view_compile_lints tool."""
+
+    offset: int = Field(default=0, description="Offset of starting element")
+    count: int = Field(default=10, description="Number of elements after offset")
+
+
+class ViewCompileLintsObservation(Observation):
+    """Output schema for the view_compile_lints tool."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", frozen=True, arbitrary_types_allowed=True
+    )
+
+    result: CargoResult = Field(
+        description="class containing rustc warnings and errors",
+        default_factory=lambda: CargoResult([]),
+    )
+    error: str = Field(
+        description="optional error messages",
+        default="",
+    )
+
+    @property
+    def to_llm_content(self) -> Sequence[TextContent]:
+        text = str((self.result.format_readable(format="file_base"), self.error))
+        return [TextContent(text=text)]
+
+
+class ViewCompileLintsTool(
+    ToolDefinition[ViewCompileLintsAction, ViewCompileLintsObservation]
+):
+    @classmethod
+    def create(
+        cls,
+        executor: CompileExecutor,
+    ) -> Sequence[ViewCompileLintsTool]:
+        return [
+            cls(
+                description=_VIEW_DESCRIPTION,
+                action_type=ViewCompileLintsAction,
+                observation_type=ViewCompileLintsObservation,
+                executor=executor,
+            )
+        ]
+
+
+class CompileExecutor(ToolExecutor):
+    """Stateful executor shared by RefreshCompileLintsTool and ViewCompileLintsTool."""
+
     def __init__(
         self,
         release: bool,
@@ -150,86 +287,63 @@ class CompileTools:
         filter_keys: list[str] | None = None,
     ):
         self.compile = Compile(release, timeout)
-        self.filter_keys = filter_keys or []
-        self.res_file_base = None
+        self.filter_keys: list[str] = filter_keys or []
+        self.filtered_result: CargoResult | None = None
 
-    refresh_compile_lints_prompt = """\
-    >> refresh_compile_lints <<
-
-    - Use the `refresh_compile_lints` tool to find the remaining rustc warnings
-    and errors that need to be resolved. The goal is to resolve all of them.
-
-    - Clippy also runs rustc internally, so you rarely need this, unless it shows
-    something that clippy does not."""
-
-    view_compile_lints_prompt = """\
-    >> view_compile_lints <<
-
-    - Use the `view_compile_lints` tool to focus on specific category and see the
-    actual warnings and errors.
-
-    - Use the `offset` and `count` parameters to explore as many as possible.
-
-    - This tool only views the state captured by the **last**
-    `refresh_compile_lints` call. If you have made edits, you must call
-    `refresh_compile_lints` again before viewing to see the updated compilation
-    state."""
-
-    @tool
-    def refresh_compile_lints(self) -> tuple[str, str]:
-        """
-        Run cargo build on the current Rust project.
-
-        Use this tool to check for remaining compilation warnings and errors.
-
-        Note: To view specific lints use the `view_compile_lints`.
-
-        Returns:
-            A tuple of two strings:
-                1) The total counts of rustc error messages.
-
-                2) An optional error message indicating that the compile
-                invocation went wrong. If it is present, it provides useful
-                information about the error.
-        """
-        res_base, err_base = self.compile.run_compile()
-        res_filtered = res_base.filter(self.filter_keys)
-        self.res_file_base = res_filtered
-
-        return res_filtered.format_readable(format="file_count"), err_base
-
-    @tool
-    def view_compile_lints(
+    def __call__(
         self,
-        offset: int = 0,
-        count: int = 10,
-    ) -> tuple[str, str]:
-        """
-        View the underlying compiler lints.
+        action: RefreshCompileLintsAction | ViewCompileLintsAction,
+        conversation: Any = None,
+    ) -> RefreshCompileLintsObservation | ViewCompileLintsObservation:
 
-        You can limit the result starting from `offset` up to `count` elements.
-        Use this tool to render specific compilation errors and warnings.
+        if isinstance(action, RefreshCompileLintsAction):
+            return self._refresh()
 
-        Note: To refresh the lints use the `refresh_compile_lints`.
+        if isinstance(action, ViewCompileLintsAction):
+            return self._view(action.offset, action.count)
 
-        Returns:
-            A tuple of two strings:
-                1) The corresponding rustc error messages.
-                The messages are numbered and tagged in the following format:
-                    [filename][rustc][level][code]
-                They also contain the specific file and lines that you can
-                use to focus on the specific code fragments.
+        msg = f"Unexpected action type: {type(action)}"
+        raise TypeError(msg)
 
-                2) An optional error message indicating that the compile
-                invocation went wrong. If it is present, it provides useful
-                information about the error.
-        """
-        if not self.res_file_base:
-            return "", "Nothing to view"
+    def _refresh(self) -> RefreshCompileLintsObservation:
+        result, error = self.compile.run_compile()
+        self.filtered_result = result.filter(self.filter_keys)
 
-        flt_keys = []
-        flt_res_file_base = self.res_file_base.filter(flt_keys, offset, count)
-        return flt_res_file_base.format_readable(format="file_base"), ""
+        return RefreshCompileLintsObservation(
+            result=self.filtered_result,
+            error=error,
+            is_error=bool(error),
+        )
+
+    def _view(self, offset: int, count: int) -> ViewCompileLintsObservation:
+        if not self.filtered_result:
+            return ViewCompileLintsObservation(
+                error="Nothing to view",
+                is_error=True,
+            )
+
+        result = self.filtered_result.filter([], offset, count)
+        return ViewCompileLintsObservation(result=result)
+
+
+class CompileToolSet(ToolDefinition):
+    @classmethod
+    def create(
+        cls,
+        conv_state: ConversationState | None = None,
+        *,
+        release: bool,
+        timeout: float,
+        filter_keys: list[str] | None = None,
+    ) -> Sequence[ToolDefinition]:
+        executor = CompileExecutor(release, timeout, filter_keys)
+        return [
+            *RefreshCompileLintsTool.create(executor),
+            *ViewCompileLintsTool.create(executor),
+        ]
+
+
+register_tool("CompileToolSet", CompileToolSet)
 
 
 def get_parser():
