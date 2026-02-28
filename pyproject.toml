@@ -9,6 +9,7 @@ dependencies = [
     "func-timeout>=4.3.5",
     "gitpython>=3.1.46",
     "lxml>=6.0.2",
+    "mcp>=1.0.0",
     "strands-agents-tools>=0.2.19",
     "strands-agents[openai]>=1.23.0",
     "tabulate>=0.9.0",
@@ -19,6 +20,7 @@ main = "agent.main:main"
 translate = "agent.translate:main"
 clippy = "agent.clippy:main"
 compile = "agent.compile:main"
+rust_analyzer_mcp = "agent.rust_analyzer_mcp:main"
 
 
 [build-system]
@@ -29,6 +31,7 @@ build-backend = "uv_build"
 dev = [
     "pre-commit>=4.5.1",
     "pytest>=9.0.2",
+    "pytest-asyncio>=0.25.0",
     "pytest-cov>=7.0.0",
     "ruff>=0.15.0",
     "ty>=0.0.17",
@@ -50,6 +53,16 @@ select = [
     "SIM",      # Common simplification rules
     "TID",      # Some good import practices
     "PTH",      # Use pathlib instead of os.path
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+addopts= ["-m", "not slow"]
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
 ]
 
 [tool.ty.rules]

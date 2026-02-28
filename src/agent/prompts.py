@@ -2,6 +2,7 @@ from agent.clippy import ClippyTools
 from agent.compile import CompileTools
 from agent.editor import EditorTools
 from agent.git_ops import GitTools
+from agent.rust_analyzer_mcp import rust_analyzer_mcp_prompt
 from agent.tests import TestsTools
 from agent.utils import getLogger
 
@@ -33,19 +34,30 @@ improving the idiomaticity of the Rust code.
 Follow this execution plan to avoid excessive tool calls:
 
 1. **Information Gathering**:
-   - Use `view_clippy_lints` or `view_compile_lints` to identify the
-     exact file, line number, and error message.
+   - Use `refresh_clippy_lints` then `view_clippy_lints` to identify lints
+     and errors. Use `refresh_compile_lints` then `view_compile_lints` for
+     pure compiler output. **Always pair each `refresh_*` with its matching
+     `view_*` - never use `view_compile_lints` to inspect items from
+     `refresh_clippy_lints` or vice-versa**, even if the output contains
+     rustc errors (clippy always includes rustc errors in its own output).
    - Use `editor_view` with a **narrow `view_range`** to read only the
      specific lines of code that need fixing. Do NOT load the entire file.
 
-2. **Targeted Editing**:
+2. **Cross-file Navigation and Code Understanding (LSP)**:
+   *(Available only when rust-analyzer tools are listed in the tool usage notes below.)*
+   When available, prefer LSP tools over `editor_view` for any lookup that does not
+   require surrounding context lines. See the **rust-analyzer LSP tools** section
+   below for the full decision tree. If no LSP tools are listed, use `editor_view`
+   for cross-file lookups.
+
+3. **Targeted Editing**:
    - Apply your changes using the editor tools (e.g. `editor_str_replace`,
      `editor_pattern_replace`, `editor_insert`).
    - You can batch multiple edits together if you are confident in your plan.
    - **It is PROHIBITED** to use #[allow(clippy::.)] directives, it is better to
      stop your turn than use them to circumvent lints.
 
-3. **Inspection and Verification**:
+4. **Inspection and Verification**:
    - Do NOT use `editor_view` to verify your edits.
    - Instead, use `git_diff_unstaged` to quickly inspect exactly what
      changes you have made.
@@ -73,6 +85,7 @@ custom_tool_prompts = {
     "run_tests": TestsTools.run_tests_prompt,
     "git_tools": GitTools.git_tools_prompt,
     "editor": EditorTools.editor_prompt,
+    "rust_analyzer_mcp": rust_analyzer_mcp_prompt,
 }
 
 

@@ -41,8 +41,8 @@ class Translate:
         lint_to_group_dct: dict,
         release: bool,
     ):
-        self.project_dir = project_dir
         self.project_id = project_dir.as_posix()
+        self.project_dir = project_dir.resolve()
         self.res_dir = res_dir
         self.agent = agent
         self.custom_tools = custom_tools or []
@@ -69,6 +69,8 @@ class Translate:
 
         self.solved_items: set[CargoResultItemLint] = set()
         self.unsolved_items: set[CargoResultItemLint] = set()
+
+        self._mcp_tool_fns: list = []
 
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
@@ -123,7 +125,7 @@ class Translate:
         filename: str,
         file_path: Path,
         filter_keys: list[str],
-    ) -> tuple[str, list, list]:
+    ) -> tuple[str, list]:
         clippy_tools = ClippyTools(
             self.lint_to_group_dct, self.tool_timeout, filter_keys
         )
@@ -154,15 +156,10 @@ class Translate:
 
         prompt = create_instructions_prompt(custom_tool_names)
 
-        mcp_clients = []
-        for name in self.mcp_tools:
-            if name not in self.agent.mcp_clients:
-                logger.warning(f"Provided unavailable mcp tool: {name}")
-                continue
-            mcp_client = self.agent.mcp_clients[name]
-            mcp_clients.append(mcp_client)
+        # MCP tools are already resolved
+        tools.extend(self._mcp_tool_fns)
 
-        return prompt, tools, mcp_clients
+        return prompt, tools
 
     def _revert_changes(self):
         logger.warning("Reverting changes...")
@@ -278,6 +275,7 @@ class Translate:
 
         with status_json.open("wt") as fp:
             fp.write(json.dumps(status_dct) + "\n")
+            logger.info(f"Status stored in {status_json}")
 
         logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
         return status_dct, res_compile, res_clippy, res_tests
@@ -307,7 +305,7 @@ class Translate:
             "Lints to process:\n" + filtered_source_result.format_readable("file_count")
         )
 
-        prompt, tools, mcp_clients = self._get_prompt_and_tools(
+        prompt, tools = self._get_prompt_and_tools(
             filename,
             file_path,
             filter_keys,
@@ -315,33 +313,33 @@ class Translate:
 
         logger.info(f"Starting processing {filename} for {tag}")
 
+        st = time()
+        response_str = "No response"
         try:
-            st = time()
-            with ExitStack() as stack:
-                for mcp_client in mcp_clients:
-                    stack.enter_context(mcp_client)
-                    mcp_tool_clients = mcp_client.list_tools_sync()
-                    tools.extend(mcp_tool_clients)
+            response_str = self.agent.query(
+                prompt=prompt,
+                tools=tools,
+                timeout_sec=self.llm_timeout,
+                temperature=0,
+            ).to_string()
 
-                response = self.agent.query(
-                    prompt=prompt,
-                    tools=tools,
-                    timeout_sec=self.llm_timeout,
-                    temperature=0,
-                )
-
-            took_time = time() - st
-            logger.info(f"Took time: {took_time:.2f}s")
-
-            llm_out = self.llm_file_log_dir / f"llm_response_{file_id}.txt"
-            with llm_out.open("wt") as fp:
-                fp.write(f"{response.to_string()}\n\n")
-                fp.write(f"Took time: {took_time:.2f}s\n")
+        except RuntimeError as e:
+            # do not log the traceback for the runtime error
+            logger.error(f"RuntimeError found processing {self.project_id}: {e}")
 
         except Exception as e:
             logger.error(f"Exception found processing {self.project_id}", exc_info=e)
 
         finally:
+            took_time = time() - st
+            logger.info(f"Took time: {took_time:.2f}s")
+
+            llm_out = self.llm_file_log_dir / f"llm_response_{file_id}.txt"
+            with llm_out.open("wt") as fp:
+                fp.write(f"{response_str}\n\n")
+                fp.write(f"Took time: {took_time:.2f}s\n")
+                logger.info(f"LLM response stored in {llm_out}")
+
             status_json = self.status_logs_dir / f"status_{file_id}.json"
             status_dct, res_compile, res_clippy, res_tests = self._status_check(
                 status_json=status_json,
@@ -371,7 +369,7 @@ class Translate:
             logger.info(f"Ending processing {filename} for {tag}\n")
 
     def _format_items(self, items: set[CargoResultItemLint]) -> str:
-        return CargoResult(list(items)).format_readable("file_count")
+        return CargoResult(list(items)).format_readable("count")
 
     def run(self):
         proceed = self._setup()
@@ -380,28 +378,45 @@ class Translate:
 
         logger.info(f"Starting {self.project_id}")
 
-        while not self.compile_queue.empty() or not self.clippy_queue.empty():
-            if not self.clippy_queue.empty():
-                item = self.clippy_queue.get()
-                source_result = self.current_clippy_result
-            else:
-                item = self.compile_queue.get()
-                source_result = self.current_compile_result
+        with ExitStack() as stack:
+            for name in self.mcp_tools:
+                if name not in self.agent.mcp_clients:
+                    logger.warning(f"Provided unavailable mcp tool: {name}")
+                    continue
 
-            if not isinstance(item, CargoResultItemLint):
-                logger.warning(f"Provided non CargoResultItemLint item: {item}")
-                continue
+                client = self.agent.mcp_clients[name](self.project_dir)
+                stack.enter_context(client)
+                self._mcp_tool_fns.extend(client.list_tools_sync())
+                logger.info(f"MCP client '{name}' started and tools loaded")
 
-            if not source_result or not source_result.res_data:
-                continue
+            while not self.compile_queue.empty() or not self.clippy_queue.empty():
+                if not self.clippy_queue.empty():
+                    item = self.clippy_queue.get()
+                    source_result = self.current_clippy_result
+                else:
+                    item = self.compile_queue.get()
+                    source_result = self.current_compile_result
 
-            if item in self.solved_items or item in self.unsolved_items:
-                continue
+                if not isinstance(item, CargoResultItemLint):
+                    logger.warning(f"Provided non CargoResultItemLint item: {item}")
+                    continue
 
-            logger.info(f"Solved items:\n{self._format_items(self.solved_items)}")
-            logger.info(f"Unsolved items:\n{self._format_items(self.unsolved_items)}")
+                if not source_result or not source_result.res_data:
+                    continue
 
-            self._process_item(item, source_result)
+                if item in self.solved_items or item in self.unsolved_items:
+                    continue
+
+                logger.info(
+                    f"Solved items ({len(self.solved_items)}):\n"
+                    f"{self._format_items(self.solved_items)}"
+                )
+                logger.info(
+                    f"Unsolved items ({len(self.unsolved_items)}):\n"
+                    f"{self._format_items(self.unsolved_items)}"
+                )
+
+                self._process_item(item, source_result)
 
 
 def get_parser() -> ArgumentParser:
@@ -420,8 +435,8 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--res_dir",
         type=Path,
-        default=Path("./results"),
-        help="the results directory",
+        required=True,
+        help="the results directory; e.g. <project_dir>/llm",
     )
 
     parser.add_argument(
@@ -465,7 +480,7 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--mcp_tools",
         nargs="*",
-        default=[],
+        default=["rust_analyzer_mcp"],
         choices=list(BaseAgent.mcp_clients.keys()),
         help="specify which mcp tools to use, ",
     )

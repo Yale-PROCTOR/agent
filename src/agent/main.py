@@ -155,6 +155,7 @@ def get_project_dir(
 class Translation:
     ignore_required_translate_pairs = [
         ("--project_dir", "none"),
+        ("--res_dir", "none"),
         ("--agent_type", "openai"),
     ]
 
