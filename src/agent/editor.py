@@ -1,13 +1,9 @@
-"""Adapted from strands_tools.editor"""
-
 import functools
 import os
 import re
 import shutil
 from pathlib import Path
 from typing import Any
-
-from strands.tools import tool
 
 
 class Editor:
@@ -399,7 +395,6 @@ class EditorTools:
             # self.editor_undo_edit,
         ]
 
-    @tool
     def editor_view(self, path: str, view_range: tuple[int, int] | None = None) -> dict:
         """Editor tool to view files and directories.
 
@@ -427,7 +422,6 @@ class EditorTools:
             view_range=view_range,
         )
 
-    @tool
     def editor_str_replace(
         self,
         path: str,
@@ -460,7 +454,6 @@ class EditorTools:
             new_str=new_str,
         )
 
-    @tool
     def editor_pattern_replace(
         self,
         path: str,
@@ -493,7 +486,6 @@ class EditorTools:
             new_str=new_str,
         )
 
-    @tool
     def editor_insert(
         self,
         path: str,
@@ -543,7 +535,6 @@ class EditorTools:
             fuzzy=fuzzy,
         )
 
-    @tool
     def editor_insert_fun_doc(self, path: str, fun_sig: str, doc_str: str) -> dict:
         """Editor tool to insert function documentation comment.
 
@@ -575,7 +566,6 @@ class EditorTools:
             doc_str=doc_str,
         )
 
-    @tool
     def editor_find_line(
         self,
         path: str,
@@ -605,7 +595,6 @@ class EditorTools:
             fuzzy=fuzzy,
         )
 
-    @tool
     def editor_undo_edit(self, path: str) -> dict:
         """Editor tool to revert the last changes.
 
