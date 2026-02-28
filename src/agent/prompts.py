@@ -1,9 +1,5 @@
-from agent.clippy import ClippyTools
-from agent.compile import CompileTools
-from agent.editor import EditorTools
-from agent.git_ops import GitTools
+from agent.git_ops import _GIT_TOOLS_PROMPT
 from agent.rust_analyzer_mcp import rust_analyzer_mcp_prompt
-from agent.tests import TestsTools
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -19,7 +15,7 @@ Make minimal, precise changes, and preserve the original functionality."""
 TOOL_USAGE_PROMPT_TEMPLATE = """\
 <tool_usage>
 You are given a series of tools, which you need to use for your repair.
-You can call them as many times as you want. Specific notes about the tools follow:
+You can call them as many times as you want. Specific notes about some tools follow:
 
 {tool_prompts}
 
@@ -77,14 +73,8 @@ You **MUST NOT** modify the code in any other way you are not instructed to.
 </instructions>"""
 
 
-custom_tool_prompts = {
-    "refresh_compile_lints": CompileTools.refresh_compile_lints_prompt,
-    "view_compile_lints": CompileTools.view_compile_lints_prompt,
-    "refresh_clippy_lints": ClippyTools.refresh_clippy_lints_prompt,
-    "view_clippy_lints": ClippyTools.view_clippy_lints_prompt,
-    "run_tests": TestsTools.run_tests_prompt,
-    "git_tools": GitTools.git_tools_prompt,
-    "editor": EditorTools.editor_prompt,
+specific_tool_prompts = {
+    "GitToolSet": _GIT_TOOLS_PROMPT,
     "rust_analyzer_mcp": rust_analyzer_mcp_prompt,
 }
 
@@ -95,10 +85,8 @@ def create_tool_usage_prompt(tool_names: list[str]):
 
     tool_prompts = ""
     for name in tool_names:
-        if name not in custom_tool_prompts:
-            logger.warning(f"No prompt found for: {name}")
-        else:
-            tool_prompts += f"\n{custom_tool_prompts[name]}\n"
+        if name in specific_tool_prompts:
+            tool_prompts += f"\n{specific_tool_prompts[name]}\n"
 
     if not tool_prompts:
         return ""
