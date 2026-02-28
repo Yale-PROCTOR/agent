@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import io
 import json
 import shutil
@@ -6,8 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from agent.representation import TestsResult, TestsResultItem
-from agent.tests import Tests, TestsTools
+from agent.tests import (
+    RunTestsAction,
+    RunTestsExecutor,
+    RunTestsObservation,
+    RunTestsTool,
+    Tests,
+    TestsToolSet,
+)
 
 
 @pytest.fixture
@@ -161,11 +169,26 @@ def test_Tests__parse_xml(tests, failures, errors, skipped, make_test_xml, monke
             assert "failure" in inc_test
 
 
-def test_TestsTools_init():
-    timeout = 300
-    tt = TestsTools(timeout)
-    assert isinstance(tt.tests, Tests)
-    assert tt.tests.timeout == timeout
+def test_TestsToolSet_create_tools():
+    tools = TestsToolSet.create(timeout=300)
+    assert len(tools) == 1
+    assert isinstance(tools[0], RunTestsTool)
+
+
+def test_TestsToolSet_create_executor():
+    tools = TestsToolSet.create(timeout=300)
+    assert isinstance(tools[0].executor, RunTestsExecutor)
+
+
+def test_TestsToolSet_create_action_observation_types():
+    tools = TestsToolSet.create(timeout=300)
+    assert tools[0].action_type is RunTestsAction
+
+
+def test_RunTestsExecutor_init():
+    executor = RunTestsExecutor(timeout=300)
+    assert isinstance(executor.tests, Tests)
+    assert executor.tests.timeout == 300
 
 
 @pytest.mark.parametrize(
@@ -182,38 +205,42 @@ def test_TestsTools_init():
         (10, 0, 0, 10),
     ],
 )
-def test_TestsTools_run_tests(
+def test_RunTestsTool_call(
     tests, failures, errors, skipped, make_test_xml, monkeypatch
 ):
     xml_str = make_test_xml(tests, failures, errors, skipped)
     dummy_xml_path = Path("xml_path")
     dummy_test_vectors_path = Path("test_vectors_path")
 
-    tt = TestsTools(300)
-    tt_tests_parse_xml = tt.tests._parse_xml
+    tool_list = TestsToolSet.create(timeout=300)
+    run_tests_tool = tool_list[0]
+    executor: RunTestsExecutor = run_tests_tool.executor  # type: ignore[assignment]
+
+    original_parse_xml = executor.tests._parse_xml
 
     def wrap_parse_xml(*_):
-        return tt_tests_parse_xml(dummy_xml_path, dummy_test_vectors_path)
+        return original_parse_xml(dummy_xml_path, dummy_test_vectors_path)
 
     def mock_open(self, *_args, **_kwargs):
         ret = ""
         if self.name == dummy_xml_path.name:
-            # mock xml open
             ret = xml_str
         elif self.parent.name == dummy_test_vectors_path.name:
-            # mock json open
             ret = json.dumps({"name": self.name, "info": "information"})
         return io.StringIO(ret)
 
     monkeypatch.setattr(shutil, "which", lambda _: "script_path")
     monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: None)
-
     monkeypatch.setattr(Tests, "_parse_xml", wrap_parse_xml)
     monkeypatch.setattr(Path, "open", mock_open)
     monkeypatch.setattr(Path, "exists", lambda _: True)
 
-    dct_str, err = tt.run_tests()  # type: ignore
-    assert not err
-    assert (
-        dct_str == TestsResult(TestsResultItem(**json.loads(dct_str))).format_readable()
-    )
+    observation: RunTestsObservation = run_tests_tool(RunTestsAction())  # type: ignore[assignment]
+
+    assert not observation.is_error
+    assert observation.error == ""
+
+    expected_pair = (observation.result.format_readable(), "")
+    llm_content = observation.to_llm_content
+    assert len(llm_content) == 1
+    assert llm_content[0].text == str(expected_pair)

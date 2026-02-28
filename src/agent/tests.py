@@ -1,16 +1,31 @@
+from __future__ import annotations
+
 import argparse
 import json
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar
 
 from bs4 import BeautifulSoup
-from strands.tools import tool
+from openhands.sdk import (
+    Action,
+    Observation,
+    TextContent,
+    ToolDefinition,
+    get_logger,
+    register_tool,
+)
+from openhands.sdk.tool import ToolExecutor
+from pydantic import ConfigDict, Field
 
 from agent.representation import TestsResult, TestsResultItem
-from agent.utils import getLogger
 
-logger = getLogger(__name__)
+if TYPE_CHECKING:
+    from openhands.sdk.conversation.state import ConversationState
+
+logger = get_logger(__name__)
 
 
 class Tests:
@@ -114,48 +129,95 @@ class Tests:
         return TestsResult(res_item), error
 
 
-class TestsTools:
-    __test__ = False
+_RUN_TESTS_DESCRIPTION = """\
+Run end-to-end tests on the current Rust project and return results and statistics.
 
+Use this tool at the start to detect any pre-existing failures — if failures are
+present before any changes, they are inherent to the project and do not need to
+be resolved.
+
+After making code changes, use this tool to verify that previously passing tests
+still pass. If a change breaks a test, refine the change until it succeeds.
+
+Always invoke this tool one last time at the end to confirm no additional tests
+have been broken.
+
+Returns a tuple (results_summary, error_message) where:
+  - results_summary: test statistics (total, successes, failures, errors, skipped)
+    plus details of any failing test cases.
+
+  - error_message: non-empty string if the test runner invocation itself failed.
+"""
+
+
+class RunTestsAction(Action):
+    """Input schema for the run_tests tool. No parameters needed."""
+
+
+class RunTestsObservation(Observation):
+    """Output schema for the run_tests tool."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", frozen=True, arbitrary_types_allowed=True
+    )
+
+    result: TestsResult = Field(
+        description="class containing the tests statistics",
+        default_factory=lambda: TestsResult(TestsResultItem()),
+    )
+    error: str = Field(
+        description="optional error messages during test execution",
+        default="",
+    )
+
+    @property
+    def to_llm_content(self) -> Sequence[TextContent]:
+        text = str((self.result.format_readable(), self.error))
+        return [TextContent(text=text)]
+
+
+class RunTestsExecutor(ToolExecutor):
     def __init__(self, timeout: float):
         self.tests = Tests(timeout)
 
-    run_tests_prompt = """\
-    >> run_tests <<
+    def __call__(self, action: RunTestsAction, conversation: object = None):
+        result, error = self.tests.run_tests()
+        return RunTestsObservation(result=result, error=error, is_error=bool(error))
 
-    - Use the `run_tests` tool in the beginning in order to check if there are
-    any incorrect test cases. If there are, then you do not have to
-    resolve them, because they are inherent to the initial project state.
 
-    - Use the `run_tests` in order to check that the end-to-end
-    tests pass. In case you make a change that breaks an already passing test,
-    then refine your changes until the test succeeds.
+class RunTestsTool(ToolDefinition[RunTestsAction, RunTestsObservation]):
+    @classmethod
+    def create(
+        cls,
+        executor: RunTestsExecutor,
+    ) -> Sequence[RunTestsTool]:
+        return [
+            cls(
+                description=_RUN_TESTS_DESCRIPTION,
+                action_type=RunTestsAction,
+                observation_type=RunTestsObservation,
+                executor=executor,
+            )
+        ]
 
-    - In the end, always invoke the `run_tests` one last time, in order
-    to verify that there are no additional failing tests."""
 
-    @tool
-    def run_tests(self) -> tuple[str, str]:
-        """
-        Run end-to-end tests on the current Rust project.
+class TestsToolSet(ToolDefinition):
+    __test__ = False
 
-        Use this tool to check if the end-to-end tests pass.
+    @classmethod
+    def create(
+        cls,
+        conv_state: ConversationState | None = None,
+        *,
+        timeout: float,
+    ) -> Sequence[ToolDefinition]:
+        executor = RunTestsExecutor(timeout)
+        return [
+            *RunTestsTool.create(executor),
+        ]
 
-        Some failures might exist before in the current project. In order
-        to detect those, run this tool once in the beginning before any
-        modifications to the project.
 
-        Returns:
-            A tuple of two strings:
-                1) A string with the dictionary of the run results and statistics.
-                Additionally, only the incorrect test cases are provided.
-
-                2) An optional error message indicating that the cargo build
-                invocation went wrong. If it is present, it provides useful
-                information about the error.
-        """
-        res_tests, err = self.tests.run_tests()
-        return res_tests.format_readable(), err
+register_tool("TestsToolSet", TestsToolSet)
 
 
 def get_parser():
