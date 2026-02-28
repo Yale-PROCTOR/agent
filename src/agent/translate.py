@@ -1,12 +1,11 @@
 import json
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
-from collections.abc import Sequence
 from os import chdir, environ
 from pathlib import Path
 from queue import Queue
 from time import time
 
-from openhands.sdk import ToolDefinition, create_mcp_tools
+from openhands.tools.file_editor import FileEditorTool
 
 from agent.base_agent import BaseAgent
 from agent.clippy import Clippy, ClippyToolSet
@@ -69,8 +68,6 @@ class Translate:
         self.solved_items: set[CargoResultItemLint] = set()
         self.unsolved_items: set[CargoResultItemLint] = set()
 
-        self._mcp_tool_defs: list[ToolDefinition] = []
-
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
         if not cargo_toml.exists():
@@ -119,23 +116,65 @@ class Translate:
 
         return True
 
-    def _setup_mcp_tools(self):
+    def _build_mcp_config(self) -> dict:
+        servers: dict = {}
         for name in self.mcp_tools:
             if name not in self.agent.mcp_server_configs:
                 logger.warning(f"Provided unavailable mcp tool: {name}")
                 continue
 
-            server_config = self.agent.mcp_server_configs[name]
+            server_config = dict(self.agent.mcp_server_configs[name])
             if name == "rust_analyzer_mcp":
-                env: dict = server_config.get("env", {})
-                assert isinstance(env, dict)
-                env["WORKSPACE_PATH"] = self.project_dir
+                env: dict = dict(server_config.get("env", {}))
+                env["WORKSPACE_PATH"] = str(self.project_dir)
+                server_config["env"] = env
 
-            mcp_tools = create_mcp_tools(
-                {"mcpServers": {name: server_config}},
-            )
-            self._mcp_tool_defs.extend(mcp_tools)
-            logger.info(f"MCP tools for '{name}' loaded ({len(mcp_tools)} tools)")
+            servers[name] = server_config
+            logger.info(f"MCP server '{name}' added to config")
+
+        return {"mcpServers": servers} if servers else {}
+
+    def _get_prompt_and_tools_specs(
+        self,
+        filename: str,
+        file_path: Path,
+        filter_keys: list[str],
+    ) -> tuple[str, list[tuple[str, dict]]]:
+
+        available_tool_specs: dict[str, dict] = {
+            CompileToolSet.name: {
+                "release": self.release,
+                "timeout": self.tool_timeout,
+                "filter_keys": filter_keys,
+            },
+            ClippyToolSet.name: {
+                "lint_to_group_dct": self.lint_to_group_dct,
+                "timeout": self.tool_timeout,
+                "filter_keys": filter_keys,
+            },
+            TestsToolSet.name: {
+                "timeout": self.tool_timeout,
+            },
+            GitToolSet.name: {
+                "project_dir": self.project_dir,
+            },
+            FileEditorTool.name: {},
+        }
+        for name in available_tool_specs:
+            assert name in BaseAgent.available_tool_names
+
+        tool_specs: list[tuple[str, dict]] = []
+        custom_tool_names: list[str] = []
+        for name in self.custom_tools:
+            if name not in available_tool_specs:
+                logger.warning(f"Provided unavailable custom tool: {name}")
+                continue
+            custom_tool_names.append(name)
+            tool_specs.append((name, available_tool_specs[name]))
+
+        prompt = create_instructions_prompt(custom_tool_names)
+
+        return prompt, tool_specs
 
     def _commit_changes(self, tag: str):
         msg = self.git.git_status()
@@ -255,46 +294,6 @@ class Translate:
         logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
         return status_dct, res_compile, res_clippy, res_tests
 
-    def _get_prompt_and_tools(
-        self,
-        filename: str,
-        file_path: Path,
-        filter_keys: list[str],
-    ) -> tuple[str, list[ToolDefinition]]:
-
-        available_tools: dict[str, Sequence[ToolDefinition]] = {
-            "CompileToolSet": CompileToolSet.create(
-                release=self.release,
-                timeout=self.tool_timeout,
-                filter_keys=filter_keys,
-            ),
-            "ClippyToolSet": ClippyToolSet.create(
-                lint_to_group_dct=self.lint_to_group_dct,
-                timeout=self.tool_timeout,
-                filter_keys=filter_keys,
-            ),
-            "TestsToolSet": TestsToolSet.create(
-                timeout=self.tool_timeout,
-            ),
-            "GitToolSet": GitToolSet.create(
-                project_dir=self.project_dir,
-            ),
-        }
-
-        tools: list[ToolDefinition] = []
-        custom_tool_names: list[str] = []
-        for name in self.custom_tools:
-            if name not in available_tools:
-                logger.warning(f"Provided unavailable custom tool: {name}")
-                continue
-            custom_tool_names.append(name)
-            tools.extend(available_tools[name])
-
-        prompt = create_instructions_prompt(custom_tool_names)
-        tools.extend(self._mcp_tool_defs)
-
-        return prompt, tools
-
     def _process_item(
         self,
         item: CargoResultItemLint,
@@ -320,11 +319,13 @@ class Translate:
             "Lints to process:\n" + filtered_source_result.format_readable("file_count")
         )
 
-        prompt, tools = self._get_prompt_and_tools(
+        prompt, tool_specs = self._get_prompt_and_tools_specs(
             filename,
             file_path,
             filter_keys,
         )
+
+        mcp_config = self._build_mcp_config()
 
         logger.info(f"Starting processing {filename} for {tag}")
 
@@ -333,7 +334,8 @@ class Translate:
         try:
             response_str = self.agent.query(
                 prompt=prompt,
-                tools=tools,
+                tool_specs=tool_specs,
+                mcp_config=mcp_config,
                 timeout_sec=self.llm_timeout,
                 temperature=0,
             ).to_string()
@@ -390,8 +392,6 @@ class Translate:
         proceed = self._setup()
         if not proceed:
             return
-
-        self._setup_mcp_tools()
 
         logger.info(f"Starting {self.project_id}")
 
