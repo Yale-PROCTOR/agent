@@ -8,10 +8,14 @@ from typing import Any
 from openhands.sdk import (
     ConversationStats,
     MessageEvent,
-    ToolDefinition,
 )
 from openhands.sdk.llm.message import Message
+from openhands.tools.file_editor import FileEditorTool
 
+from agent.clippy import ClippyToolSet
+from agent.compile import CompileToolSet
+from agent.git_ops import GitToolSet
+from agent.tests import TestsToolSet
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -173,10 +177,11 @@ class AgentResponse:
 
 class BaseAgent:
     available_tool_names: list[str] = [
-        "ClippyToolSet",
-        "CompileToolSet",
-        "TestsToolSet",
-        "GitToolSet",
+        ClippyToolSet.name,
+        CompileToolSet.name,
+        TestsToolSet.name,
+        GitToolSet.name,
+        FileEditorTool.name,
     ]
 
     mcp_server_configs: dict[str, Any] = {
@@ -215,7 +220,8 @@ class BaseAgent:
     def query(
         self,
         prompt: str,
-        tools: list[ToolDefinition] | None = None,
+        tool_specs: list[tuple[str, dict]] | None = None,
+        mcp_config: dict | None = None,
         timeout_sec: float | None = None,
         **kwargs,
     ) -> AgentResponse: ...

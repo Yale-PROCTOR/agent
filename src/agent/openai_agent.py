@@ -8,33 +8,13 @@ from openhands.sdk import (
     Agent,
     LocalConversation,
     MessageEvent,
-    ToolDefinition,
+    Tool,
 )
-from pydantic import ConfigDict, Field
 
 from agent.base_agent import AgentResponse, BaseAgent
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
-
-
-class _CustomAgent(Agent):
-    """Agent subclass that injects a pre-built list of ToolDefinitions at
-    initialization time."""
-
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
-
-    extra_tools: list[ToolDefinition] = Field(default_factory=list)
-
-    def _initialize(self, state: Any) -> None:
-        super()._initialize(state)
-        for tool in self.extra_tools:
-            if tool.name not in self._tools:
-                self._tools[tool.name] = tool
-            else:
-                logger.warning(
-                    f"Tool '{tool.name}' already registered; skipping duplicate."
-                )
 
 
 class OpenAIAgent(BaseAgent):
@@ -55,11 +35,13 @@ class OpenAIAgent(BaseAgent):
     def query(
         self,
         prompt: str,
-        tools: list[ToolDefinition] | None = None,
+        tool_specs: list[tuple[str, dict]] | None = None,
+        mcp_config: dict | None = None,
         timeout_sec: float | None = None,
         **params,
     ) -> AgentResponse:
-        tools = tools or []
+        tool_specs = tool_specs or []
+        mcp_config = mcp_config or {}
 
         litellm_extra_body: dict[str, Any] = {
             "chat_template_kwargs": {"enable_thinking": False},
@@ -70,14 +52,15 @@ class OpenAIAgent(BaseAgent):
             base_url=self.base_url,
             api_key=self.api_key,
             temperature=params.pop("temperature", 0),
-            timeout=int(timeout_sec) if timeout_sec is not None else None,
+            timeout=int(timeout_sec) if timeout_sec else None,
             litellm_extra_body=litellm_extra_body,
         )
 
-        agent = _CustomAgent(
+        agent = Agent(
             llm=llm,
             system_prompt_kwargs={"llm_security_analyzer": False},
-            extra_tools=tools,
+            tools=[Tool(name=name, params=p) for name, p in tool_specs],
+            mcp_config=mcp_config,
         )
 
         conv = LocalConversation(
@@ -90,10 +73,11 @@ class OpenAIAgent(BaseAgent):
         exception: Exception | None = None
 
         try:
-            if timeout_sec is not None:
-                func_timeout(timeout_sec, conv.run)
-            else:
+            if timeout_sec is None:
+                logger.info("Starting conversation without timeout")
                 conv.run()
+            else:
+                func_timeout(timeout_sec, conv.run)
             stop_reason = conv.state.execution_status.value
 
         except FunctionTimedOut:
@@ -102,7 +86,6 @@ class OpenAIAgent(BaseAgent):
 
         except Exception as e:
             logger.error(f"Exception during {self.name} query", exc_info=e)
-            exception = e
             stop_reason = f"error: {e}"
 
         message_events = [
