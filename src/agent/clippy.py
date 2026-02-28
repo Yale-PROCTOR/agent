@@ -428,7 +428,7 @@ class ClippyToolSet(ToolDefinition):
         ]
 
 
-register_tool("ClippyToolSet", ClippyToolSet)
+register_tool(ClippyToolSet.name, ClippyToolSet)
 
 
 def get_parser():

@@ -244,4 +244,4 @@ class GitToolSet(ToolDefinition):
         return [GitTool.create(action_type, executor) for action_type in enabled]
 
 
-register_tool("GitToolSet", GitToolSet)
+register_tool(GitToolSet.name, GitToolSet)

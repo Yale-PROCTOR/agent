@@ -217,7 +217,7 @@ class TestsToolSet(ToolDefinition):
         ]
 
 
-register_tool("TestsToolSet", TestsToolSet)
+register_tool(TestsToolSet.name, TestsToolSet)
 
 
 def get_parser():

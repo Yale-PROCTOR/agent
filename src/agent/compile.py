@@ -343,7 +343,7 @@ class CompileToolSet(ToolDefinition):
         ]
 
 
-register_tool("CompileToolSet", CompileToolSet)
+register_tool(CompileToolSet.name, CompileToolSet)
 
 
 def get_parser():
