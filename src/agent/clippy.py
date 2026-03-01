@@ -13,7 +13,6 @@ from openhands.sdk import (
     Observation,
     TextContent,
     ToolDefinition,
-    get_logger,
     register_tool,
 )
 from openhands.sdk.tool import ToolExecutor
@@ -26,11 +25,12 @@ from agent.representation import (
     CargoResultItemCCC,
     CargoResultItemLint,
 )
+from agent.utils import getLogger
 
 if TYPE_CHECKING:
     from openhands.sdk.conversation.state import ConversationState
 
-logger = get_logger(__name__)
+logger = getLogger(__name__)
 
 
 class Clippy:
