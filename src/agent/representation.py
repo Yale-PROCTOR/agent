@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 from abc import abstractmethod
-from dataclasses import asdict, dataclass
 from queue import Queue
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from agent.utils import getLogger
 
@@ -21,10 +22,7 @@ def print_exit_on_error(res: ToolResult, error: str):
 FORMAT = Literal["base", "count", "file_base", "file_count"]
 
 
-class ToolResult:
-    def __init__(self, res_data: Any):
-        self.res_data = res_data
-
+class ToolResult(BaseModel):
     @abstractmethod
     def is_successful(self, initial_result: ToolResult | None = None) -> bool:
         raise NotImplementedError()
@@ -42,29 +40,40 @@ class ToolResult:
         raise NotImplementedError()
 
 
-@dataclass(frozen=True)
-class CargoResultItem:
+class CargoResultItem(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
+
     tag: str
 
-    def to_dict(self) -> dict:
-        return asdict(self)
 
-
-@dataclass(frozen=True)
 class CargoResultItemLint(CargoResultItem):
     filename: str
     rendered: str
 
 
-@dataclass(frozen=True)
 class CargoResultItemCCC(CargoResultItem):
     complexity: int
     count: int
 
 
 class CargoResult(ToolResult):
-    def __init__(self, res_data: list[CargoResultItem]):
-        super().__init__(res_data)
+    res_data_lint: list[CargoResultItemLint] = Field(default_factory=list)
+    res_data_ccc: list[CargoResultItemCCC] = Field(default_factory=list)
+
+    @staticmethod
+    def from_merged(res_data: list[CargoResultItem]) -> CargoResult:
+        res_data_lint = []
+        res_data_ccc = []
+
+        for item in res_data:
+            if isinstance(item, CargoResultItemLint):
+                res_data_lint.append(item)
+            elif isinstance(item, CargoResultItemCCC):
+                res_data_ccc.append(item)
+            else:
+                raise ValueError(f"Found invalid CargoResultItem: {item}")
+
+        return CargoResult(res_data_lint=res_data_lint, res_data_ccc=res_data_ccc)
 
     def is_successful(self, initial_result: ToolResult | None = None) -> bool:
         found_res_count_dct = self.to_count_dct()
@@ -107,11 +116,13 @@ class CargoResult(ToolResult):
         offset: int = 0,
         count: int = 10,
     ) -> CargoResult:
-        filtered_items = self.res_data
+        """Filters only the lints list"""
+
+        filtered_items = self.res_data_lint
 
         if keys:
             filtered_items = []
-            for item in self.res_data:
+            for item in self.res_data_lint:
                 # always add existing errors
                 if item.tag.startswith("rustc::error"):
                     filtered_items.append(item)
@@ -125,30 +136,24 @@ class CargoResult(ToolResult):
                     filtered_items.append(item)
 
         # Apply offset and count
-        offset = max(0, min(offset, len(self.res_data) - 1))
+        offset = max(0, min(offset, len(self.res_data_lint) - 1))
         count = max(0, count)
         filtered_items = filtered_items[offset : offset + count]
 
-        return CargoResult(filtered_items)
+        return CargoResult(res_data_lint=filtered_items, res_data_ccc=self.res_data_ccc)
 
     def to_queue(self) -> Queue[CargoResultItemLint]:
-        results = set(self.res_data)
+        results = set(self.res_data_lint)
 
         queue = Queue()
         for item in results:
-            if isinstance(item, CargoResultItemCCC):
-                continue
-
             queue.put(item)
 
         return queue
 
-    def to_count_dct(self, by_file: bool = False) -> dict:
+    def to_count_dct(self, by_file: bool = False) -> dict[str, Any]:
         counts = {}
-        for item in self.res_data:
-            if isinstance(item, CargoResultItemCCC):
-                continue
-
+        for item in self.res_data_lint:
             dct = counts
             if by_file:
                 counts.setdefault(item.filename, {})
@@ -160,12 +165,13 @@ class CargoResult(ToolResult):
         return counts
 
     def sort_by_file(self) -> CargoResult:
-        """Sorts in-place the underlying results"""
-        self.res_data = sorted(self.res_data, key=lambda x: x.filename)
+        """Sorts in-place the underlying lint results"""
+        self.res_data_lint = sorted(self.res_data_lint, key=lambda x: x.filename)
         return self
 
     def format_raw(self) -> str:
-        return json.dumps([item.to_dict() for item in self.res_data], indent=2)
+        all_data = self.res_data_lint + self.res_data_ccc
+        return json.dumps([item.model_dump() for item in all_data], indent=2)
 
     def format_readable(self, format: FORMAT = "base") -> str:
         if format in ["count", "file_count"]:
@@ -177,13 +183,10 @@ class CargoResult(ToolResult):
             if format == "file_base":
                 self.sort_by_file()
 
-            ret_items = self.res_data
+            ret_items = self.res_data_lint
 
             res = ""
             for idx, item in enumerate(ret_items, 1):
-                if isinstance(item, CargoResultItemCCC):
-                    continue
-
                 tag_brackets = "".join([f"[{p}]" for p in item.tag.split("::")])
                 header = f"[{item.filename}]{tag_brackets}"
                 res += f"{idx}) {header}\n{item.rendered}\n\n"
@@ -193,8 +196,7 @@ class CargoResult(ToolResult):
         return f"Unknown format: {format}"
 
 
-@dataclass(frozen=True)
-class TestsResultItem:
+class TestsResultItem(BaseModel):
     __test__ = False
 
     tests: int = -1
@@ -204,15 +206,10 @@ class TestsResultItem:
     successes: int = -1
     incorrect_testcases: list[dict] | None = None
 
-    def to_dict(self) -> dict:
-        return asdict(self)
-
 
 class TestsResult(ToolResult):
     __test__ = False
-
-    def __init__(self, res_data: TestsResultItem):
-        super().__init__(res_data)
+    res_data: TestsResultItem = Field(default=TestsResultItem())
 
     def is_successful(self, initial_result: ToolResult | None = None) -> bool:
         keys = ["errors", "failures"]
@@ -224,11 +221,11 @@ class TestsResult(ToolResult):
             assert isinstance(initial_res_data, TestsResultItem)
 
             for key in keys:
-                exp_error_count += initial_res_data.to_dict().get(key, 0)
+                exp_error_count += initial_res_data.model_dump().get(key, 0)
 
         found_error_count = 0
         for key in keys:
-            found_error_count += self.res_data.to_dict().get(key, 0)
+            found_error_count += self.res_data.model_dump().get(key, 0)
 
         return found_error_count <= exp_error_count
 
@@ -239,7 +236,7 @@ class TestsResult(ToolResult):
         return self
 
     def format_raw(self) -> str:
-        return json.dumps(self.res_data.to_dict(), indent=2)
+        return self.res_data.model_dump_json(indent=2)
 
     def format_readable(self, format: FORMAT = "base") -> str:
         return self.format_raw()
