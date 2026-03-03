@@ -1,4 +1,4 @@
-from agent.git_ops import _GIT_TOOLS_PROMPT, GitToolSet
+from agent.git_ops import GIT_TOOLS, GIT_TOOLS_PROMPT
 from agent.rust_analyzer_mcp import rust_analyzer_mcp_prompt
 from agent.utils import getLogger
 
@@ -74,7 +74,7 @@ You **MUST NOT** modify the code in any other way you are not instructed to.
 
 
 specific_tool_prompts = {
-    GitToolSet.name: _GIT_TOOLS_PROMPT,
+    GIT_TOOLS: GIT_TOOLS_PROMPT,
     "rust_analyzer_mcp": rust_analyzer_mcp_prompt,
 }
 
