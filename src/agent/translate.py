@@ -8,10 +8,10 @@ from time import time
 from openhands.tools.file_editor import FileEditorTool
 
 from agent.base_agent import BaseAgent
-from agent.clippy import Clippy, ClippyToolSet
+from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.clippy_lint_map import ClippyLintMap
-from agent.compile import Compile, CompileToolSet
-from agent.git_ops import Git, GitToolSet
+from agent.compile import COMPILE_TOOLS, Compile
+from agent.git_ops import GIT_TOOLS, Git
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
 from agent.representation import (
@@ -20,7 +20,7 @@ from agent.representation import (
     TestsResult,
     ToolResult,
 )
-from agent.tests import Tests, TestsToolSet
+from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -84,7 +84,8 @@ class Translate:
             logger.warning(f"Error during initial compile: {err}")
 
         logger.info(
-            f"Initial compile result: ({len(self.current_compile_result.res_data)})\n"
+            f"Initial compile result: "
+            f"({len(self.current_compile_result.res_data_lint)})\n"
             + self.current_compile_result.format_readable("file_count")
         )
 
@@ -95,7 +96,8 @@ class Translate:
 
         self.current_clippy_result.sort_by_file()
         logger.info(
-            f"Initial clippy result: ({len(self.current_clippy_result.res_data)})\n"
+            f"Initial clippy result: "
+            f"({len(self.current_clippy_result.res_data_lint)})\n"
             + self.current_clippy_result.format_readable("file_count")
         )
 
@@ -123,11 +125,9 @@ class Translate:
                 logger.warning(f"Provided unavailable mcp tool: {name}")
                 continue
 
-            server_config = dict(self.agent.mcp_server_configs[name])
+            server_config = self.agent.mcp_server_configs[name]
             if name == "rust_analyzer_mcp":
-                env: dict = dict(server_config.get("env", {}))
-                env["WORKSPACE_PATH"] = str(self.project_dir)
-                server_config["env"] = env
+                server_config["args"][-1] = self.project_dir.as_posix()
 
             servers[name] = server_config
             logger.info(f"MCP server '{name}' added to config")
@@ -142,20 +142,20 @@ class Translate:
     ) -> tuple[str, list[tuple[str, dict]]]:
 
         available_tool_specs: dict[str, dict] = {
-            CompileToolSet.name: {
+            COMPILE_TOOLS: {
                 "release": self.release,
                 "timeout": self.tool_timeout,
                 "filter_keys": filter_keys,
             },
-            ClippyToolSet.name: {
+            CLIPPY_TOOLS: {
                 "lint_to_group_dct": self.lint_to_group_dct,
                 "timeout": self.tool_timeout,
                 "filter_keys": filter_keys,
             },
-            TestsToolSet.name: {
+            TESTS_TOOLS: {
                 "timeout": self.tool_timeout,
             },
-            GitToolSet.name: {
+            GIT_TOOLS: {
                 "project_dir": self.project_dir,
             },
             FileEditorTool.name: {},
@@ -313,7 +313,7 @@ class Translate:
         filter_keys = tag.split("::") + [filename]
 
         filtered_source_result = source_result.filter(filter_keys)
-        target_items = set(filtered_source_result.res_data)
+        target_items = set(filtered_source_result.res_data_lint)
 
         logger.info(
             "Lints to process:\n" + filtered_source_result.format_readable("file_count")
@@ -367,7 +367,9 @@ class Translate:
             if not status_dct["success"]:
                 self.unsolved_items.update(target_items)
             else:
-                new_result_data = set(res_compile.res_data).union(res_clippy.res_data)
+                new_result_data = set(res_compile.res_data_lint).union(
+                    res_clippy.res_data_lint
+                )
 
                 solved = target_items - new_result_data
                 self.solved_items.update(solved)
@@ -386,7 +388,7 @@ class Translate:
             logger.info(f"Ending processing {filename} for {tag}\n")
 
     def _format_items(self, items: set[CargoResultItemLint]) -> str:
-        return CargoResult(list(items)).format_readable("count")
+        return CargoResult.from_merged(list(items)).format_readable("count")
 
     def run(self):
         proceed = self._setup()
@@ -407,7 +409,7 @@ class Translate:
                 logger.warning(f"Provided non CargoResultItemLint item: {item}")
                 continue
 
-            if not source_result or not source_result.res_data:
+            if not source_result or not source_result.res_data_lint:
                 continue
 
             if item in self.solved_items or item in self.unsolved_items:
