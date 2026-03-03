@@ -19,7 +19,7 @@ from agent.translate import get_parser as translate_get_parser
 from agent.translate import main as translate_main
 from agent.utils import getLogger, redirectStream
 
-logger = getLogger(__name__, is_root=True)
+logger = getLogger(__name__, is_main=True)
 
 
 class VLLM:
