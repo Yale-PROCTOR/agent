@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
 from openhands.sdk import (
     Action,
@@ -26,9 +26,6 @@ from agent.representation import (
     CargoResultItemLint,
 )
 from agent.utils import getLogger
-
-if TYPE_CHECKING:
-    from openhands.sdk.conversation.state import ConversationState
 
 logger = getLogger(__name__)
 
@@ -237,7 +234,7 @@ class Clippy:
             res_base: list[CargoResultItem] = []
             error = str(e)
 
-        return CargoResult(res_base), error
+        return CargoResult.from_merged(res_base), error
 
 
 _REFRESH_DESCRIPTION = """\
@@ -264,13 +261,11 @@ class RefreshClippyLintsAction(Action):
 class RefreshClippyLintsObservation(Observation):
     """Output schema for the refresh_clippy_lints tool."""
 
-    model_config: ClassVar[ConfigDict] = ConfigDict(
-        extra="forbid", frozen=True, arbitrary_types_allowed=True
-    )
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
     result: CargoResult = Field(
         description="class containing rustc warnings/errors and clippy lints",
-        default_factory=lambda: CargoResult([]),
+        default_factory=lambda: CargoResult.from_merged([]),
     )
     error: str = Field(
         description="optional error messages during clippy execution",
@@ -325,13 +320,11 @@ class ViewClippyLintsAction(Action):
 class ViewClippyLintsObservation(Observation):
     """Output schema for the view_clippy_lints tool."""
 
-    model_config: ClassVar[ConfigDict] = ConfigDict(
-        extra="forbid", frozen=True, arbitrary_types_allowed=True
-    )
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
     result: CargoResult = Field(
         description="class containing rustc warnings/errors and clippy lints",
-        default_factory=lambda: CargoResult([]),
+        default_factory=lambda: CargoResult.from_merged([]),
     )
     error: str = Field(
         description="optional error messages",
@@ -411,24 +404,21 @@ class ClippyExecutor(ToolExecutor):
         return ViewClippyLintsObservation(result=result)
 
 
-class ClippyToolSet(ToolDefinition):
-    @classmethod
-    def create(
-        cls,
-        conv_state: ConversationState | None = None,
-        *,
-        lint_to_group_dct: dict,
-        timeout: float,
-        filter_keys: list[str] | None = None,
-    ) -> Sequence[ToolDefinition]:
-        executor = ClippyExecutor(lint_to_group_dct, timeout, filter_keys)
-        return [
-            *RefreshClippyLintsTool.create(executor),
-            *ViewClippyLintsTool.create(executor),
-        ]
+def _make_clippy_tools(
+    conv_state,
+    lint_to_group_dct: dict,
+    timeout: float,
+    filter_keys: list[str] | None = None,
+) -> Sequence[ToolDefinition]:
+    executor = ClippyExecutor(lint_to_group_dct, timeout, filter_keys)
+    return [
+        *RefreshClippyLintsTool.create(executor),
+        *ViewClippyLintsTool.create(executor),
+    ]
 
 
-register_tool(ClippyToolSet.name, ClippyToolSet)
+CLIPPY_TOOLS = "clippy_tools"
+register_tool(CLIPPY_TOOLS, _make_clippy_tools)
 
 
 def get_parser():

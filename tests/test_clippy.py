@@ -7,13 +7,13 @@ import pytest
 from agent.clippy import (
     Clippy,
     ClippyExecutor,
-    ClippyToolSet,
     RefreshClippyLintsAction,
     RefreshClippyLintsObservation,
     RefreshClippyLintsTool,
     ViewClippyLintsAction,
     ViewClippyLintsObservation,
     ViewClippyLintsTool,
+    _make_clippy_tools,
 )
 from agent.representation import CargoResult, CargoResultItemLint
 from tests.conftest import (
@@ -100,21 +100,21 @@ def test_Clippy__collect_lints(lint_to_group_dct, good_compiler_log_tuple):
 
 
 def test_ClippyToolSet_create_tools(lint_to_group_dct):
-    tools = ClippyToolSet.create(lint_to_group_dct=lint_to_group_dct, timeout=300)
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
     assert len(tools) == 2
     assert isinstance(tools[0], RefreshClippyLintsTool)
     assert isinstance(tools[1], ViewClippyLintsTool)
 
 
 def test_ClippyToolSet_create_shared_executor(lint_to_group_dct):
-    tools = ClippyToolSet.create(lint_to_group_dct=lint_to_group_dct, timeout=300)
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
     refresh_tool, view_tool = tools
     assert refresh_tool.executor is view_tool.executor
     assert isinstance(refresh_tool.executor, ClippyExecutor)
 
 
 def test_ClippyToolSet_create_action_observation_types(lint_to_group_dct):
-    tools = ClippyToolSet.create(lint_to_group_dct=lint_to_group_dct, timeout=300)
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
     refresh_tool, view_tool = tools
     assert refresh_tool.action_type is RefreshClippyLintsAction
     assert view_tool.action_type is ViewClippyLintsAction
@@ -161,7 +161,8 @@ def test_RefreshClippyLintsTool_call(
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    tools = ClippyToolSet.create(
+    tools = _make_clippy_tools(
+        None,
         lint_to_group_dct=lint_to_group_dct,
         timeout=300,
         filter_keys=filter_keys,
@@ -176,15 +177,15 @@ def test_RefreshClippyLintsTool_call(
     # executor state updated
     assert executor.filtered_result is not None
     filtered_list = filter_base_list(base_list, filter_keys)
-    assert executor.filtered_result.res_data == filtered_list
+    assert executor.filtered_result.res_data_lint == filtered_list
 
     # structured fields on the observation
-    assert observation.result.res_data == filtered_list
+    assert observation.result.res_data_lint == filtered_list
     assert observation.error == ""
     assert not observation.is_error
 
     expected_pair = (
-        CargoResult(filtered_list).format_readable(format="file_count"),
+        CargoResult.from_merged(filtered_list).format_readable(format="file_count"),
         "",
     )
     llm_content = observation.to_llm_content
@@ -193,7 +194,7 @@ def test_RefreshClippyLintsTool_call(
 
 
 def test_ViewClippyLintsTool_call_before_refresh(lint_to_group_dct):
-    tools = ClippyToolSet.create(lint_to_group_dct=lint_to_group_dct, timeout=300)
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
     view_tool = tools[1]
 
     observation: ViewClippyLintsObservation = view_tool(
@@ -220,7 +221,7 @@ def test_ViewClippyLintsTool_call_after_refresh(
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    tools = ClippyToolSet.create(lint_to_group_dct=lint_to_group_dct, timeout=300)
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
     refresh_tool, view_tool = tools
 
     # Run refresh first to populate executor.res_file_base
@@ -237,10 +238,10 @@ def test_ViewClippyLintsTool_call_after_refresh(
     filtered_list = filter_base_list(base_list, flt_keys, offset, count)
 
     # structured field
-    assert observation.result.res_data == filtered_list
+    assert observation.result.res_data_lint == filtered_list
 
     expected_pair = (
-        CargoResult(filtered_list).format_readable(format="file_base"),
+        CargoResult.from_merged(filtered_list).format_readable(format="file_base"),
         "",
     )
 
