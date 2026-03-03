@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
 from openhands.sdk import (
     Action,
@@ -20,9 +20,6 @@ from pydantic import ConfigDict, Field
 
 from agent.representation import CargoResult, CargoResultItem, CargoResultItemLint
 from agent.utils import getLogger
-
-if TYPE_CHECKING:
-    from openhands.sdk.conversation.state import ConversationState
 
 logger = getLogger(__name__)
 
@@ -154,7 +151,7 @@ class Compile:
             res_base: list[CargoResultItem] = []
             error = str(e)
 
-        return CargoResult(res_base), error
+        return CargoResult.from_merged(res_base), error
 
 
 _REFRESH_DESCRIPTION = """\
@@ -185,7 +182,7 @@ class RefreshCompileLintsObservation(Observation):
 
     result: CargoResult = Field(
         description="class containing rustc warnings and errors",
-        default_factory=lambda: CargoResult([]),
+        default_factory=lambda: CargoResult.from_merged([]),
     )
     error: str = Field(
         description="optional error messages during cargo build execution",
@@ -246,7 +243,7 @@ class ViewCompileLintsObservation(Observation):
 
     result: CargoResult = Field(
         description="class containing rustc warnings and errors",
-        default_factory=lambda: CargoResult([]),
+        default_factory=lambda: CargoResult.from_merged([]),
     )
     error: str = Field(
         description="optional error messages",
@@ -326,24 +323,21 @@ class CompileExecutor(ToolExecutor):
         return ViewCompileLintsObservation(result=result)
 
 
-class CompileToolSet(ToolDefinition):
-    @classmethod
-    def create(
-        cls,
-        conv_state: ConversationState | None = None,
-        *,
-        release: bool,
-        timeout: float,
-        filter_keys: list[str] | None = None,
-    ) -> Sequence[ToolDefinition]:
-        executor = CompileExecutor(release, timeout, filter_keys)
-        return [
-            *RefreshCompileLintsTool.create(executor),
-            *ViewCompileLintsTool.create(executor),
-        ]
+def _make_compile_tools(
+    conv_state,
+    release: bool,
+    timeout: float,
+    filter_keys: list[str] | None = None,
+) -> Sequence[ToolDefinition]:
+    executor = CompileExecutor(release, timeout, filter_keys)
+    return [
+        *RefreshCompileLintsTool.create(executor),
+        *ViewCompileLintsTool.create(executor),
+    ]
 
 
-register_tool(CompileToolSet.name, CompileToolSet)
+COMPILE_TOOLS = "compile_tools"
+register_tool(COMPILE_TOOLS, _make_compile_tools)
 
 
 def get_parser():

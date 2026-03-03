@@ -7,13 +7,13 @@ import pytest
 from agent.compile import (
     Compile,
     CompileExecutor,
-    CompileToolSet,
     RefreshCompileLintsAction,
     RefreshCompileLintsObservation,
     RefreshCompileLintsTool,
     ViewCompileLintsAction,
     ViewCompileLintsObservation,
     ViewCompileLintsTool,
+    _make_compile_tools,
 )
 from agent.representation import CargoResult, CargoResultItemLint
 from tests.conftest import (
@@ -92,21 +92,21 @@ def test_compile__collect_lints(good_compiler_log_tuple):
 
 
 def test_CompileToolSet_create_tools():
-    tools = CompileToolSet.create(release=True, timeout=300)
+    tools = _make_compile_tools(None, release=True, timeout=300)
     assert len(tools) == 2
     assert isinstance(tools[0], RefreshCompileLintsTool)
     assert isinstance(tools[1], ViewCompileLintsTool)
 
 
 def test_CompileToolSet_create_shared_executor():
-    tools = CompileToolSet.create(release=True, timeout=300)
+    tools = _make_compile_tools(None, release=True, timeout=300)
     refresh_tool, view_tool = tools
     assert refresh_tool.executor is view_tool.executor
     assert isinstance(refresh_tool.executor, CompileExecutor)
 
 
 def test_CompileToolSet_create_action_observation_types():
-    tools = CompileToolSet.create(release=True, timeout=300)
+    tools = _make_compile_tools(None, release=True, timeout=300)
     refresh_tool, view_tool = tools
     assert refresh_tool.action_type is RefreshCompileLintsAction
     assert view_tool.action_type is ViewCompileLintsAction
@@ -152,7 +152,8 @@ def test_RefreshCompileLintsTool_call(
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    tools = CompileToolSet.create(
+    tools = _make_compile_tools(
+        None,
         release=True,
         timeout=300,
         filter_keys=filter_keys,
@@ -167,15 +168,15 @@ def test_RefreshCompileLintsTool_call(
     # executor state updated
     assert executor.filtered_result is not None
     filtered_list = filter_base_list(base_list, filter_keys)
-    assert executor.filtered_result.res_data == filtered_list
+    assert executor.filtered_result.res_data_lint == filtered_list
 
     # structured fields on the observation
-    assert observation.result.res_data == filtered_list
+    assert observation.result.res_data_lint == filtered_list
     assert observation.error == ""
     assert not observation.is_error
 
     expected_pair = (
-        CargoResult(filtered_list).format_readable(format="file_count"),
+        CargoResult.from_merged(filtered_list).format_readable(format="file_count"),
         "",
     )
     llm_content = observation.to_llm_content
@@ -184,7 +185,7 @@ def test_RefreshCompileLintsTool_call(
 
 
 def test_ViewCompileLintsTool_call_before_refresh():
-    tools = CompileToolSet.create(release=True, timeout=300)
+    tools = _make_compile_tools(None, release=True, timeout=300)
     view_tool = tools[1]
 
     observation: ViewCompileLintsObservation = view_tool(
@@ -210,7 +211,7 @@ def test_ViewCompileLintsTool_call_after_refresh(
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    tools = CompileToolSet.create(release=True, timeout=300)
+    tools = _make_compile_tools(None, release=True, timeout=300)
     refresh_tool, view_tool = tools
 
     # Run refresh first to populate executor.filtered_result
@@ -227,10 +228,10 @@ def test_ViewCompileLintsTool_call_after_refresh(
     filtered_list = filter_base_list(base_list, flt_keys, offset, count)
 
     # structured field
-    assert observation.result.res_data == filtered_list
+    assert observation.result.res_data_lint == filtered_list
 
     expected_pair = (
-        CargoResult(filtered_list).format_readable(format="file_base"),
+        CargoResult.from_merged(filtered_list).format_readable(format="file_base"),
         "",
     )
 
