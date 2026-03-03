@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from bs4 import BeautifulSoup
 from openhands.sdk import (
@@ -21,9 +21,6 @@ from pydantic import ConfigDict, Field
 
 from agent.representation import TestsResult, TestsResultItem
 from agent.utils import getLogger
-
-if TYPE_CHECKING:
-    from openhands.sdk.conversation.state import ConversationState
 
 logger = getLogger(__name__)
 
@@ -96,7 +93,7 @@ class Tests:
         if script_path is None:
             msg = f"Internal error: Script not found in PATH: {script}"
             logger.error(msg)
-            return TestsResult(TestsResultItem()), msg
+            return TestsResult(res_data=TestsResultItem()), msg
 
         test_vectors_path = "../test_vectors"
         res_xml = ".tests.xml"
@@ -126,7 +123,7 @@ class Tests:
         finally:
             Path(res_xml).unlink(missing_ok=True)
 
-        return TestsResult(res_item), error
+        return TestsResult(res_data=res_item), error
 
 
 _RUN_TESTS_DESCRIPTION = """\
@@ -163,7 +160,7 @@ class RunTestsObservation(Observation):
 
     result: TestsResult = Field(
         description="class containing the tests statistics",
-        default_factory=lambda: TestsResult(TestsResultItem()),
+        default_factory=lambda: TestsResult(res_data=TestsResultItem()),
     )
     error: str = Field(
         description="optional error messages during test execution",
@@ -201,23 +198,18 @@ class RunTestsTool(ToolDefinition[RunTestsAction, RunTestsObservation]):
         ]
 
 
-class TestsToolSet(ToolDefinition):
-    __test__ = False
-
-    @classmethod
-    def create(
-        cls,
-        conv_state: ConversationState | None = None,
-        *,
-        timeout: float,
-    ) -> Sequence[ToolDefinition]:
-        executor = RunTestsExecutor(timeout)
-        return [
-            *RunTestsTool.create(executor),
-        ]
+def _make_tests_tools(
+    conv_state,
+    timeout: float,
+) -> Sequence[ToolDefinition]:
+    executor = RunTestsExecutor(timeout)
+    return [
+        *RunTestsTool.create(executor),
+    ]
 
 
-register_tool(TestsToolSet.name, TestsToolSet)
+TESTS_TOOLS = "tests_tools"
+register_tool(TESTS_TOOLS, _make_tests_tools)
 
 
 def get_parser():

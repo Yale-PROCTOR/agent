@@ -14,7 +14,7 @@ from agent.tests import (
     RunTestsObservation,
     RunTestsTool,
     Tests,
-    TestsToolSet,
+    _make_tests_tools,
 )
 
 
@@ -170,18 +170,18 @@ def test_Tests__parse_xml(tests, failures, errors, skipped, make_test_xml, monke
 
 
 def test_TestsToolSet_create_tools():
-    tools = TestsToolSet.create(timeout=300)
+    tools = _make_tests_tools(None, timeout=300)
     assert len(tools) == 1
     assert isinstance(tools[0], RunTestsTool)
 
 
 def test_TestsToolSet_create_executor():
-    tools = TestsToolSet.create(timeout=300)
+    tools = _make_tests_tools(None, timeout=300)
     assert isinstance(tools[0].executor, RunTestsExecutor)
 
 
 def test_TestsToolSet_create_action_observation_types():
-    tools = TestsToolSet.create(timeout=300)
+    tools = _make_tests_tools(None, timeout=300)
     assert tools[0].action_type is RunTestsAction
 
 
@@ -212,7 +212,7 @@ def test_RunTestsTool_call(
     dummy_xml_path = Path("xml_path")
     dummy_test_vectors_path = Path("test_vectors_path")
 
-    tool_list = TestsToolSet.create(timeout=300)
+    tool_list = _make_tests_tools(None, timeout=300)
     run_tests_tool = tool_list[0]
     executor: RunTestsExecutor = run_tests_tool.executor  # type: ignore[assignment]
 
