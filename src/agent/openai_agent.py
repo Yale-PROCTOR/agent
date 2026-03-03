@@ -7,9 +7,10 @@ from openhands.sdk import (
     LLM,
     Agent,
     LocalConversation,
-    MessageEvent,
     Tool,
 )
+from openhands.sdk.security.confirmation_policy import NeverConfirm
+from pydantic import SecretStr
 
 from agent.base_agent import AgentResponse, BaseAgent
 from agent.utils import getLogger
@@ -45,12 +46,13 @@ class OpenAIAgent(BaseAgent):
 
         litellm_extra_body: dict[str, Any] = {
             "chat_template_kwargs": {"enable_thinking": False},
+            "return_token_ids": False,
         }
 
         llm = LLM(
-            model=self.model_id,
+            model=f"openai/{self.model_id}",
             base_url=self.base_url,
-            api_key=self.api_key,
+            api_key=SecretStr(self.api_key),
             temperature=params.pop("temperature", 0),
             timeout=int(timeout_sec) if timeout_sec else None,
             litellm_extra_body=litellm_extra_body,
@@ -68,6 +70,7 @@ class OpenAIAgent(BaseAgent):
             workspace=".",
             persistence_dir=None,
         )
+        conv.set_confirmation_policy(NeverConfirm())
         conv.send_message(prompt)
 
         exception: Exception | None = None
@@ -88,18 +91,14 @@ class OpenAIAgent(BaseAgent):
             logger.error(f"Exception during {self.name} query", exc_info=e)
             stop_reason = f"error: {e}"
 
-        message_events = [
-            event for event in conv.state.events if isinstance(event, MessageEvent)
-        ]
-
-        if not message_events and exception is not None:
+        if exception is not None:
             return AgentResponse.create_partial_response(
                 content=str(exception),
                 agent_name=self.name,
             )
 
         return AgentResponse(
-            events=message_events,
+            events=list(conv.state.events),
             stats=conv.conversation_stats,
             stop_reason=stop_reason,
             agent_name=self.name,
