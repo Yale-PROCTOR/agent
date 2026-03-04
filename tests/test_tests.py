@@ -240,7 +240,9 @@ def test_RunTestsTool_call(
     assert not observation.is_error
     assert observation.error == ""
 
-    expected_pair = (observation.result.format_readable(), "")
+    expected_res = observation.result.format_readable()
+    expected_err = ""
     llm_content = observation.to_llm_content
-    assert len(llm_content) == 1
-    assert llm_content[0].text == str(expected_pair)
+    assert len(llm_content) == 2
+    assert llm_content[0].text == expected_res
+    assert llm_content[1].text == expected_err

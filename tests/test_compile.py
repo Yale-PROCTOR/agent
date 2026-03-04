@@ -175,13 +175,15 @@ def test_RefreshCompileLintsTool_call(
     assert observation.error == ""
     assert not observation.is_error
 
-    expected_pair = (
-        CargoResult.from_merged(filtered_list).format_readable(format="file_count"),
-        "",
+    expected_res = CargoResult.from_merged(filtered_list).format_readable(
+        format="file_count"
     )
+    expected_err = ""
+
     llm_content = observation.to_llm_content
-    assert len(llm_content) == 1
-    assert llm_content[0].text == str(expected_pair)
+    assert len(llm_content) == 2
+    assert llm_content[0].text == expected_res
+    assert llm_content[1].text == expected_err
 
 
 def test_ViewCompileLintsTool_call_before_refresh():
@@ -230,11 +232,12 @@ def test_ViewCompileLintsTool_call_after_refresh(
     # structured field
     assert observation.result.res_data_lint == filtered_list
 
-    expected_pair = (
-        CargoResult.from_merged(filtered_list).format_readable(format="file_base"),
-        "",
+    expected_res = CargoResult.from_merged(filtered_list).format_readable(
+        format="file_base"
     )
+    expected_err = ""
 
     llm_content = observation.to_llm_content
-    assert len(llm_content) == 1
-    assert llm_content[0].text == str(expected_pair)
+    assert len(llm_content) == 2
+    assert llm_content[0].text == expected_res
+    assert llm_content[1].text == expected_err

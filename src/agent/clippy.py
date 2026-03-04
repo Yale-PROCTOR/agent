@@ -274,8 +274,10 @@ class RefreshClippyLintsObservation(Observation):
 
     @property
     def to_llm_content(self) -> Sequence[TextContent]:
-        text = str((self.result.format_readable(format="file_count"), self.error))
-        return [TextContent(text=text)]
+        return [
+            TextContent(text=self.result.format_readable(format="file_count")),
+            TextContent(text=self.error),
+        ]
 
 
 class RefreshClippyLintsTool(
@@ -333,8 +335,10 @@ class ViewClippyLintsObservation(Observation):
 
     @property
     def to_llm_content(self) -> Sequence[TextContent]:
-        text = str((self.result.format_readable(format="file_base"), self.error))
-        return [TextContent(text=text)]
+        return [
+            TextContent(text=self.result.format_readable(format="file_base")),
+            TextContent(text=self.error),
+        ]
 
 
 class ViewClippyLintsTool(
