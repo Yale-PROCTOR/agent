@@ -1006,7 +1006,7 @@ class RustAnalyzerSession:
         }
 
 
-rust_analyzer_mcp_prompt = """\
+RUST_ANALYZER_MCP_PROMPT = """\
 ## rust-analyzer LSP tools
 
 ### When to use LSP tools instead of `editor_view`
@@ -1110,7 +1110,9 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
     )
 
     async def get_definition(
-        file_path: str, line: int, character: int
+        file_path: str,
+        line: int,
+        character: int,
     ) -> dict[str, Any]:
         return await session.get_definition(file_path, line, character)
 
@@ -1142,7 +1144,10 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
     )
 
     async def get_references(
-        file_path: str, line: int, character: int, include_declaration: bool = True
+        file_path: str,
+        line: int,
+        character: int,
+        include_declaration: bool = True,
     ) -> dict[str, Any]:
         return await session.get_references(
             file_path, line, character, include_declaration
@@ -1161,7 +1166,9 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
     )
 
     async def get_type_definition(
-        file_path: str, line: int, character: int
+        file_path: str,
+        line: int,
+        character: int,
     ) -> dict[str, Any]:
         return await session.get_type_definition(file_path, line, character)
 
@@ -1178,7 +1185,9 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
     )
 
     async def get_implementations(
-        file_path: str, line: int, character: int
+        file_path: str,
+        line: int,
+        character: int,
     ) -> dict[str, Any]:
         return await session.get_implementations(file_path, line, character)
 
@@ -1209,7 +1218,9 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
     )
 
     async def get_code_actions(
-        file_path: str, line: int, character: int
+        file_path: str,
+        line: int,
+        character: int,
     ) -> dict[str, Any]:
         return await session.get_code_actions(file_path, line, character)
 
@@ -1226,7 +1237,10 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
     )
 
     async def apply_code_action(
-        file_path: str, line: int, character: int, action_index: int
+        file_path: str,
+        line: int,
+        character: int,
+        action_index: int,
     ) -> dict[str, Any]:
         return await session.apply_code_action(file_path, line, character, action_index)
 
@@ -1242,7 +1256,9 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
     )
 
     async def get_signature_help(
-        file_path: str, line: int, character: int
+        file_path: str,
+        line: int,
+        character: int,
     ) -> dict[str, Any]:
         return await session.get_signature_help(file_path, line, character)
 
@@ -1260,7 +1276,9 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
     )
 
     async def get_inlay_hints(
-        file_path: str, start_line: int, end_line: int
+        file_path: str,
+        start_line: int,
+        end_line: int,
     ) -> dict[str, Any]:
         return await session.get_inlay_hints(file_path, start_line, end_line)
 
@@ -1285,7 +1303,11 @@ def _make_server() -> tuple[FastMCP, RustAnalyzerSession]:
         depth: int = 1,
     ) -> dict[str, Any]:
         return await session.get_call_hierarchy(
-            file_path, line, character, direction, depth
+            file_path,
+            line,
+            character,
+            direction,
+            depth,
         )
 
     mcp.add_tool(
