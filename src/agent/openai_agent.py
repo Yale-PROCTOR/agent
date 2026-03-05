@@ -13,6 +13,7 @@ from openhands.sdk.security.confirmation_policy import NeverConfirm
 from pydantic import SecretStr
 
 from agent.base_agent import AgentResponse, BaseAgent
+from agent.prompts import ensure_system_prompt_file
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -50,6 +51,7 @@ class OpenAIAgent(BaseAgent):
         }
 
         llm = LLM(
+            usage_id=self.name,
             model=f"openai/{self.model_id}",
             base_url=self.base_url,
             api_key=SecretStr(self.api_key),
@@ -58,11 +60,16 @@ class OpenAIAgent(BaseAgent):
             litellm_extra_body=litellm_extra_body,
         )
 
+        tools = [Tool(name=name, params=params) for name, params in tool_specs]
+        system_prompt_kwargs = {"llm_security_analyzer": False}
+
         agent = Agent(
             llm=llm,
-            system_prompt_kwargs={"llm_security_analyzer": False},
-            tools=[Tool(name=name, params=p) for name, p in tool_specs],
+            system_prompt_filename=ensure_system_prompt_file().as_posix(),
+            system_prompt_kwargs=system_prompt_kwargs,
+            tools=tools,
             mcp_config=mcp_config,
+            include_default_tools=["FinishTool"],
         )
 
         conv = LocalConversation(
@@ -70,6 +77,7 @@ class OpenAIAgent(BaseAgent):
             workspace=".",
             persistence_dir=None,
         )
+        conv.set_security_analyzer(None)
         conv.set_confirmation_policy(NeverConfirm())
         conv.send_message(prompt)
 

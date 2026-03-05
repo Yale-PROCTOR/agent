@@ -1,8 +1,13 @@
+from pathlib import Path
+
 from agent.git_ops import GIT_TOOLS, GIT_TOOLS_PROMPT
-from agent.rust_analyzer_mcp import rust_analyzer_mcp_prompt
+from agent.rust_analyzer_mcp import RUST_ANALYZER_MCP_PROMPT
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
+
+PROMPT_DIR = Path(__file__).resolve().parent.parent / ".prompts"
+SYSTEM_PROMPT_FILE = PROMPT_DIR / "system_prompt.j2"
 
 SYSTEM_PROMPT = """\
 You are an expert in analyzing Rust code and improving its idiomaticity.
@@ -36,25 +41,24 @@ Follow this execution plan to avoid excessive tool calls:
      `view_*` - never use `view_compile_lints` to inspect items from
      `refresh_clippy_lints` or vice-versa**, even if the output contains
      rustc errors (clippy always includes rustc errors in its own output).
-   - Use `editor_view` with a **narrow `view_range`** to read only the
+   - Use the editor `view` with a **narrow `view_range`** to read only the
      specific lines of code that need fixing. Do NOT load the entire file.
 
 2. **Cross-file Navigation and Code Understanding (LSP)**:
    *(Available only when rust-analyzer tools are listed in the tool usage notes below.)*
-   When available, prefer LSP tools over `editor_view` for any lookup that does not
+   When available, prefer LSP tools over the editor `view` for any lookup that does not
    require surrounding context lines. See the **rust-analyzer LSP tools** section
-   below for the full decision tree. If no LSP tools are listed, use `editor_view`
+   below for the full decision tree. If no LSP tools are listed, use the editor `view`
    for cross-file lookups.
 
 3. **Targeted Editing**:
-   - Apply your changes using the editor tools (e.g. `editor_str_replace`,
-     `editor_pattern_replace`, `editor_insert`).
+   - Apply your changes using the editor tools.
    - You can batch multiple edits together if you are confident in your plan.
    - **It is PROHIBITED** to use #[allow(clippy::.)] directives, it is better to
      stop your turn than use them to circumvent lints.
 
 4. **Inspection and Verification**:
-   - Do NOT use `editor_view` to verify your edits.
+   - Do NOT use the editor `view` to verify your edits.
    - Instead, use `git_diff_unstaged` to quickly inspect exactly what
      changes you have made.
    - You can run `refresh_compile_lints` or `refresh_clippy_lints` to verify
@@ -72,11 +76,17 @@ Start using the tools to resolve the clippy lints and rustc errors.
 You **MUST NOT** modify the code in any other way you are not instructed to.
 </instructions>"""
 
-
 specific_tool_prompts = {
     GIT_TOOLS: GIT_TOOLS_PROMPT,
-    "rust_analyzer_mcp": rust_analyzer_mcp_prompt,
+    "rust_analyzer_mcp": RUST_ANALYZER_MCP_PROMPT,
 }
+
+
+def ensure_system_prompt_file() -> Path:
+    PROMPT_DIR.mkdir(parents=True, exist_ok=True)
+    if not SYSTEM_PROMPT_FILE.exists():
+        SYSTEM_PROMPT_FILE.write_text(SYSTEM_PROMPT)
+    return SYSTEM_PROMPT_FILE
 
 
 def create_tool_usage_prompt(tool_names: list[str]):
