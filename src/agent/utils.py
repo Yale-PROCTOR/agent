@@ -3,6 +3,8 @@ import sys
 from contextlib import contextmanager
 from typing import Any, TextIO
 
+from rich.logging import RichHandler
+
 _default_logging_format = (
     "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 )
@@ -75,6 +77,15 @@ def redirectStream(
     old_sh_stream = None
     redirect_sh_stream = isinstance(sh, logging.StreamHandler)
 
+    # openhands uses the root logger
+    root_logger = logging.root
+    old_root_sh_stream = None
+    orig_root_sh: RichHandler | None = None
+    if root_logger.hasHandlers():
+        handler = logging.root.handlers[0]
+        if isinstance(handler, RichHandler):
+            orig_root_sh = handler
+
     orig_sys_out = sys.stdout
     orig_sys_err = sys.stderr
 
@@ -86,10 +97,18 @@ def redirectStream(
         sys.stderr = new_sys_err
         if redirect_sh_stream:
             old_sh_stream = sh.setStream(new_sys_err)
+
+            if orig_root_sh:
+                old_root_sh_stream = orig_root_sh.console.file
+                orig_root_sh.console.file = new_out_stream
         yield
 
     finally:
         sys.stdout = orig_sys_out
         sys.stderr = orig_sys_err
-        if old_sh_stream and redirect_sh_stream:
-            sh.setStream(old_sh_stream)
+        if redirect_sh_stream:
+            if old_sh_stream:
+                sh.setStream(old_sh_stream)
+
+            if old_root_sh_stream and orig_root_sh:
+                orig_root_sh.console.file = old_root_sh_stream
