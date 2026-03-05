@@ -178,7 +178,7 @@ class RustAnalyzerSession:
         """Send an LSP request and await the response."""
 
         if self._lsp_writer is None:
-            msg = "LSP writer not initialised"
+            msg = "LSP writer not initialized"
             raise RuntimeError(msg)
 
         req_id = self._next_id()
@@ -199,7 +199,7 @@ class RustAnalyzerSession:
         """Send an LSP notification (no response expected)."""
 
         if self._lsp_writer is None:
-            msg = "LSP writer not initialised"
+            msg = "LSP writer not initialized"
             raise RuntimeError(msg)
 
         payload: dict[str, Any] = {
@@ -330,10 +330,10 @@ class RustAnalyzerSession:
             },
         )
 
+        logger.info("rust-analyzer initialized")
         capabilities = list(response.get("result", {}).get("capabilities", {}).keys())
-        logger.info(
-            f"rust-analyzer initialised. Server capabilities: {capabilities}",
-        )
+        logger.debug(f"Server capabilities: {capabilities}")
+
         await self._send_notification("initialized", {})
 
     async def _ensure_open(self, uri: str, file_path: str) -> None:
