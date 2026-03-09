@@ -3,6 +3,7 @@ import shutil
 import socket
 import subprocess
 import time
+from abc import abstractmethod
 from argparse import (
     REMAINDER,
     ArgumentDefaultsHelpFormatter,
@@ -16,20 +17,73 @@ from subprocess import Popen
 from sys import stderr
 
 from agent.translate import get_parser as translate_get_parser
-from agent.translate import main as translate_main
-from agent.utils import getLogger, redirectStream
+from agent.utils import getLogger
 
 logger = getLogger(__name__, is_main=True)
 
 
-class VLLM:
+class Apptainer:
+    TMP_DIR = Path("/tmp")
+    VAR_TMP_DIR = Path("/var/tmp")
+    HF_HOME = Path(os.getenv("HF_HOME", "/tmp")).resolve()
+    VLLM_CACHE_ROOT = Path(os.getenv("VLLM_CACHE_ROOT", "/tmp")).resolve()
+    VLLM_CONFIG_ROOT = Path(os.getenv("VLLM_CONFIG_ROOT", "/tmp")).resolve()
+
+    ROOT_DIR = Path(__file__).parent.parent.parent.resolve()
+    APPTAINER_DIR = ROOT_DIR / "apptainer"
+    APPTAINER_SIF = APPTAINER_DIR / "apptainer.sif"
+    APPTAINER_OVERLAY = APPTAINER_DIR / "apptainer_ext3.img"
+
+    _BINDS: list[Path] = [
+        TMP_DIR,
+        VAR_TMP_DIR,
+        HF_HOME,
+        VLLM_CACHE_ROOT,
+        VLLM_CONFIG_ROOT,
+        ROOT_DIR,
+    ]
+
+    _ENVS: list[str] = [
+        f"HF_HOME={HF_HOME}",
+        f"VLLM_CACHE_ROOT={VLLM_CACHE_ROOT}",
+        f"VLLM_CONFIG_ROOT={VLLM_CONFIG_ROOT}",
+    ]
+
+    def create_command(common_bench_dir: Path) -> list[str]:
+        bind_args = []
+        for bind_path in [common_bench_dir] + Apptainer._BINDS:
+            bind_args.extend(["--bind", bind_path.as_posix()])
+
+        env_args = []
+        for env_str in Apptainer._ENVS:
+            env_args.extend(["--env", env_str])
+
+        return [
+            "apptainer",
+            "exec",
+            "--nv",
+            "--overlay",
+            Apptainer.APPTAINER_OVERLAY.as_posix(),
+            "--containall",
+            "--pwd",
+            Apptainer.ROOT_DIR.as_posix(),
+            *bind_args,
+            *env_args,
+            Apptainer.APPTAINER_SIF.as_posix(),
+        ]
+
+
+class InferenceEngine:
     def __init__(
         self,
-        first_port: int = 8000,
-        last_port: int = 8100,
+        name: str,
+        first_port: int,
+        last_port: int,
     ):
+        self.name = name
         self.first_port = first_port
         self.last_port = last_port
+        self.base_url: str | None = None
         self.process: Popen[bytes] | None = None
         self.log_fp: TextIOWrapper | None = None
 
@@ -44,40 +98,46 @@ class VLLM:
 
         return None
 
+    @abstractmethod
+    def _create_cmd_info(
+        self,
+        model_id: str,
+        host: str,
+        port: int,
+        args: list[str],
+    ) -> tuple[str, list[str]]:
+        raise NotImplementedError()
+
     def start(
         self,
         model_id: str,
-        vllm_args: list[str],
+        args: list[str],
         port: int | None = None,
-    ) -> str | None:
+    ) -> bool:
         host = "localhost"
+        name = self.name
+
+        log_dir = Path(f"{name}_logs")
+        log_dir.mkdir(exist_ok=True)
+        log_path = log_dir / f"{name}_{int(time.time())}.log"
+        log_fp = log_path.open("w")
 
         if port is None:
             port = self.get_available_port(self.first_port, self.last_port)
             if port is None:
                 range = f"[{self.first_port}, {self.last_port}]"
                 logger.critical(f"No available port found in {range}")
-                return None
+                return False
 
-        base_url = f"http://localhost:{port}/v1"
+        base_url, cmd = self._create_cmd_info(model_id, host, port, args)
 
-        log_dir = Path("vllm_logs")
-        log_dir.mkdir(exist_ok=True)
-        log_path = log_dir / f"vllm_{int(time.time())}.log"
-        log_fp = log_path.open("w")
-
-        cmd = [
-            "vllm",
-            "serve",
-            "--host",
-            host,
-            "--port",
-            f"{port}",
-            *vllm_args,
-            model_id,
-        ]
-
-        logger.info(f"starting vllm on port {port}, logging to {log_path}")
+        logger.info(
+            f"starting local inference engine\n"
+            f"name: {name}\n"
+            f"port: {port}\n"
+            f"logs: {log_path}\n"
+            f"cmd: {' '.join(cmd)}\n"
+        )
 
         process = subprocess.Popen(
             cmd,
@@ -86,29 +146,30 @@ class VLLM:
             start_new_session=True,
         )
 
-        # wait for vllm to connect
+        # wait for the executable to connect
         while True:
             if process.poll() is not None:
-                logger.critical("vllm terminated abruptly")
+                logger.critical(f"{name} terminated abruptly")
                 log_fp.close()
-                return None
+                return False
 
             try:
                 with socket.create_connection((host, port), timeout=1):
                     break
 
             except (TimeoutError, ConnectionRefusedError, OSError):
-                logger.info(f"waiting for vllm to connect to {host}:{port}")
+                logger.info(f"waiting for {name} to connect to {host}:{port}")
                 time.sleep(10)
 
-        logger.info("vllm is connected")
+        logger.info(f"{name} is connected")
 
         self.process = process
         self.log_fp = log_fp
-        return base_url
+        self.base_url = base_url
+        return True
 
     def stop(self):
-        logger.info("shutting down vllm")
+        logger.info(f"shutting down {self.name}")
 
         if self.process:
             self.process.terminate()
@@ -120,7 +181,77 @@ class VLLM:
         if self.log_fp:
             self.log_fp.close()
 
-        logger.info("vllm has shut down")
+        logger.info(f"{self.name} has shut down")
+
+
+class VLLM(InferenceEngine):
+    def __init__(
+        self,
+        first_port: int = 8000,
+        last_port: int = 8100,
+    ):
+        super().__init__(
+            name="vllm",
+            first_port=first_port,
+            last_port=last_port,
+        )
+
+    def _create_cmd_info(
+        self,
+        model_id: str,
+        host: str,
+        port: int,
+        args: list[str],
+    ) -> tuple[str, list[str]]:
+        base_url = f"http://localhost:{port}/v1"
+
+        cmd = [
+            "vllm",
+            "serve",
+            "--host",
+            host,
+            "--port",
+            f"{port}",
+            *args,
+            model_id,
+        ]
+
+        return base_url, cmd
+
+
+class SGLang(InferenceEngine):
+    def __init__(
+        self,
+        first_port: int = 8000,
+        last_port: int = 8100,
+    ):
+        super().__init__(
+            name="sglang",
+            first_port=first_port,
+            last_port=last_port,
+        )
+
+    def _create_cmd_info(
+        self,
+        model_id: str,
+        host: str,
+        port: int,
+        args: list[str],
+    ) -> tuple[str, list[str]]:
+        base_url = f"http://localhost:{port}/v1"
+
+        cmd = [
+            "sglang",
+            "--host",
+            host,
+            "--port",
+            f"{port}",
+            "--model-path",
+            model_id,
+            *args,
+        ]
+
+        return base_url, cmd
 
 
 def copy_rust_project(source_dir, dest_dir):
@@ -154,6 +285,7 @@ def get_project_dir(
 
 class Translation:
     ignore_required_translate_pairs = [
+        ("--model_id", "none"),
         ("--project_dir", "none"),
         ("--res_dir", "none"),
         ("--agent_type", "openai"),
@@ -169,137 +301,207 @@ class Translation:
         translate_parser = translate_get_parser()
         return translate_parser.parse_args(new_args)
 
-    def run_single(translate_args: Namespace):
-        project_dir = translate_args.project_dir
+    def get_local_engine(model_id: str, args: Namespace) -> InferenceEngine | None:
+        if "--tool-call-parser" not in args.engine_args:
+            logger.critical(
+                "required for local_openai: --engine_args --tool-call-parser <name>"
+            )
+            return None
+
+        engine_info = {
+            "vllm": (VLLM, args.default_vllm_args),
+            "sglang": (SGLang, args.default_sglang_args),
+        }
+
+        engine_cls, default_engine_args = engine_info.get(args.engine, (None, None))
+        if engine_cls is None:
+            logger.info(f"Not supported engine: {args.engine}")
+            return None
+
+        engine: InferenceEngine = engine_cls()
+        all_engine_args = default_engine_args + args.engine_args
+        ok = engine.start(model_id, all_engine_args)
+        if not ok:
+            return None
+
+        return engine
+
+    def run_single(
+        project_dir: Path,
+        translate_args: list[str],
+        apptainer_cmd: list[str],
+    ):
         res_dir = project_dir / "llm"
         res_dir.mkdir(parents=True, exist_ok=True)
-        translate_args.res_dir = str(res_dir)
 
         out_log = res_dir / "log.out"
         err_log = res_dir / "log.err"
+
+        translate_args.extend(("--project_dir", project_dir.as_posix()))
+        translate_args.extend(("--res_dir", res_dir.as_posix()))
+
+        cmd = apptainer_cmd + [
+            "uv",
+            "run",
+            "translate",
+            *translate_args,
+        ]
 
         try:
             with (
                 out_log.open("w") as out_fp,
                 err_log.open("w") as err_fp,
-                redirectStream(out_fp, err_fp),
             ):
-                translate_main(translate_args)
+                subprocess.run(
+                    cmd,
+                    stdout=out_fp,
+                    stderr=err_fp,
+                    check=True,
+                )
 
         except Exception as e:
             logger.error(f"Exception during translation of {project_dir}", exc_info=e)
 
-    def run(args: Namespace, translate_args: Namespace):
-        model_id = translate_args.model_id
-        vllm = None
+    def run(
+        args: Namespace,
+        translate_args: list[str],
+        apptainer_cmd: list[str],
+    ):
+        engine = None
+        translate_args.extend(("--model_id", args.model_id))
 
         if args.agent_host == "local_openai":
-            if "--tool-call-parser" not in args.vllm_args:
-                logger.critical(
-                    "required for local_openai: --vllm_args --tool-call-parser <name>"
-                )
+            engine = Translation.get_local_engine(args.model_id, args)
+            if not engine:
+                logger.critical("Failed to initialize engine")
                 return
 
-            vllm = VLLM()
-            all_vllm_args = args.default_vllm_args + args.vllm_args
-            base_url = vllm.start(model_id, all_vllm_args)
-            if not base_url:
-                return
-
-            translate_args.agent_type = "openai"
-            translate_args.base_url = base_url
-            translate_args.api_key = "None"
+            translate_args.extend(("--agent_type", "openai"))
+            translate_args.extend(("--base_url", str(engine.base_url)))
+            translate_args.extend(("--api_key", "none"))
 
         elif args.agent_host == "remote_openai":
-            translate_args.agent_type = "openai"
+            translate_args.extend(("--agent_type", "openai"))
 
         else:
             logger.critical(f"Unknown agent_host: {args.agent_host}")
             return
 
-        for source_project_dir in args.source_project_dirs:
-            source_project_dir = Path(source_project_dir).resolve()
-            project_dir = get_project_dir(
-                source_project_dir,
-                args.postfix,
-                model_id,
-            ).resolve()
-            translate_args.project_dir = project_dir
+        try:
+            for source_project_dir in args.source_project_dirs:
+                source_project_dir = Path(source_project_dir).resolve()
+                project_dir = get_project_dir(
+                    source_project_dir,
+                    args.postfix,
+                    args.model_id,
+                ).resolve()
 
-            try:
-                copy_rust_project(source_project_dir, project_dir)
-                logger.info(f"Processing {source_project_dir} -> {project_dir}")
+                try:
+                    copy_rust_project(source_project_dir, project_dir)
+                    logger.info(f"Processing {source_project_dir} -> {project_dir}")
 
-                Translation.run_single(translate_args)
+                    Translation.run_single(
+                        project_dir,
+                        translate_args,
+                        apptainer_cmd,
+                    )
 
-                Unsafety.run_single(translate_args.project_dir)
-                Idiomaticity.run_single(translate_args.project_dir)
-                Tests.run_single(translate_args.project_dir)
+                    Unsafety.run_single(project_dir, apptainer_cmd)
+                    Idiomaticity.run_single(project_dir, apptainer_cmd)
+                    Tests.run_single(project_dir, apptainer_cmd)
 
-            except Exception as e:
-                logger.error(f"Exception processing {project_dir}", exc_info=e)
+                except Exception as e:
+                    logger.error(f"Exception processing {project_dir}", exc_info=e)
 
-        if vllm:
-            vllm.stop()
+        finally:
+            if engine:
+                engine.stop()
 
 
 class Unsafety:
-    def run_single(project_dir: Path):
+    def run_single(project_dir: Path, apptainer_cmd: list[str]):
         out_file = project_dir / "results/unsafety.json"
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
-        with out_file.open("w+") as fp:
-            subprocess.run(
-                ["measure_unsafety", str(project_dir)],
-                stdout=fp,
-                stderr=subprocess.STDOUT,
-                check=True,
-            )
-            print(out_file.read_text(), file=stderr)
+        cmd = apptainer_cmd + [
+            "measure_unsafety",
+            str(project_dir),
+        ]
 
-    def run(project_dirs: list[Path]):
+        try:
+            with out_file.open("w+") as fp:
+                subprocess.run(
+                    cmd,
+                    stdout=fp,
+                    stderr=subprocess.STDOUT,
+                    check=True,
+                )
+                print(out_file.read_text(), file=stderr)
+
+        except Exception as e:
+            logger.error(f"Exception processing {project_dir}", exc_info=e)
+
+    def run(project_dirs: list[Path], apptainer_cmd: list[str]):
         for project_dir in project_dirs:
-            Unsafety.run_single(project_dir)
+            Unsafety.run_single(project_dir, apptainer_cmd)
 
 
 class Idiomaticity:
-    def run_single(project_dir: Path):
+    def run_single(project_dir: Path, apptainer_cmd: list[str]):
+        apptainer_cmd = apptainer_cmd or []
         out_file = project_dir / "results/idiomaticity.json"
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
-        subprocess.run(
-            [
-                "measure_idiomaticity",
-                "--include_ccc",
-                "--output",
-                str(out_file),
-                str(project_dir),
-            ],
-            check=True,
-        )
+        cmd = apptainer_cmd + [
+            "measure_idiomaticity",
+            "--include_ccc",
+            "--output",
+            str(out_file),
+            str(project_dir),
+        ]
 
-    def run(project_dirs: list[Path]):
+        try:
+            subprocess.run(cmd, check=True)
+
+        except Exception as e:
+            logger.error(f"Exception processing {project_dir}", exc_info=e)
+
+    def run(project_dirs: list[Path], apptainer_cmd: list[str]):
         for project_dir in project_dirs:
-            Idiomaticity.run_single(project_dir)
+            Idiomaticity.run_single(project_dir, apptainer_cmd)
 
 
 class Tests:
-    def run_single(project_dir: Path):
+    def run_single(project_dir: Path, apptainer_cmd: list[str] | None = None):
+        apptainer_cmd = apptainer_cmd or []
         tests_xml = project_dir / "results/tests.xml"
         tests_xml.parent.mkdir(parents=True, exist_ok=True)
 
-        subprocess.run(
-            ["run_tests", str(project_dir), str(tests_xml), "--verbose"],
-            check=True,
-        )
+        cmd = apptainer_cmd + [
+            "run_tests",
+            str(project_dir),
+            str(tests_xml),
+            "--verbose",
+        ]
 
-    def run(project_dirs: list[Path]):
+        try:
+            subprocess.run(cmd, check=True)
+
+        except Exception as e:
+            logger.error(f"Exception processing {project_dir}", exc_info=e)
+
+    def run(project_dirs: list[Path], apptainer_cmd: list[str] | None = None):
         for project_dir in project_dirs:
-            Tests.run_single(project_dir)
+            Tests.run_single(project_dir, apptainer_cmd)
 
 
 class ClippyFix:
-    def run_single(source_project_dir: Path, postfix: str):
+    def run_single(
+        source_project_dir: Path,
+        postfix: str,
+        apptainer_cmd: list[str],
+    ):
+        apptainer_cmd = apptainer_cmd or []
         source_project_dir = Path(source_project_dir)
         project_dir = get_project_dir(
             source_project_dir=source_project_dir,
@@ -310,49 +512,57 @@ class ClippyFix:
 
         logger.info(f"Running clippy --fix in {project_dir}")
 
-        while True:
-            cmd = [
-                "cargo",
-                "clippy",
-                "--fix",
-                "--allow-no-vcs",
-                "--allow-dirty",
-                "--manifest-path",
-                str(project_dir / "Cargo.toml"),
-            ]
+        cmd = apptainer_cmd + [
+            "cargo",
+            "clippy",
+            "--fix",
+            "--allow-no-vcs",
+            "--allow-dirty",
+            "--manifest-path",
+            str(project_dir / "Cargo.toml"),
+        ]
 
-            process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
+        try:
+            while True:
+                process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
 
-            if process.stdout is None:
-                break
-
-                run_again = False
-                search_str = "run `cargo clippy --fix"
-
-                while True:
-                    line = process.stdout.readline()
-                    if not line and process.poll() is not None:
-                        break
-
-                    if line:
-                        logger.info(line)
-                        if search_str in line:
-                            run_again = True
-
-                if not run_again:
+                if process.stdout is None:
                     break
 
-                logger.info("Running nested clippy --fix")
+                    run_again = False
+                    search_str = "run `cargo clippy --fix"
 
-    def run(source_project_dirs: list[Path], postfix: str):
+                    while True:
+                        line = process.stdout.readline()
+                        if not line and process.poll() is not None:
+                            break
+
+                        if line:
+                            logger.info(line)
+                            if search_str in line:
+                                run_again = True
+
+                    if not run_again:
+                        break
+
+                    logger.info("Running nested clippy --fix")
+
+        except Exception as e:
+            logger.error(f"Exception processing {project_dir}", exc_info=e)
+
+    def run(
+        source_project_dirs: list[Path],
+        postfix: str,
+        apptainer_cmd: list[str],
+    ):
         for source_project_dir in source_project_dirs:
-            ClippyFix.run_single(source_project_dir, postfix)
+            ClippyFix.run_single(source_project_dir, postfix, apptainer_cmd)
 
 
 def get_parser() -> ArgumentParser:
@@ -395,6 +605,12 @@ def get_parser() -> ArgumentParser:
         formatter_class=CustomFormatter,
     )
     parser_trans.add_argument(
+        "--model_id",
+        type=str,
+        required=True,
+        help="the identifier of the model",
+    )
+    parser_trans.add_argument(
         "--postfix",
         default="",
         help="postfix for directory names (include separator, e.g. _v1)",
@@ -406,6 +622,22 @@ def get_parser() -> ArgumentParser:
         help="agent host type",
     )
     parser_trans.add_argument(
+        "--in_apptainer",
+        action="store_true",
+        help="run translation in apptainer",
+    )
+    parser_trans.add_argument(
+        "--apptainer_common_dir",
+        type=Path,
+        help="[apptainer|required] common bechmark directory to bind in apptainer",
+    )
+    parser_trans.add_argument(
+        "--engine",
+        choices=["vllm", "sglang"],
+        default="vllm",
+        help="select the local inference engine",
+    )
+    parser_trans.add_argument(
         "--default_vllm_args",
         nargs="*",
         default=[
@@ -414,14 +646,25 @@ def get_parser() -> ArgumentParser:
             "--enable-prefix-caching",
             "--async-scheduling",
         ],
-        help="default arguments passed to vLLM in addition to --vllm_args",
+        help="default arguments passed to vLLM in addition to --engine_args",
     )
     parser_trans.add_argument(
-        "--vllm_args",
-        dest="vllm_args",
+        "--default_sglang_args",
+        nargs="*",
+        default=[
+            "--chunked-prefill-size",
+            "1024",
+            "--enable-p2p-check",
+        ],
+        help="default arguments passed to SGLang in addition to --engine_args",
+    )
+    parser_trans.add_argument(
+        "--engine_args",
+        dest="engine_args",
         nargs=REMAINDER,
         default=[],
-        help="all arguments after --vllm_args are passed to vLLM",
+        help="all arguments after --engine_args are passed to the "
+        "local inference engine specified in --engine",
     )
 
     # unsafety
@@ -465,23 +708,31 @@ def main():
     os.environ["TOKENIZERS_PARALLELISM"] = "true"
     os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 
-    args, partial_translate_args = get_parser().parse_known_args()
+    args, translate_args = get_parser().parse_known_args()
+
+    apptainer_cmd = []
+    if args.in_apptainer:
+        if args.apptainer_common_dir is None:
+            logger.critical("--apptainer_common_dir is required for the apptainer")
+            return
+
+        apptainer_cmd = Apptainer.create_command(args.apptainer_common_dir)
 
     if args.mode == "translation":
-        translate_args = Translation.prepare_translate_args(partial_translate_args)
-        Translation.run(args, translate_args)
+        # translate_args = Translation.prepare_translate_args(partial_translate_args)
+        Translation.run(args, translate_args, apptainer_cmd)
 
     elif args.mode == "unsafety":
-        Unsafety.run(args.source_project_dirs)
+        Unsafety.run(args.source_project_dirs, apptainer_cmd)
 
     elif args.mode == "idiomaticity":
-        Idiomaticity.run(args.source_project_dirs)
+        Idiomaticity.run(args.source_project_dirs, apptainer_cmd)
 
     elif args.mode == "tests":
-        Tests.run(args.source_project_dirs)
+        Tests.run(args.source_project_dirs, apptainer_cmd)
 
     elif args.mode == "clippy_fix":
-        ClippyFix.run(args.source_project_dirs, args.postfix)
+        ClippyFix.run(args.source_project_dirs, args.postfix, apptainer_cmd)
 
     else:
         logger.error(f"Unknown mode: {args.mode}")
