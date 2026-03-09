@@ -10,6 +10,8 @@ from openhands.sdk import (
 )
 from openhands.sdk.event import Event
 from openhands.tools.file_editor import FileEditorTool
+from openhands.tools.glob import GlobTool
+from openhands.tools.grep import GrepTool
 
 from agent.clippy import CLIPPY_TOOLS
 from agent.compile import COMPILE_TOOLS
@@ -86,6 +88,8 @@ class BaseAgent:
         TESTS_TOOLS,
         GIT_TOOLS,
         FileEditorTool.name,
+        GlobTool.name,
+        GrepTool.name,
     ]
 
     mcp_server_configs: dict[str, Any] = {

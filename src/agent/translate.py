@@ -6,6 +6,8 @@ from queue import Queue
 from time import time
 
 from openhands.tools.file_editor import FileEditorTool
+from openhands.tools.glob import GlobTool
+from openhands.tools.grep import GrepTool
 
 from agent.base_agent import BaseAgent
 from agent.clippy import CLIPPY_TOOLS, Clippy
@@ -159,6 +161,8 @@ class Translate:
                 "project_dir": self.project_dir,
             },
             FileEditorTool.name: {},
+            GlobTool.name: {},
+            GrepTool.name: {},
         }
         for name in available_tool_specs:
             assert name in BaseAgent.available_tool_names
