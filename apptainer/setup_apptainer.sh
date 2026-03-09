@@ -54,38 +54,26 @@ if [[ ! -f "${APPTAINER_OVERLAY}" ]]; then
     echo "Created ${APPTAINER_OVERLAY}"
 else
     echo "Found ${APPTAINER_OVERLAY}"
+    # resize overlay with: e2fsck -f <overlay.img> && resize2fs <overlay.img> <size>G
 fi
 
 # the following will run in the apptainer with access to the host
-# the apptainer has the environment variables already set
-# vllm is installed first, and then the project environment
-# uv is redirected to use the new environment using the UV_PROJECT_ENVIRONMENT
-# finally the strands patch is applied
-STRANDS_PATCH=strands.patch
+# the apptainer has the VENVS_DIR environment variable already set
+# uv is redirected to use the project environment using the UV_PROJECT_ENVIRONMENT
 script="
-    uv venv \${VLLM_VENV} &&
-        uv pip install vllm torch-c-dlpack-ext --torch-backend=auto --python \${VLLM_VENV}
-
-    PROJ_VENV=\${VENVS_DIR}/proj_venv
-    echo \${PROJ_VENV}
-
-    export UV_PROJECT_ENVIRONMENT=\${PROJ_VENV}
     PROJ_VARS_APPTAINER=/.singularity.d/env/99-proj-vars.sh
-    echo export UV_PROJECT_ENVIRONMENT=\${PROJ_VENV} > \${PROJ_VARS_APPTAINER}
+    truncate -s 0 \${PROJ_VARS_APPTAINER}
     chmod +x \${PROJ_VARS_APPTAINER}
 
+    PROJ_VENV=\${VENVS_DIR}/proj_venv
+
     cd ..
+    export UV_PROJECT_ENVIRONMENT=\${PROJ_VENV}
     uv sync
 
-    STRANDS_DIR=\$(find \${PROJ_VENV}/lib -type d -name strands)
-    if [[ ! -f \${STRANDS_DIR}/${STRANDS_PATCH} ]]; then
-        cp ${SCRIPT_DIR}/${STRANDS_PATCH} \${STRANDS_DIR}
-        cd \${STRANDS_DIR}
-        patch --strip 1 --forward --input ${STRANDS_PATCH}
-        echo Applied ${STRANDS_PATCH} in \${STRANDS_DIR}
-    else
-        echo Found ${STRANDS_PATCH} in \${STRANDS_DIR}
-    fi
+    echo export PROJ_VENV=\${PROJ_VENV}
+    echo export UV_PROJECT_ENVIRONMENT=\${PROJ_VENV} >> \${PROJ_VARS_APPTAINER}
+    echo Installed project venv in \${PROJ_VENV}
 "
 apptainer exec --nv --overlay "${APPTAINER_OVERLAY}" "${APPTAINER_SIF}" bash -c "${script}"
 
