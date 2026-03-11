@@ -1,618 +1,982 @@
-import functools
-import os
+"""Adapted from openhands.tools.file_editor"""
+
+from __future__ import annotations
+
 import re
 import shutil
+import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Literal, get_args
+
+from binaryornot.check import is_binary
+from openhands.sdk.conversation import LocalConversation
+from openhands.sdk.conversation.state import ConversationState
+from openhands.sdk.tool import (
+    Action,
+    Observation,
+    ToolAnnotations,
+    ToolDefinition,
+    ToolExecutor,
+    register_tool,
+)
+from openhands.sdk.utils.truncate import maybe_truncate
+from openhands.tools.file_editor.exceptions import (
+    EditorToolParameterInvalidError,
+    EditorToolParameterMissingError,
+    FileValidationError,
+    ToolError,
+)
+from openhands.tools.file_editor.utils.config import SNIPPET_CONTEXT_WINDOW
+from openhands.tools.file_editor.utils.constants import (
+    BINARY_FILE_CONTENT_TRUNCATED_NOTICE,
+    DIRECTORY_CONTENT_TRUNCATED_NOTICE,
+    MAX_RESPONSE_LEN_CHAR,
+    TEXT_FILE_CONTENT_TRUNCATED_NOTICE,
+)
+from openhands.tools.file_editor.utils.diff import visualize_diff
+from openhands.tools.file_editor.utils.encoding import (
+    EncodingManager,
+    with_encoding,
+)
+from openhands.tools.file_editor.utils.history import FileHistoryManager
+from openhands.tools.file_editor.utils.shell import run_shell_cmd
+from pydantic import Field, PrivateAttr
+from rich.text import Text
+
+from agent.utils import getLogger
+
+logger = getLogger(__name__)
 
 
-class Editor:
-    def __init__(
-        self,
-        allowed_dirs: list[Path] | None = None,
-        allowed_files: list[Path] | None = None,
-    ):
+CommandLiteral = Literal["view", "create", "str_replace", "insert", "undo_edit"]
+
+
+class CustomFileEditorAction(Action):
+    """Schema for file editor operations."""
+
+    command: CommandLiteral = Field(
+        description="The commands to run. Allowed options are: `view`, `create`, "
+        "`str_replace`, `insert`, `undo_edit`."
+    )
+
+    path: str = Field(description="Absolute path to file or directory.")
+
+    file_text: str | None = Field(
+        default=None,
+        description="Required parameter of `create` command, with the content of "
+        "the file to be created.",
+    )
+
+    old_str: str | None = Field(
+        default=None,
+        description="Required parameter of `str_replace` command containing the "
+        "string in `path` to replace.",
+    )
+
+    new_str: str | None = Field(
+        default=None,
+        description="Optional parameter of `str_replace` command containing the "
+        "new string (if not given, no string will be added). Required parameter "
+        "of `insert` command containing the string to insert.",
+    )
+
+    insert_line: int | None = Field(
+        default=None,
+        ge=0,
+        description="Required parameter of `insert` command. The `new_str` will "
+        "be inserted AFTER the line `insert_line` of `path`.",
+    )
+
+    view_range: list[int] | None = Field(
+        default=None,
+        description="Optional parameter of `view` command when `path` points to a "
+        "file. If none is given, the full file is shown. If provided, the file "
+        "will be shown in the indicated line number range, e.g. [11, 12] will "
+        "show lines 11 and 12. Indexing at 1 to start. Setting `[start_line, "
+        "-1]` shows all lines from `start_line` to the end of the file.",
+    )
+
+
+class CustomFileEditorObservation(Observation):
+    """A ToolResult that can be rendered as a CLI output."""
+
+    command: CommandLiteral = Field(
+        description=(
+            "The command that was run: `view`, `create`, `str_replace`, "
+            "`insert`, or `undo_edit`."
+        )
+    )
+
+    path: str | None = Field(default=None, description="The file path that was edited.")
+
+    prev_exist: bool = Field(
+        default=True,
+        description="Indicates if the file previously existed. If not, it was created.",
+    )
+
+    old_content: str | None = Field(
+        default=None, description="The content of the file before the edit."
+    )
+
+    new_content: str | None = Field(
+        default=None, description="The content of the file after the edit."
+    )
+
+    _diff_cache: Text | None = PrivateAttr(default=None)
+
+    @property
+    def visualize(self) -> Text:
+        """Return Rich Text representation of this observation.
+
+        Shows diff visualization for meaningful changes (file creation, successful
+        edits), otherwise falls back to agent observation.
         """
-        Editor with allow permissions.
+        text = Text()
 
-        Allow everything if allowed_dirs and allowed_files are empty.
-        """
-        # if needed in the future
-        os.environ["BYPASS_TOOL_CONSENT"] = "true"
+        if self.is_error:
+            text.append("❌ ", style="red bold")
+            text.append(self.ERROR_MESSAGE_HEADER, style="bold red")
 
-        self.CONTENT_HISTORY = {}
-        self.allowed_dirs = [dir.resolve() for dir in allowed_dirs or []]
-        self.allowed_files = {file.resolve() for file in allowed_files or []}
+        if not self._has_meaningful_diff:
+            return super().visualize
 
-        self.valid_commands = [
-            "view",
-            "str_replace",
-            "pattern_replace",
-            "insert",
-            "insert_fun_doc",
-            "find_line",
-            "undo_edit",
-        ]
-
-    def _find_context_line(
-        self,
-        content: str,
-        search_str: str,
-        fuzzy: bool = False,
-    ) -> int:
-        """Find line number based on contextual search.
-        Returns: Line number (0-based) or -1 if not found
-        """
-        lines = content.split("\n")
-
-        if fuzzy:
-            # Convert search text to regex pattern
-            pattern = ".*".join(map(re.escape, search_str.strip().split()))
-            for i, line in enumerate(lines):
-                if re.search(pattern, line, re.IGNORECASE):
-                    return i
-        else:
-            for i, line in enumerate(lines):
-                if search_str in line:
-                    return i
-
-        return -1
-
-    def _validate_pattern(self, pattern: str) -> bool:
-        try:
-            re.compile(pattern)
-            return True
-        except re.error:
-            return False
-
-    def _validate_args(self, command: str, path: Path):
-        if not command:
-            raise ValueError("Command is required")
-
-        if command not in self.valid_commands:
-            raise ValueError(
-                f"Unknown command: {command}. "
-                f"Valid commands: {', '.join(self.valid_commands)}"
+        assert self.path is not None, "path should be set for meaningful diff"
+        # Generate and cache diff visualization
+        if not self._diff_cache:
+            change_applied = self.command != "view" and not self.is_error
+            self._diff_cache = visualize_diff(
+                self.path,
+                self.old_content,
+                self.new_content,
+                n_context_lines=2,
+                change_applied=change_applied,
             )
 
-        path = path.resolve()
+        # Combine error prefix with diff visualization
+        text.append(self._diff_cache)
+        return text
 
-        # allow everything when left unspecified
-        if not self.allowed_dirs and not self.allowed_files:
-            return
+    @property
+    def _has_meaningful_diff(self) -> bool:
+        """Check if there's a meaningful diff to display."""
+        if self.is_error:
+            return False
 
-        in_allowed_dir = False
-        for dir in self.allowed_dirs:
-            if path.is_relative_to(dir):
-                in_allowed_dir = True
+        if not self.path:
+            return False
 
-        allowed_file = path in self.allowed_files
+        if self.command not in ("create", "str_replace", "insert", "undo_edit"):
+            return False
 
-        if not in_allowed_dir and not allowed_file:
-            raise ValueError(f"Access is denied to {path}")
+        # File creation case
+        if self.command == "create" and self.new_content and not self.prev_exist:
+            return True
 
-    def _get_backup_path(self, path: Path) -> Path:
-        return Path(f"{path}.bak")
+        # Only show diff if content actually changed
+        if self.command in ("str_replace", "insert", "undo_edit"):  # noqa: SIM102
+            if self.old_content is not None and self.new_content is not None:
+                return self.old_content != self.new_content
 
-    def _backup(self, path: Path):
-        disable_backup = os.getenv("EDITOR_DISABLE_BACKUP", "").lower()
-        if disable_backup != "true":
-            backup_path = self._get_backup_path(path)
-            shutil.copy2(path, backup_path)
+        return False
 
-    def _get_path_id(self, path: Path) -> str:
-        # content hashing is a slower but more robust alternative
-        pstr = path.resolve().as_posix()
-        mtime_ns = 0
-        size_st = 0
 
-        if path.exists():
-            stats = path.stat()
-            mtime_ns = stats.st_mtime_ns
-            size_st = stats.st_size
+TOOL_DESCRIPTION = """Custom editing tool for viewing, creating and editing files in plain-text format
+* State is persistent across command calls and discussions with the user
+* If `path` is a text file, `view` displays the result of applying `cat -n`. If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep
+* The `create` command cannot be used if the specified `path` already exists as a file
+* If a `command` generates a long output, it will be truncated and marked with `<response clipped>`
+* The `undo_edit` command will revert the last edit made to the file at `path`
+* This tool can be used for creating and editing files in plain-text format.
 
-        return f"{pstr}::{mtime_ns}::{size_st}"
 
-    def _save_content(self, path: Path, content: str) -> None:
-        self.CONTENT_HISTORY[self._get_path_id(path)] = content
+Before using this tool:
+1. Use the view tool to understand the file's contents and context
+2. Verify the directory path is correct (only applicable when creating new files):
+   - Use the view tool to verify the parent directory exists and is the correct location
 
-    def _get_last_content(self, path: Path) -> str | None:
-        return self.CONTENT_HISTORY.get(self._get_path_id(path))
+When making edits:
+   - Ensure the edit results in idiomatic, correct code
+   - Do not leave the code in a broken state
+   - Always use absolute file paths (starting with /)
 
-    def _get_content(self, path: Path) -> str:
-        content = self._get_last_content(path)
-        if content is None:
-            content = path.read_text()
-            self._save_content(path, content)
+CRITICAL REQUIREMENTS FOR USING THIS TOOL:
 
-        return content
+1. EXACT MATCHING: The `old_str` parameter must match EXACTLY one or more consecutive lines from the file, including all whitespace and indentation. The tool will fail if `old_str` matches multiple locations or doesn't match exactly with the file content.
 
-    def _put_content(self, path: Path, content: str):
-        path.write_text(content)
-        self._save_content(path, content)
+2. UNIQUENESS: The `old_str` must uniquely identify a single instance in the file:
+   - Include sufficient context before and after the change point (3-5 lines recommended)
+   - If not unique, the replacement will not be performed
 
-    @staticmethod
-    def with_result(func):
-        @functools.wraps(func)
-        def run_method(self, path: Path, *args, **kwargs) -> dict:
-            try:
-                command = func.__name__
-                self._validate_args(command, path)
-                result = func(self, path, *args, **kwargs)
-                status = "success"
+3. REPLACEMENT: The `new_str` parameter should contain the edited lines that replace the `old_str`. Both strings must be different.
 
-            except Exception as e:
-                result = f"Error: {str(e)}"
-                status = "error"
+Remember: when making multiple file edits in a row to the same file, you should prefer to send all edits in a single message with multiple calls to this tool, rather than multiple messages with a single call each.
+"""  # noqa: E501
 
-            return {
-                "status": status,
-                "content": [{"text": result}],
-            }
 
-        return run_method
+class CustomFileEditorExecutor(ToolExecutor):
+    """File editor executor with configurable file restrictions."""
 
-    @with_result
-    def view(self, path: Path, view_range: tuple[int, int] | None = None) -> str:
-        if path.is_file():
-            content = self._get_content(path)
+    def __init__(
+        self,
+        workspace_root: str | None = None,
+        allowed_edits_files: list[str] | None = None,
+    ):
+        self.editor: CustomFileEditor = CustomFileEditor(workspace_root=workspace_root)
+        self.allowed_edits_files: set[Path] | None = (
+            {Path(f).resolve() for f in allowed_edits_files}
+            if allowed_edits_files
+            else None
+        )
 
-            if view_range:
-                assert len(view_range) == 2
-                lines = content.split("\n")
+    def __call__(
+        self,
+        action: CustomFileEditorAction,
+        conversation: LocalConversation | None = None,
+    ) -> CustomFileEditorObservation:
+        # Enforce allowed_edits_files restrictions
+        if self.allowed_edits_files is not None and action.command != "view":
+            action_path = Path(action.path).resolve()
+            if action_path not in self.allowed_edits_files:
+                return CustomFileEditorObservation.from_text(
+                    text=(
+                        f"Operation '{action.command}' is not allowed "
+                        f"on file '{action_path}'. "
+                        f"Only the following files can be edited: "
+                        f"{sorted(str(p) for p in self.allowed_edits_files)}"
+                    ),
+                    command=action.command,
+                    is_error=True,
+                )
 
-                start, end = view_range
-                start = max(0, start - 1)
-                end = min(len(lines), end)
+        result: CustomFileEditorObservation | None = None
+        try:
+            result = self.editor(
+                command=action.command,
+                path=action.path,
+                file_text=action.file_text,
+                view_range=action.view_range,
+                old_str=action.old_str,
+                new_str=action.new_str,
+                insert_line=action.insert_line,
+            )
+        except ToolError as e:
+            result = CustomFileEditorObservation.from_text(
+                text=e.message, command=action.command, is_error=True
+            )
+        assert result is not None, "file_editor should always return a result"
+        return result
 
-                content = "\n".join(lines[start:end])
 
-            return f"File content:\n{content}"
+class CustomFileEditorTool(
+    ToolDefinition[CustomFileEditorAction, CustomFileEditorObservation]
+):
+    @classmethod
+    def create(
+        cls,
+        conv_state: ConversationState,
+    ) -> Sequence[CustomFileEditorTool]:
+        executor = CustomFileEditorExecutor(
+            workspace_root=conv_state.workspace.working_dir
+        )
 
+        # Add working directory information to the tool description
+        # to guide the agent to use the correct directory instead of root
+        working_dir = conv_state.workspace.working_dir
+        enhanced_description = (
+            f"{TOOL_DESCRIPTION}\n\n"
+            f"Your current working directory is: {working_dir}\n"
+            f"When exploring project structure, start with this directory "
+            f"instead of the root filesystem."
+        )
+
+        # Initialize the parent Tool with the executor
+        return [
+            cls(
+                action_type=CustomFileEditorAction,
+                observation_type=CustomFileEditorObservation,
+                description=enhanced_description,
+                annotations=ToolAnnotations(
+                    title="file_editor",
+                    readOnlyHint=False,
+                    destructiveHint=True,
+                    idempotentHint=False,
+                    openWorldHint=False,
+                ),
+                executor=executor,
+            )
+        ]
+
+
+register_tool(CustomFileEditorTool.name, CustomFileEditorTool)
+
+
+class CustomFileEditor:
+    """
+    A filesystem editor tool that allows the agent to
+    - view
+    - create
+    - navigate
+    - edit files
+    """
+
+    MAX_FILE_SIZE_MB: int = 10
+    _history_manager: FileHistoryManager
+    _max_file_size: int
+    _encoding_manager: EncodingManager
+    _cwd: Path
+
+    def __init__(
+        self,
+        workspace_root: str | None = None,
+        max_file_size_mb: int | None = None,
+    ):
+        """Initialize the editor.
+
+        Args:
+            max_file_size_mb: Maximum file size in MB. If None, uses the default
+                MAX_FILE_SIZE_MB.
+            workspace_root: Root directory that serves as the current working
+                directory for relative path suggestions. Must be an absolute path.
+                If None, no path suggestions will be provided for relative paths.
+        """
+        self._history_manager = FileHistoryManager(max_history_per_file=10)
+        self._max_file_size = (
+            (max_file_size_mb or self.MAX_FILE_SIZE_MB) * 1024 * 1024
+        )  # Convert to bytes
+
+        # Initialize encoding manager
+        self._encoding_manager = EncodingManager()
+
+        # Set cwd (current working directory) if workspace_root is provided
+        if workspace_root is not None:
+            self._cwd = Path(workspace_root).resolve()
+        else:
+            self._cwd = Path().resolve()
+
+        logger.info(f"CustomFileEditor initialized with cwd: {self._cwd}")
+
+    def __call__(
+        self,
+        *,
+        command: CommandLiteral,
+        path: str,
+        file_text: str | None = None,
+        view_range: list[int] | None = None,
+        old_str: str | None = None,
+        new_str: str | None = None,
+        insert_line: int | None = None,
+    ) -> CustomFileEditorObservation:
+        _path = Path(path)
+        self.validate_path(command, _path)
+
+        if command == "view":
+            return self.view(_path, view_range)
+
+        if command == "create":
+            if file_text is None:
+                raise EditorToolParameterMissingError(command, "file_text")
+
+            self.write_file(_path, file_text)
+            self._history_manager.add_history(_path, file_text)
+
+            return CustomFileEditorObservation.from_text(
+                text=f"File created successfully at: {_path}",
+                command=command,
+                path=str(_path),
+                new_content=file_text,
+                prev_exist=False,
+            )
+
+        if command == "str_replace":
+            if old_str is None:
+                raise EditorToolParameterMissingError(command, "old_str")
+
+            if new_str is None:
+                raise EditorToolParameterMissingError(command, "new_str")
+
+            if new_str == old_str:
+                raise EditorToolParameterInvalidError(
+                    "new_str",
+                    new_str,
+                    "No replacement was performed. `new_str` and `old_str` must be "
+                    "different.",
+                )
+
+            return self.str_replace(_path, old_str, new_str)
+
+        if command == "insert":
+            if insert_line is None:
+                raise EditorToolParameterMissingError(command, "insert_line")
+
+            if new_str is None:
+                raise EditorToolParameterMissingError(command, "new_str")
+
+            return self.insert(_path, insert_line, new_str)
+
+        if command == "undo_edit":
+            return self.undo_edit(_path)
+
+        raise ToolError(
+            f"Unrecognized command {command}. The allowed commands for "
+            f"{self.__class__.__name__} tool are: {', '.join(get_args(CommandLiteral))}"
+        )
+
+    @with_encoding
+    def _count_lines(self, path: Path, encoding: str = "utf-8") -> int:
+        """
+        Count the number of lines in a file safely.
+
+        Args:
+            path: Path to the file
+            encoding: The encoding to use when reading the file (auto-detected by
+                decorator)
+
+        Returns:
+            The number of lines in the file
+        """
+        with path.open("r", encoding=encoding) as f:
+            return sum(1 for _ in f)
+
+    @with_encoding
+    def str_replace(
+        self,
+        path: Path,
+        old_str: str,
+        new_str: str | None,
+    ) -> CustomFileEditorObservation:
+        """
+        Implement the str_replace command, which replaces old_str with new_str in
+        the file content.
+
+        Args:
+            path: Path to the file
+            old_str: String to replace
+            new_str: Replacement string
+            enable_linting: Whether to run linting on the changes
+            encoding: The encoding to use (auto-detected by decorator)
+        """
+        self.validate_file(path)
+        new_str = new_str or ""
+
+        # Read the entire file first to handle both single-line and multi-line
+        # replacements
+        file_content = self.read_file(path)
+
+        # Find all occurrences using regex
+        # Escape special regex characters in old_str to match it literally
+        pattern = re.escape(old_str)
+        occurrences = [
+            (
+                file_content.count("\n", 0, match.start()) + 1,  # line number
+                match.group(),  # matched text
+                match.start(),  # start position
+            )
+            for match in re.finditer(pattern, file_content)
+        ]
+
+        if not occurrences:
+            # We found no occurrences, possibly because of extra white spaces at
+            # either the front or back of the string.
+            # Remove the white spaces and try again.
+            old_str = old_str.strip()
+            new_str = new_str.strip()
+            pattern = re.escape(old_str)
+            occurrences = [
+                (
+                    file_content.count("\n", 0, match.start()) + 1,  # line number
+                    match.group(),  # matched text
+                    match.start(),  # start position
+                )
+                for match in re.finditer(pattern, file_content)
+            ]
+            if not occurrences:
+                raise ToolError(
+                    f"No replacement was performed, old_str `{old_str}` did not "
+                    f"appear verbatim in {path}."
+                )
+        if len(occurrences) > 1:
+            line_numbers = sorted({line for line, _, _ in occurrences})
+            raise ToolError(
+                f"No replacement was performed. Multiple occurrences of old_str "
+                f"`{old_str}` in lines {line_numbers}. Please ensure it is unique."
+            )
+
+        # We found exactly one occurrence
+        replacement_line, matched_text, idx = occurrences[0]
+
+        # Create new content by replacing just the matched text
+        new_file_content = (
+            file_content[:idx] + new_str + file_content[idx + len(matched_text) :]
+        )
+
+        # Write the new content to the file
+        self.write_file(path, new_file_content)
+
+        # Save the content to history
+        self._history_manager.add_history(path, file_content)
+
+        # Create a snippet of the edited section
+        start_line = max(0, replacement_line - SNIPPET_CONTEXT_WINDOW)
+        end_line = replacement_line + SNIPPET_CONTEXT_WINDOW + new_str.count("\n")
+
+        # Read just the snippet range
+        snippet = self.read_file(path, start_line=start_line + 1, end_line=end_line)
+
+        # Prepare the success message
+        success_message = f"The file {path} has been edited. "
+        success_message += self._make_output(
+            snippet, f"a snippet of {path}", start_line + 1
+        )
+
+        success_message += (
+            "Review the changes and make sure they are as expected. Edit the "
+            "file again if necessary."
+        )
+        return CustomFileEditorObservation.from_text(
+            text=success_message,
+            command="str_replace",
+            prev_exist=True,
+            path=str(path),
+            old_content=file_content,
+            new_content=new_file_content,
+        )
+
+    def view(
+        self, path: Path, view_range: list[int] | None = None
+    ) -> CustomFileEditorObservation:
+        """
+        View the contents of a file or a directory.
+        """
         if path.is_dir():
-            ignore_prefix = (".", "target", "llm", "results")
-            items = []
+            if view_range:
+                raise EditorToolParameterInvalidError(
+                    "view_range",
+                    str(view_range),
+                    "The `view_range` parameter is not allowed when `path` points to "
+                    "a directory.",
+                )
 
-            for item in path.rglob("*"):
-                if item.is_file():
-                    rel_item_str = str(item.relative_to(path))
-                    if not rel_item_str.startswith(ignore_prefix):
-                        items.append(rel_item_str)
+            # First count hidden files/dirs in current directory only
+            # -mindepth 1 excludes . and .. automatically
+            _, hidden_stdout, _ = run_shell_cmd(
+                rf"find -L {path} -mindepth 1 -maxdepth 1 -name '.*'"
+            )
+            hidden_count = (
+                len(hidden_stdout.strip().split("\n")) if hidden_stdout.strip() else 0
+            )
 
-            content = "\n".join(items)
-            return f"Directory content:\n{content}"
+            # Then get files/dirs up to 2 levels deep, excluding hidden entries at
+            # both depth 1 and 2
+            _, stdout, stderr = run_shell_cmd(
+                rf"find -L {path} -maxdepth 2 -not \( -path '{path}/\.*' -o "
+                rf"-path '{path}/*/\.*' \) | sort",
+                truncate_notice=DIRECTORY_CONTENT_TRUNCATED_NOTICE,
+            )
+            if stderr:
+                return CustomFileEditorObservation.from_text(
+                    text=stderr,
+                    command="view",
+                    is_error=True,
+                    path=str(path),
+                    prev_exist=True,
+                )
+            # Add trailing slashes to directories
+            paths = stdout.strip().split("\n") if stdout.strip() else []
+            formatted_paths = []
+            for p in paths:
+                if Path(p).is_dir():
+                    formatted_paths.append(f"{p}/")
+                else:
+                    formatted_paths.append(p)
 
-        raise ValueError(f"Path `{path}` does not exist")
+            msg = [
+                f"Here's the files and directories up to 2 levels deep in {path}, "
+                "excluding hidden items:\n" + "\n".join(formatted_paths)
+            ]
+            if hidden_count > 0:
+                msg.append(
+                    f"\n{hidden_count} hidden files/directories in this directory "
+                    f"are excluded. You can use 'ls -la {path}' to see them."
+                )
+            stdout = "\n".join(msg)
+            return CustomFileEditorObservation.from_text(
+                text=stdout,
+                command="view",
+                path=str(path),
+                prev_exist=True,
+            )
 
-    @with_result
-    def str_replace(self, path: Path, old_str: str, new_str: str) -> str:
-        if not old_str:
-            raise ValueError("`old_str` cannot be empty for str_replace")
+        # Validate file and count lines
+        self.validate_file(path)
+        try:
+            num_lines = self._count_lines(path)
+        except UnicodeDecodeError as e:
+            raise ToolError(
+                f"Cannot view {path}: file contains binary content that cannot be "
+                f"decoded as text. Error: {e}"
+            ) from None
 
-        content = self._get_content(path)
+        start_line = 1
+        if not view_range:
+            file_content = self.read_file(path)
+            output = self._make_output(file_content, str(path), start_line)
 
-        count = content.count(old_str)
-        if count == 0:
-            raise ValueError(f"old_str not found in {path}")
+            return CustomFileEditorObservation.from_text(
+                text=output,
+                command="view",
+                path=str(path),
+                prev_exist=True,
+            )
 
-        new_content = content.replace(old_str, new_str)
-        self._backup(path)
-        self._put_content(path, new_content)
+        if len(view_range) != 2 or not all(isinstance(i, int) for i in view_range):
+            raise EditorToolParameterInvalidError(
+                "view_range",
+                str(view_range),
+                "It should be a list of two integers.",
+            )
 
-        return f"Replaced {count} occurrences in {path}"
+        start_line, end_line = view_range
+        if start_line < 1 or start_line > num_lines:
+            raise EditorToolParameterInvalidError(
+                "view_range",
+                str(view_range),
+                f"Its first element `{start_line}` should be within the range of "
+                f"lines of the file: {[1, num_lines]}.",
+            )
 
-    @with_result
-    def pattern_replace(self, path, pattern: str, new_str: str) -> str:
-        if not pattern:
-            raise ValueError("`pattern` cannot be empty for pattern_replace")
+        # Normalize end_line and provide a warning if it exceeds file length
+        warning_message: str | None = None
+        if end_line == -1:
+            end_line = num_lines
+        elif end_line > num_lines:
+            warning_message = (
+                f"We only show up to {num_lines} since there're only {num_lines} "
+                "lines in this file."
+            )
+            end_line = num_lines
 
-        if not self._validate_pattern(pattern):
-            raise ValueError(f"Invalid regex pattern: {pattern}")
+        if end_line < start_line:
+            raise EditorToolParameterInvalidError(
+                "view_range",
+                str(view_range),
+                f"Its second element `{end_line}` should be greater than or equal "
+                f"to the first element `{start_line}`.",
+            )
 
-        content = self._get_content(path)
+        file_content = self.read_file(path, start_line=start_line, end_line=end_line)
 
-        regex = re.compile(pattern)
-        matches = list(regex.finditer(content))
-        if not matches:
-            return f"pattern `{pattern}` not found in {path}"
+        # Get the detected encoding
+        output = self._make_output(
+            "\n".join(file_content.splitlines()), str(path), start_line
+        )  # Remove extra newlines
 
-        new_content = regex.sub(new_str, content)
-        self._backup(path)
-        self._put_content(path, new_content)
+        # Prepend warning if we truncated the end_line
+        if warning_message:
+            output = f"NOTE: {warning_message}\n{output}"
 
-        count = len(matches)
-        return f"Replaced {count} pattern matches in {path}"
+        return CustomFileEditorObservation.from_text(
+            text=output,
+            command="view",
+            path=str(path),
+            prev_exist=True,
+        )
 
-    @with_result
+    @with_encoding
+    def write_file(self, path: Path, file_text: str, encoding: str = "utf-8") -> None:
+        """
+        Write the content of a file to a given path; raise a ToolError if an
+        error occurs.
+
+        Args:
+            path: Path to the file to write
+            file_text: Content to write to the file
+            encoding: The encoding to use when writing the file (auto-detected by
+                decorator)
+        """
+        self.validate_file(path)
+        try:
+            # Use open with encoding instead of path.write_text
+            with path.open("w", encoding=encoding) as f:
+                f.write(file_text)
+
+        except Exception as e:
+            raise ToolError(f"Ran into {e} while trying to write to {path}") from None
+
+    @with_encoding
     def insert(
         self,
         path: Path,
-        insert_line: str | int,
+        insert_line: int,
         new_str: str,
-        fuzzy: bool = False,
+        encoding: str = "utf-8",
+    ) -> CustomFileEditorObservation:
+        """
+        Implement the insert command, which inserts new_str at the specified line
+        in the file content.
+
+        Args:
+            path: Path to the file
+            insert_line: Line number where to insert the new content
+            new_str: Content to insert
+            enable_linting: Whether to run linting on the changes
+            encoding: The encoding to use (auto-detected by decorator)
+        """
+        # Validate file and count lines
+        self.validate_file(path)
+        num_lines = self._count_lines(path)
+
+        if insert_line < 0 or insert_line > num_lines:
+            raise EditorToolParameterInvalidError(
+                "insert_line",
+                str(insert_line),
+                f"It should be within the range of allowed values: {[0, num_lines]}",
+            )
+
+        new_str_lines = new_str.split("\n")
+
+        # Create temporary file for the new content
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding=encoding, delete=False
+        ) as temp_file:
+            # Copy lines before insert point and save them for history
+            history_lines = []
+            with path.open("r", encoding=encoding) as f:
+                for i, line in enumerate(f, 1):
+                    if i > insert_line:
+                        break
+                    temp_file.write(line)
+                    history_lines.append(line)
+
+            # Insert new content
+            for line in new_str_lines:
+                temp_file.write(line + "\n")
+
+            # Copy remaining lines and save them for history
+            with path.open("r", encoding=encoding) as f:
+                for i, line in enumerate(f, 1):
+                    if i <= insert_line:
+                        continue
+                    temp_file.write(line)
+                    history_lines.append(line)
+
+        # Move temporary file to original location
+        shutil.move(temp_file.name, path)
+
+        # Read just the snippet range
+        start_line = max(0, insert_line - SNIPPET_CONTEXT_WINDOW)
+        end_line = min(
+            num_lines + len(new_str_lines),
+            insert_line + SNIPPET_CONTEXT_WINDOW + len(new_str_lines),
+        )
+        snippet = self.read_file(path, start_line=start_line + 1, end_line=end_line)
+
+        # Save history - we already have the lines in memory
+        file_text = "".join(history_lines)
+        self._history_manager.add_history(path, file_text)
+
+        # Read new content for result
+        new_file_text = self.read_file(path)
+
+        success_message = f"The file {path} has been edited. "
+        success_message += self._make_output(
+            snippet,
+            "a snippet of the edited file",
+            max(1, insert_line - SNIPPET_CONTEXT_WINDOW + 1),
+        )
+
+        success_message += (
+            "Review the changes and make sure they are as expected (correct "
+            "indentation, no duplicate lines, etc). Edit the file again if necessary."
+        )
+        return CustomFileEditorObservation.from_text(
+            text=success_message,
+            command="insert",
+            prev_exist=True,
+            path=str(path),
+            old_content=file_text,
+            new_content=new_file_text,
+        )
+
+    def validate_path(self, command: CommandLiteral, path: Path) -> None:
+        """
+        Check that the path/command combination is valid.
+
+        Validates:
+        1. Path is under the cwd
+        2. Path and command are compatible
+        """
+        if not path.resolve().is_relative_to(self._cwd):
+            message = (
+                "The path should always be under the current working directory "
+                f"({self._cwd}) either absolute or relative to it."
+            )
+
+            raise EditorToolParameterInvalidError(
+                "path",
+                str(path),
+                message,
+            )
+
+        # Check if path and command are compatible
+        if command == "create" and path.exists():
+            raise EditorToolParameterInvalidError(
+                "path",
+                str(path),
+                f"File already exists at: {path}. Cannot overwrite files using "
+                "command `create`.",
+            )
+        if command != "create" and not path.exists():
+            raise EditorToolParameterInvalidError(
+                "path",
+                str(path),
+                f"The path {path} does not exist. Please provide a valid path.",
+            )
+        if command != "view" and path.is_dir():
+            raise EditorToolParameterInvalidError(
+                "path",
+                str(path),
+                f"The path {path} is a directory and only the `view` command can "
+                "be used on directories.",
+            )
+
+    def undo_edit(self, path: Path) -> CustomFileEditorObservation:
+        """
+        Implement the undo_edit command.
+        """
+        current_text = self.read_file(path)
+        old_text = self._history_manager.pop_last_history(path)
+        if old_text is None:
+            raise ToolError(f"No edit history found for {path}.")
+
+        self.write_file(path, old_text)
+
+        return CustomFileEditorObservation.from_text(
+            text=(
+                f"Last edit to {path} undone successfully. "
+                f"{self._make_output(old_text, str(path))}"
+            ),
+            command="undo_edit",
+            path=str(path),
+            prev_exist=True,
+            old_content=current_text,
+            new_content=old_text,
+        )
+
+    def validate_file(self, path: Path) -> None:
+        """
+        Validate a file for reading or editing operations.
+
+        Args:
+            path: Path to the file to validate
+
+        Raises:
+            FileValidationError: If the file fails validation
+        """
+        # Skip validation for directories or non-existent files (for create command)
+        if not path.exists() or not path.is_file():
+            return
+
+        # Check file size
+        file_size = path.stat().st_size
+        max_size = self._max_file_size
+        if file_size > max_size:
+            raise FileValidationError(
+                path=str(path),
+                reason=(
+                    f"File is too large ({file_size / 1024 / 1024:.1f}MB). "
+                    f"Maximum allowed size is {int(max_size / 1024 / 1024)}MB."
+                ),
+            )
+
+        if is_binary(str(path)):
+            raise FileValidationError(
+                path=str(path),
+                reason=(
+                    "File appears to be binary and this file type cannot be read "
+                    "or edited by this tool."
+                ),
+            )
+
+    @with_encoding
+    def read_file(
+        self,
+        path: Path,
+        start_line: int | None = None,
+        end_line: int | None = None,
+        encoding: str = "utf-8",  # Default will be overridden by decorator
     ) -> str:
-        if not new_str:
-            raise ValueError("`new_str` cannot be empty for insert")
+        """
+        Read the content of a file from a given path; raise a ToolError if an
+        error occurs.
 
-        content = self._get_content(path)
-        ret = ""
+        Args:
+            path: Path to the file to read
+            start_line: Optional start line number (1-based). If provided with
+                end_line, only reads that range.
+            end_line: Optional end line number (1-based). Must be provided with
+                start_line.
+            encoding: The encoding to use when reading the file (auto-detected by
+                decorator)
+        """
+        self.validate_file(path)
+        try:
+            if start_line is not None and end_line is not None:
+                # Read only the specified line range
+                lines = []
+                with path.open("r", encoding=encoding) as f:
+                    for i, line in enumerate(f, 1):
+                        if i > end_line:
+                            break
+                        if i >= start_line:
+                            lines.append(line)
+                return "".join(lines)
+            if start_line is not None or end_line is not None:
+                raise ValueError(
+                    "Both start_line and end_line must be provided together"
+                )
+            # Use line-by-line reading to avoid loading entire file into memory
+            with path.open("r", encoding=encoding) as f:
+                return "".join(f)
+        except Exception as e:
+            raise ToolError(f"Ran into {e} while trying to read {path}") from None
 
-        if isinstance(insert_line, str):
-            try:
-                # if (1-based) integer is provided as string, use the integer
-                insert_line = int(insert_line)
-            except ValueError:
-                # handle string content
-
-                # 0-based line
-                line_num = self._find_context_line(content, str(insert_line), fuzzy)
-                if line_num == -1:
-                    return f"Could not find `{insert_line}` in {path}"
-
-                # convert to 1-based line
-                insert_line = line_num + 1
-                ret = f"Provided insert_line found at line {insert_line}\n"
-
-        # check and convert to 0-based, since line numbers are 1-based
-        # originating either from str or int input
-        assert isinstance(insert_line, int)
-        insert_line -= 1
-
-        lines = content.split("\n")
-        if insert_line < 0 or insert_line > len(lines):
-            raise ValueError(ret + f"insert_line {insert_line} is out of range")
-
-        lines.insert(insert_line, new_str)
-        new_content = "\n".join(lines)
-        self._backup(path)
-        self._put_content(path, new_content)
-
-        # present line as 1-based
-        return ret + f"Text inserted at line {insert_line + 1} in {path}"
-
-    @with_result
-    def insert_fun_doc(self, path: Path, fun_sig: str, doc_str: str) -> str:
-        if not fun_sig or not doc_str:
-            raise ValueError(
-                "`doc_str` and `fun_sig` cannot be empty for insert_fun_doc"
+    def _make_output(
+        self,
+        snippet_content: str,
+        snippet_description: str,
+        start_line: int = 1,
+        is_converted_markdown: bool = False,
+    ) -> str:
+        """
+        Generate output for the CLI based on the content of a code snippet.
+        """
+        # If the content is converted from Markdown, we don't need line numbers
+        if is_converted_markdown:
+            snippet_content = maybe_truncate(
+                snippet_content,
+                truncate_after=MAX_RESPONSE_LEN_CHAR,
+                truncate_notice=BINARY_FILE_CONTENT_TRUNCATED_NOTICE,
+            )
+            return (
+                f"Here's the content of the file {snippet_description} displayed in "
+                "Markdown format:\n" + snippet_content + "\n"
             )
 
-        # use first line if more are provided
-        # fun_sig = fun_sig.splitlines()[0]
-        content = self._get_content(path)
-
-        fun_sig_idx = content.find(fun_sig)
-        if fun_sig_idx == -1:
-            return f"Could not find `{fun_sig}` in {path}"
-
-        line_num = content.count("\n", 0, fun_sig_idx)
-        ret = f"Provided fun_sig found at line {line_num + 1}\n"
-
-        lines = content.split("\n")
-        if line_num < 0 or line_num > len(lines):
-            raise ValueError(
-                ret + f"fun_sig's line number {line_num + 1} is out of range"
-            )
-
-        # Find and remove possible previous doc comment
-        for line in lines[line_num - 1 :: -1]:
-            if line.startswith("///"):
-                line_idx = line_num - 1
-                lines.pop(line_idx)
-                line_num -= 1
-            elif line.startswith("#"):
-                # found function attribute
-                # attributes come after the doc comment
-                line_num -= 1
-            else:
-                # doc comment ended
-                break
-
-        # Clean provided doc string iterating backwards
-        doc_comment_lines = doc_str.splitlines()
-        clean_doc_comment_lines = []
-
-        for line in doc_comment_lines:
-            line = line.strip()
-            if line.startswith("///"):
-                clean_doc_comment_lines.append(line)
-
-        doc_comment = "\n".join(clean_doc_comment_lines)
-        lines.insert(line_num, doc_comment)
-        new_content = "\n".join(lines)
-        self._backup(path)
-        self._put_content(path, new_content)
-
-        return ret + f"Doc comment inserted at line {line_num + 1} in {path}"
-
-    @with_result
-    def find_line(self, path: Path, search_str: str, fuzzy: bool = False) -> str:
-        if not search_str:
-            raise ValueError("`search_str` cannot be empty for find_line")
-
-        content = self._get_content(path)
-        line_num = self._find_context_line(content, search_str, fuzzy)
-
-        if line_num == -1:
-            return f"Could not find `{search_str}` in {path}"
-
-        return f"Text found starting at line {line_num} in {path}"
-
-    @with_result
-    def undo_edit(self, path: Path):
-        backup_path = self._get_backup_path(path)
-
-        if not backup_path.exists():
-            raise ValueError(f"Could not revert last changes to {path}")
-
-        # restore
-        shutil.copy2(backup_path, path)
-        backup_path.unlink()
-
-        # overwrite content from restored path
-        content = path.read_text()
-        self._put_content(path, content)
-
-        return f"Reverted last changes of {path}"
-
-
-class EditorTools:
-    def __init__(
-        self,
-        allowed_dirs: list[Path] | None = None,
-        allowed_files: list[Path] | None = None,
-    ):
-        self.editor = Editor(allowed_dirs, allowed_files)
-
-    editor_prompt = """\
-    >> editor tools <<
-
-    - Use the editor tools to make the appropriate changes in the source code files.
-
-    - Since the current working directory contains the project, the path
-    arguments to the editor tools should be relative, like `src/main.rs` or
-    `./src/main.rs`.
-
-    - CRITICAL: Do NOT load entire files. Use `editor_view` ONLY with specific,
-    narrow `view_range`s (e.g., viewing 10-20 lines around the error).
-
-    - Do NOT use `editor_view` to verify your edits after making them. Use
-    `git_diff_unstaged` instead.
-
-    - To add missing safety documentation use only the `insert_fun_doc` command.
-    Given the function signature and the doc comment, it will automatically insert
-    the doc comment saving you time and effort.
-    """
-
-    def get_tools(self) -> list[Any]:
-        return [
-            self.editor_view,
-            self.editor_str_replace,
-            self.editor_pattern_replace,
-            self.editor_insert,
-            self.editor_insert_fun_doc,
-            self.editor_find_line,
-            # self.editor_undo_edit,
-        ]
-
-    def editor_view(self, path: str, view_range: tuple[int, int] | None = None) -> dict:
-        """Editor tool to view files and directories.
-
-        If `path` is a file, you can also view specific file line ranges using
-        the `view_range` argument, which has the format `(start, end)`
-
-        If `path` is a directory, you can view its contents.
-
-        Example:
-            View a file from line 10 up to line 20:
-                editor_view(
-                    path="/path/to/file",
-                    view_range=[10,20],
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-
-        return self.editor.view(
-            path=Path(path),
-            view_range=view_range,
+        snippet_content = maybe_truncate(
+            snippet_content,
+            truncate_after=MAX_RESPONSE_LEN_CHAR,
+            truncate_notice=TEXT_FILE_CONTENT_TRUNCATED_NOTICE,
         )
 
-    def editor_str_replace(
-        self,
-        path: str,
-        old_str: str,
-        new_str: str,
-    ) -> dict:
-        """Editor tool to replace text.
-
-        Replaces exact string matches in a file
-        Returns details about number of replacements
-
-        Example:
-            Replace text:
-                editor_str_replace(
-                    path="/path/to/file",
-                    old_str="text-to-replace",
-                    new_str="new-text"
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-
-        return self.editor.str_replace(
-            path=Path(path),
-            old_str=old_str,
-            new_str=new_str,
+        snippet_content = "\n".join(
+            [
+                f"{i + start_line:6}\t{line}"
+                for i, line in enumerate(snippet_content.split("\n"))
+            ]
         )
-
-    def editor_pattern_replace(
-        self,
-        path: str,
-        pattern: str,
-        new_str: str,
-    ) -> dict:
-        """Editor tool to replace patterns of text.
-
-        Uses regex patterns for advanced text replacement
-        Validates patterns before execution
-
-        Example:
-            Replace pattern:
-                editor_pattern_replace(
-                    path="/path/to/file",
-                    pattern="pattern-to-use",
-                    new_str="new-text"
-                )
-
-         Returns dictionary:
-             {
-                 "status": "success|error",
-                 "content": [{"text": "operation details or error cause"}]
-             }
-        """
-
-        return self.editor.pattern_replace(
-            path=Path(path),
-            pattern=pattern,
-            new_str=new_str,
-        )
-
-    def editor_insert(
-        self,
-        path: str,
-        new_str: str,
-        insert_line: str | int,
-        fuzzy: bool = False,
-    ) -> dict:
-        """Editor tool to insert text.
-
-        Supports finding insertion points by search text or line number
-
-        The `new_str` is inserted at the insertion point and the previous
-        content is shifted one line down. For instance, if we insert text
-        at line 10 we will have the following before and after content:
-        ```                                  ```
-        line-9-text      insert 'new-text'   line-9-text
-        line-10-text   ------------------->  new-text
-                           at line 10        line-10-text
-        ```                                  ```
-
-        Example:
-            Insert at line 10:
-                editor_insert(
-                    path="/path/to/file",
-                    insert_line=10,
-                    new_str="new line"
-                )
-
-            Insert after a specific text:
-                editor_insert(
-                    path="/path/to/file",
-                    insert_line="pub fn main",
-                    new_str="new line"
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-
-        return self.editor.insert(
-            path=Path(path),
-            insert_line=insert_line,
-            new_str=new_str,
-            fuzzy=fuzzy,
-        )
-
-    def editor_insert_fun_doc(self, path: str, fun_sig: str, doc_str: str) -> dict:
-        """Editor tool to insert function documentation comment.
-
-        The `fun_sig` is the (first line of the) function signature of the
-        target function, and the `doc_str` is only the documentation comment.
-        The tool places the doc comment on top of the function signature.
-
-        Note that the `fun_sig` should be **exactly** as it appears in the file.
-        If the function signature is split among many lines, the `fun_sig` can
-        either be only the first line, or exactly the signature.
-
-        Example:
-            Insert function doc comment:
-                editor_insert_fun_doc(
-                    path="/path/to/file.py",
-                    insert_line="pub unsafe fn foo(u: i32)",
-                    new_str="/// # Safety\n/// comment 1\n/// comment 2",
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-        return self.editor.insert_fun_doc(
-            path=Path(path),
-            fun_sig=fun_sig,
-            doc_str=doc_str,
-        )
-
-    def editor_find_line(
-        self,
-        path: str,
-        search_str: str,
-        fuzzy: bool = False,
-    ) -> dict:
-        """Editor tool to find the line numbers of specific text.
-
-        The tools also supports fuzzy matching for flexible searches
-
-        Example:
-            Find a line containing text:
-                editor(
-                    path="/path/to/file",
-                    search_text="use foo::bar;"
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-        return self.editor.find_line(
-            path=Path(path),
-            search_str=search_str,
-            fuzzy=fuzzy,
-        )
-
-    def editor_undo_edit(self, path: str) -> dict:
-        """Editor tool to revert the last changes.
-
-        Reverts only to the most recent backup
-        Only the latest changes are backed up
-
-        Example:
-            Undo recent change:
-                editor(
-                    path="/path/to/file.py"
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-        return self.editor.undo_edit(
-            path=Path(path),
+        return (
+            f"Here's the result of running `cat -n` on {snippet_description}:\n"
+            + snippet_content
+            + "\n"
         )

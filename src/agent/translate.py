@@ -5,7 +5,6 @@ from pathlib import Path
 from queue import Queue
 from time import time
 
-from openhands.tools.file_editor import FileEditorTool
 from openhands.tools.glob import GlobTool
 from openhands.tools.grep import GrepTool
 
@@ -13,6 +12,7 @@ from agent.base_agent import BaseAgent
 from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.clippy_lint_map import ClippyLintMap
 from agent.compile import COMPILE_TOOLS, Compile
+from agent.editor import CustomFileEditorTool
 from agent.git_ops import GIT_TOOLS, Git
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
@@ -160,7 +160,7 @@ class Translate:
             GIT_TOOLS: {
                 "project_dir": self.project_dir,
             },
-            FileEditorTool.name: {},
+            CustomFileEditorTool.name: {},
             GlobTool.name: {},
             GrepTool.name: {},
         }
@@ -429,6 +429,7 @@ class Translate:
             )
 
             self._process_item(item, source_result)
+            return
 
 
 def get_parser() -> ArgumentParser:

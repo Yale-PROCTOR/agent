@@ -9,12 +9,12 @@ from openhands.sdk import (
     ConversationStats,
 )
 from openhands.sdk.event import Event
-from openhands.tools.file_editor import FileEditorTool
 from openhands.tools.glob import GlobTool
 from openhands.tools.grep import GrepTool
 
 from agent.clippy import CLIPPY_TOOLS
 from agent.compile import COMPILE_TOOLS
+from agent.editor import CustomFileEditorTool
 from agent.git_ops import GIT_TOOLS
 from agent.tests import TESTS_TOOLS
 from agent.utils import getLogger
@@ -87,7 +87,7 @@ class BaseAgent:
         CLIPPY_TOOLS,
         TESTS_TOOLS,
         GIT_TOOLS,
-        FileEditorTool.name,
+        CustomFileEditorTool.name,
         GlobTool.name,
         GrepTool.name,
     ]
