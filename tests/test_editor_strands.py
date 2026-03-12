@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.editor import Editor, EditorTools
+from agent.editor_strands import Editor, EditorTools
 
 
 @pytest.fixture
