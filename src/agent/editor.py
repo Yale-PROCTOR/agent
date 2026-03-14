@@ -49,15 +49,22 @@ from agent.utils import getLogger
 logger = getLogger(__name__)
 
 
-CommandLiteral = Literal["view", "create", "str_replace", "insert", "undo_edit"]
+Command = Literal[
+    "view",
+    "create",
+    "str_replace",
+    "insert",
+    "insert_fun_doc",
+    "undo_edit",
+]
 
 
 class CustomFileEditorAction(Action):
     """Schema for file editor operations."""
 
-    command: CommandLiteral = Field(
-        description="The commands to run. Allowed options are: `view`, `create`, "
-        "`str_replace`, `insert`, `undo_edit`."
+    command: Command = Field(
+        description="The commands to run. Allowed options are: "
+        "`view`, `create`, `str_replace`, `insert`, `insert_fun_doc, `undo_edit`."
     )
 
     path: str = Field(description="Absolute path to file or directory.")
@@ -77,15 +84,19 @@ class CustomFileEditorAction(Action):
     new_str: str | None = Field(
         default=None,
         description="Optional parameter of `str_replace` command containing the "
-        "new string (if not given, no string will be added). Required parameter "
-        "of `insert` command containing the string to insert.",
+        "new string (if not given, no string will be added). "
+        "Required parameter of `insert` command containing the string to insert. "
+        "Required parameter of `insert_fun_doc` command containing the new docstring. "
+        "The new docstring should contain the initial comment markers `///`.",
     )
 
     insert_line: int | None = Field(
         default=None,
         ge=0,
-        description="Required parameter of `insert` command. The `new_str` will "
-        "be inserted AFTER the line `insert_line` of `path`.",
+        description="Required parameter of `insert` command. "
+        "The `new_str` will be inserted AFTER the line `insert_line` of `path`."
+        "Required parameter of `insert_fun_doc` command. "
+        "The `insert_line` should be the line containing the function signature.",
     )
 
     view_range: list[int] | None = Field(
@@ -101,14 +112,17 @@ class CustomFileEditorAction(Action):
 class CustomFileEditorObservation(Observation):
     """A ToolResult that can be rendered as a CLI output."""
 
-    command: CommandLiteral = Field(
+    command: Command = Field(
         description=(
-            "The command that was run: `view`, `create`, `str_replace`, "
-            "`insert`, or `undo_edit`."
+            "The command that was run: "
+            "`view`, `create`, `str_replace`, `insert`, `insert_fun_doc`, `undo_edit`."
         )
     )
 
-    path: str | None = Field(default=None, description="The file path that was edited.")
+    path: str | None = Field(
+        default=None,
+        description="The file path that was edited.",
+    )
 
     prev_exist: bool = Field(
         default=True,
@@ -116,11 +130,13 @@ class CustomFileEditorObservation(Observation):
     )
 
     old_content: str | None = Field(
-        default=None, description="The content of the file before the edit."
+        default=None,
+        description="The content of the file before the edit.",
     )
 
     new_content: str | None = Field(
-        default=None, description="The content of the file after the edit."
+        default=None,
+        description="The content of the file after the edit.",
     )
 
     _diff_cache: Text | None = PrivateAttr(default=None)
@@ -166,7 +182,13 @@ class CustomFileEditorObservation(Observation):
         if not self.path:
             return False
 
-        if self.command not in ("create", "str_replace", "insert", "undo_edit"):
+        if self.command not in (
+            "create",
+            "str_replace",
+            "insert",
+            "insert_fun_doc",
+            "undo_edit",
+        ):
             return False
 
         # File creation case
@@ -174,31 +196,27 @@ class CustomFileEditorObservation(Observation):
             return True
 
         # Only show diff if content actually changed
-        if self.command in ("str_replace", "insert", "undo_edit"):  # noqa: SIM102
+        if self.command in ("str_replace", "insert", "insert_fun_doc", "undo_edit"):  # noqa: SIM102
             if self.old_content is not None and self.new_content is not None:
                 return self.old_content != self.new_content
 
         return False
 
 
-TOOL_DESCRIPTION = """Custom editing tool for viewing, creating and editing files in plain-text format
+_EDITOR_DESCRIPTION = """Custom editing tool for viewing, creating and editing files in plain-text format
 * State is persistent across command calls and discussions with the user
-* If `path` is a text file, `view` displays the result of applying `cat -n`. If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep
+* If `path` is a text file, `view` displays the result of applying `cat -n`.
+  If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep
 * The `create` command cannot be used if the specified `path` already exists as a file
 * If a `command` generates a long output, it will be truncated and marked with `<response clipped>`
+* The `insert_fun_doc` command SHOULD be used to insert function docstrings.
 * The `undo_edit` command will revert the last edit made to the file at `path`
 * This tool can be used for creating and editing files in plain-text format.
 
 
-Before using this tool:
-1. Use the view tool to understand the file's contents and context
-2. Verify the directory path is correct (only applicable when creating new files):
-   - Use the view tool to verify the parent directory exists and is the correct location
-
 When making edits:
    - Ensure the edit results in idiomatic, correct code
    - Do not leave the code in a broken state
-   - Always use absolute file paths (starting with /)
 
 CRITICAL REQUIREMENTS FOR USING THIS TOOL:
 
@@ -212,6 +230,14 @@ CRITICAL REQUIREMENTS FOR USING THIS TOOL:
 
 Remember: when making multiple file edits in a row to the same file, you should prefer to send all edits in a single message with multiple calls to this tool, rather than multiple messages with a single call each.
 """  # noqa: E501
+
+EDITOR_PROMPT = """\
+## editor
+
+- You must use the editor `insert_fun_doc` command to insert function docstrings,
+  because it will correctly place the docstring saving you time and effort.
+  Avoid using the `str_replace` command for inserting docstrings.
+"""
 
 
 class CustomFileEditorExecutor(ToolExecutor):
@@ -284,7 +310,7 @@ class CustomFileEditorTool(
         # to guide the agent to use the correct directory instead of root
         working_dir = conv_state.workspace.working_dir
         enhanced_description = (
-            f"{TOOL_DESCRIPTION}\n\n"
+            f"{_EDITOR_DESCRIPTION}\n\n"
             f"Your current working directory is: {working_dir}\n"
             f"When exploring project structure, start with this directory "
             f"instead of the root filesystem."
@@ -336,6 +362,7 @@ class CustomFileEditor:
         Args:
             max_file_size_mb: Maximum file size in MB. If None, uses the default
                 MAX_FILE_SIZE_MB.
+
             workspace_root: Root directory that serves as the current working
                 directory for relative path suggestions. Must be an absolute path.
                 If None, no path suggestions will be provided for relative paths.
@@ -359,7 +386,7 @@ class CustomFileEditor:
     def __call__(
         self,
         *,
-        command: CommandLiteral,
+        command: Command,
         path: str,
         file_text: str | None = None,
         view_range: list[int] | None = None,
@@ -414,12 +441,21 @@ class CustomFileEditor:
 
             return self.insert(_path, insert_line, new_str)
 
+        if command == "insert_fun_doc":
+            if insert_line is None:
+                raise EditorToolParameterMissingError(command, "insert_line")
+
+            if new_str is None:
+                raise EditorToolParameterMissingError(command, "new_str")
+
+            return self.insert_fun_doc(_path, insert_line, new_str)
+
         if command == "undo_edit":
             return self.undo_edit(_path)
 
         raise ToolError(
             f"Unrecognized command {command}. The allowed commands for "
-            f"{self.__class__.__name__} tool are: {', '.join(get_args(CommandLiteral))}"
+            f"{self.__class__.__name__} tool are: {', '.join(get_args(Command))}"
         )
 
     @with_encoding
@@ -453,7 +489,6 @@ class CustomFileEditor:
             path: Path to the file
             old_str: String to replace
             new_str: Replacement string
-            enable_linting: Whether to run linting on the changes
             encoding: The encoding to use (auto-detected by decorator)
         """
         self.validate_file(path)
@@ -719,7 +754,6 @@ class CustomFileEditor:
             path: Path to the file
             insert_line: Line number where to insert the new content
             new_str: Content to insert
-            enable_linting: Whether to run linting on the changes
             encoding: The encoding to use (auto-detected by decorator)
         """
         # Validate file and count lines
@@ -798,7 +832,124 @@ class CustomFileEditor:
             new_content=new_file_text,
         )
 
-    def validate_path(self, command: CommandLiteral, path: Path) -> None:
+    @with_encoding
+    def insert_fun_doc(
+        self,
+        path: Path,
+        insert_line: int,
+        new_str: str,
+        encoding: str = "utf-8",
+    ) -> CustomFileEditorObservation:
+        """
+        Implement the insert_fun_doc command, which inserts a function docstring
+        at the function signature specified in the given line in the file content.
+
+        Args:
+            path: Path to the file
+            insert_line: Line number (1-indexed) of the function signature
+            new_str: docstring to insert
+            encoding: The encoding to use (auto-detected by decorator)
+        """
+        # Validate file and count lines
+        self.validate_file(path)
+        num_lines = self._count_lines(path)
+
+        if insert_line < 0 or insert_line > num_lines:
+            raise EditorToolParameterInvalidError(
+                "insert_line",
+                str(insert_line),
+                f"It should be within the range of allowed values: ({0, num_lines}]",
+            )
+
+        # Convert to 0-based
+        insert_line -= 1
+
+        new_str_lines = new_str.splitlines()
+        doc_str_lines = []
+
+        # Clean provided doc string
+        for line in new_str_lines:
+            line = line.strip()
+            if line.startswith("///"):
+                doc_str_lines.append(line)
+
+        old_file_text = self.read_file(path)
+        lines = old_file_text.splitlines()
+
+        self._history_manager.add_history(path, old_file_text)
+
+        # Find and remove possible previous doc comment
+        for line in lines[insert_line - 1 :: -1]:
+            if line.startswith("///"):
+                line_idx = insert_line - 1
+                lines.pop(line_idx)
+                insert_line -= 1
+            elif line.startswith("#"):
+                # found function attribute
+                # attributes come after the doc comment
+                insert_line -= 1
+            else:
+                # doc comment ended
+                break
+
+        # Insert new content
+        lines.insert(insert_line, "\n".join(doc_str_lines))
+
+        # Read just the snippet range
+        start_line = max(0, insert_line - SNIPPET_CONTEXT_WINDOW)
+        end_line = min(
+            num_lines + len(doc_str_lines),
+            insert_line + SNIPPET_CONTEXT_WINDOW + len(doc_str_lines),
+        )
+        snippet = "\n".join(lines[start_line + 1 : end_line])
+
+        new_file_text = "\n".join(lines)
+        self.write_file(path, new_file_text)
+
+        success_message = f"The file {path} has been edited. "
+        success_message += self._make_output(
+            snippet,
+            "a snippet of the edited file",
+            max(1, insert_line - SNIPPET_CONTEXT_WINDOW + 1),
+        )
+
+        success_message += (
+            "Review the changes and make sure they are as expected (correct "
+            "indentation, no duplicate lines, etc). Edit the file again if necessary."
+        )
+        return CustomFileEditorObservation.from_text(
+            text=success_message,
+            command="insert_fun_doc",
+            prev_exist=True,
+            path=str(path),
+            old_content=old_file_text,
+            new_content=new_file_text,
+        )
+
+    def undo_edit(self, path: Path) -> CustomFileEditorObservation:
+        """
+        Implement the undo_edit command.
+        """
+        current_text = self.read_file(path)
+        old_text = self._history_manager.pop_last_history(path)
+        if old_text is None:
+            raise ToolError(f"No edit history found for {path}.")
+
+        self.write_file(path, old_text)
+
+        return CustomFileEditorObservation.from_text(
+            text=(
+                f"Last edit to {path} undone successfully. "
+                f"{self._make_output(old_text, str(path))}"
+            ),
+            command="undo_edit",
+            path=str(path),
+            prev_exist=True,
+            old_content=current_text,
+            new_content=old_text,
+        )
+
+    def validate_path(self, command: Command, path: Path) -> None:
         """
         Check that the path/command combination is valid.
 
@@ -839,29 +990,6 @@ class CustomFileEditor:
                 f"The path {path} is a directory and only the `view` command can "
                 "be used on directories.",
             )
-
-    def undo_edit(self, path: Path) -> CustomFileEditorObservation:
-        """
-        Implement the undo_edit command.
-        """
-        current_text = self.read_file(path)
-        old_text = self._history_manager.pop_last_history(path)
-        if old_text is None:
-            raise ToolError(f"No edit history found for {path}.")
-
-        self.write_file(path, old_text)
-
-        return CustomFileEditorObservation.from_text(
-            text=(
-                f"Last edit to {path} undone successfully. "
-                f"{self._make_output(old_text, str(path))}"
-            ),
-            command="undo_edit",
-            path=str(path),
-            prev_exist=True,
-            old_content=current_text,
-            new_content=old_text,
-        )
 
     def validate_file(self, path: Path) -> None:
         """
