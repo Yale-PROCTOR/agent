@@ -86,17 +86,19 @@ class CustomFileEditorAction(Action):
         description="Optional parameter of `str_replace` command containing the "
         "new string (if not given, no string will be added). "
         "Required parameter of `insert` command containing the string to insert. "
-        "Required parameter of `insert_fun_doc` command containing the new docstring. "
-        "The new docstring should contain the initial comment markers `///`.",
+        "Required parameter of `insert_fun_doc` command containing the doc comment. "
+        "The new doc comment should contain the initial comment markers `///`.",
     )
 
     insert_line: int | None = Field(
         default=None,
         ge=0,
         description="Required parameter of `insert` command. "
-        "The `new_str` will be inserted AFTER the line `insert_line` of `path`."
+        "The `new_str` will be inserted AFTER the line `insert_line` of `path`. "
         "Required parameter of `insert_fun_doc` command. "
-        "The `insert_line` should be the line containing the function signature.",
+        "Provide the line number of the function signature (`fn ...`); the tool "
+        "automatically finds the correct insertion point before any `#[...]` "
+        "attributes and the function body.",
     )
 
     view_range: list[int] | None = Field(
@@ -203,41 +205,24 @@ class CustomFileEditorObservation(Observation):
         return False
 
 
-_EDITOR_DESCRIPTION = """Custom editing tool for viewing, creating and editing files in plain-text format
+_EDITOR_DESCRIPTION = """Custom tool for viewing, creating, and editing plain-text files.
 * State is persistent across command calls and discussions with the user
-* If `path` is a text file, `view` displays the result of applying `cat -n`.
-  If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep
-* The `create` command cannot be used if the specified `path` already exists as a file
-* If a `command` generates a long output, it will be truncated and marked with `<response clipped>`
-* The `insert_fun_doc` command SHOULD be used to insert function docstrings.
-* The `undo_edit` command will revert the last edit made to the file at `path`
-* This tool can be used for creating and editing files in plain-text format.
+* `view` on a file displays `cat -n` output; on a directory, lists non-hidden entries up to 2 levels deep
+* `create` cannot be used if `path` already exists
+* `undo_edit` reverts the last edit to `path`
+* Long outputs are truncated and marked with `<response clipped>`
+* Prefer sending all edits to the same file in a single message with multiple tool calls
 
+**DOC Comment Rule**: To add or replace function doc comments, call this tool with
+`command: insert_fun_doc`. Do NOT use `command: str_replace` or `command: insert` for
+this — `insert_fun_doc` automatically handles existing doc comments and `#[...]`
+attributes without requiring a fragile exact-match string.
 
-When making edits:
-   - Ensure the edit results in idiomatic, correct code
-   - Do not leave the code in a broken state
-
-CRITICAL REQUIREMENTS FOR USING THIS TOOL:
-
-1. EXACT MATCHING: The `old_str` parameter must match EXACTLY one or more consecutive lines from the file, including all whitespace and indentation. The tool will fail if `old_str` matches multiple locations or doesn't match exactly with the file content.
-
-2. UNIQUENESS: The `old_str` must uniquely identify a single instance in the file:
-   - Include sufficient context before and after the change point (3-5 lines recommended)
-   - If not unique, the replacement will not be performed
-
-3. REPLACEMENT: The `new_str` parameter should contain the edited lines that replace the `old_str`. Both strings must be different.
-
-Remember: when making multiple file edits in a row to the same file, you should prefer to send all edits in a single message with multiple calls to this tool, rather than multiple messages with a single call each.
+`str_replace` requirements:
+* `old_str` must match EXACTLY one or more consecutive lines (whitespace and indentation included)
+* `old_str` must be unique in the file; include 3–5 lines of context if needed
+* `new_str` must differ from `old_str`
 """  # noqa: E501
-
-EDITOR_PROMPT = """\
-## editor
-
-- You must use the editor `insert_fun_doc` command to insert function docstrings,
-  because it will correctly place the docstring saving you time and effort.
-  Avoid using the `str_replace` command for inserting docstrings.
-"""
 
 
 class CustomFileEditorExecutor(ToolExecutor):
@@ -841,13 +826,13 @@ class CustomFileEditor:
         encoding: str = "utf-8",
     ) -> CustomFileEditorObservation:
         """
-        Implement the insert_fun_doc command, which inserts a function docstring
+        Implement the insert_fun_doc command, which inserts a function documentation
         at the function signature specified in the given line in the file content.
 
         Args:
             path: Path to the file
             insert_line: Line number (1-indexed) of the function signature
-            new_str: docstring to insert
+            new_str: doc comment to insert
             encoding: The encoding to use (auto-detected by decorator)
         """
         # Validate file and count lines
