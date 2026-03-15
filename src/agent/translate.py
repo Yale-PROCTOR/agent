@@ -378,8 +378,8 @@ class Translate:
                 solved = target_items - new_result_data
                 self.solved_items.update(solved)
 
-                failed = target_items.intersection(new_result_data)
-                self.unsolved_items.update(failed)
+                unsolved = target_items.intersection(new_result_data)
+                self.unsolved_items.update(unsolved)
 
                 self.current_compile_result = res_compile
                 self.compile_queue = res_compile.to_queue()
@@ -429,7 +429,6 @@ class Translate:
             )
 
             self._process_item(item, source_result)
-            return
 
 
 def get_parser() -> ArgumentParser:
