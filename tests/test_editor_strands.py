@@ -4,7 +4,24 @@ from pathlib import Path
 
 import pytest
 
-from agent.editor_strands import Editor, EditorTools
+from agent.editor_strands import (
+    Editor,
+    StrandsEditorFindLineAction,
+    StrandsEditorFindLineExecutor,
+    StrandsEditorInsertAction,
+    StrandsEditorInsertExecutor,
+    StrandsEditorInsertFunDocAction,
+    StrandsEditorInsertFunDocExecutor,
+    StrandsEditorObservation,
+    StrandsEditorPatternReplaceAction,
+    StrandsEditorPatternReplaceExecutor,
+    StrandsEditorStrReplaceAction,
+    StrandsEditorStrReplaceExecutor,
+    StrandsEditorUndoEditAction,
+    StrandsEditorUndoEditExecutor,
+    StrandsEditorViewAction,
+    StrandsEditorViewExecutor,
+)
 
 
 @pytest.fixture
@@ -40,17 +57,8 @@ def editor():
     return Editor()
 
 
-def check(result) -> tuple[str, str]:
-    assert "status" in result
-    status = result["status"]
-
-    assert "content" in result
-    content = result["content"]
-    assert len(content) == 1
-    assert "text" in content[0]
-    text = content[0]["text"]
-
-    return status, text
+def check(obs: StrandsEditorObservation) -> tuple[bool, str]:
+    return obs.is_error, obs.text
 
 
 class TestEditorUtilFunctions:
@@ -161,31 +169,31 @@ class TestEditorUtilFunctions:
 class TestEditorDirectCalls:
     def test_view_file(self, editor, temp_file):
         temp_file_content = "Line 1\nLine 2\nLine 3\nTest Pattern\nLine 5\n"
-        status, text = check(editor.view(path=temp_file))
+        is_error, text = check(editor.view(path=temp_file))
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == f"File content:\n{temp_file_content}"
 
     def test_view_file_with_range(self, editor, temp_file):
-        status, text = check(
+        is_error, text = check(
             editor.view(
                 path=temp_file,
                 view_range=[1, 3],
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert "File content:" in text
 
     def test_view_directory(self, editor, temp_dir):
-        status, text = check(
+        is_error, text = check(
             editor.view(
                 path=temp_dir,
             )
         )
         temp_dir_str = "file_0.txt\nsubdir/file_1.txt"
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == f"Directory content:\n{temp_dir_str}"
 
     def test_backup_created_by_default(self, editor, temp_file):
@@ -193,7 +201,7 @@ class TestEditorDirectCalls:
         if "EDITOR_DISABLE_BACKUP" in os.environ:
             del os.environ["EDITOR_DISABLE_BACKUP"]
 
-        status, text = check(
+        is_error, text = check(
             editor.str_replace(
                 path=temp_file,
                 old_str="Line 3",
@@ -201,7 +209,7 @@ class TestEditorDirectCalls:
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         backup_path = Path(f"{temp_file}.bak")
         assert backup_path.exists()
 
@@ -209,7 +217,7 @@ class TestEditorDirectCalls:
     def test_str_replace(self, editor, temp_file, disable_backup):
         os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
 
-        status, text = check(
+        is_error, text = check(
             editor.str_replace(
                 path=temp_file,
                 old_str="Line 3",
@@ -217,7 +225,7 @@ class TestEditorDirectCalls:
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == f"Replaced 1 occurrences in {temp_file}"
 
         content = temp_file.read_text()
@@ -232,7 +240,7 @@ class TestEditorDirectCalls:
     def test_pattern_replace(self, editor, temp_file, disable_backup):
         os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
 
-        status, text = check(
+        is_error, text = check(
             editor.pattern_replace(
                 path=temp_file,
                 pattern=r"Test\s+Pattern",
@@ -240,7 +248,7 @@ class TestEditorDirectCalls:
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == f"Replaced 1 pattern matches in {temp_file}"
 
         content = temp_file.read_text()
@@ -255,7 +263,7 @@ class TestEditorDirectCalls:
     def test_insert_with_line_num(self, editor, temp_file, disable_backup):
         os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
 
-        status, text = check(
+        is_error, text = check(
             editor.insert(
                 path=temp_file,
                 insert_line=2,
@@ -263,7 +271,7 @@ class TestEditorDirectCalls:
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == f"Text inserted at line 2 in {temp_file}"
 
         content = temp_file.read_text()
@@ -279,7 +287,7 @@ class TestEditorDirectCalls:
     def test_insert_with_line_num_as_string(self, editor, temp_file, disable_backup):
         os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
 
-        status, text = check(
+        is_error, text = check(
             editor.insert(
                 path=temp_file,
                 insert_line="2",
@@ -287,7 +295,7 @@ class TestEditorDirectCalls:
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == f"Text inserted at line 2 in {temp_file}"
 
         content = temp_file.read_text()
@@ -303,7 +311,7 @@ class TestEditorDirectCalls:
     def test_insert_with_search_str(self, editor, temp_file, disable_backup):
         os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
 
-        status, text = check(
+        is_error, text = check(
             editor.insert(
                 path=temp_file,
                 insert_line="Line 2",
@@ -312,7 +320,7 @@ class TestEditorDirectCalls:
         )
 
         line = 2
-        assert status == "success", text
+        assert not is_error, text
         assert text == (
             f"Provided insert_line found at line {line}\n"
             f"Text inserted at line {line} in {temp_file}"
@@ -418,7 +426,7 @@ class TestEditorDirectCalls:
             fun_sig=fun_sig,
         )
 
-        status, text = check(
+        is_error, text = check(
             editor.insert_fun_doc(
                 path=temp_file,
                 fun_sig=fun_sig,
@@ -426,7 +434,7 @@ class TestEditorDirectCalls:
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == (
             f"Provided fun_sig found at line {fun_sig_line}\n"
             f"Doc comment inserted at line {exp_doc_str_line} in {temp_file}"
@@ -456,7 +464,7 @@ class TestEditorDirectCalls:
         with temp_file.open("at") as fp:
             fp.write(fun_content)
 
-        status, text = check(
+        is_error, text = check(
             editor.insert_fun_doc(
                 path=temp_file,
                 fun_sig=fun_sig_bad,
@@ -464,7 +472,7 @@ class TestEditorDirectCalls:
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == (f"Could not find `{fun_sig_bad}` in {temp_file}")
 
         content = temp_file.read_text()
@@ -475,18 +483,18 @@ class TestEditorDirectCalls:
         assert not backup_path.exists()
 
     def test_find_line(self, editor, temp_file):
-        status, text = check(
+        is_error, text = check(
             editor.find_line(
                 path=temp_file,
                 search_str="Test Pattern",
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert f"Text found starting at line 3 in {temp_file}" == text
 
     def test_find_line_fuzzy(self, editor, temp_file):
-        status, text = check(
+        is_error, text = check(
             editor.find_line(
                 path=temp_file,
                 search_str="Test Patt",
@@ -494,7 +502,7 @@ class TestEditorDirectCalls:
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == f"Text found starting at line 3 in {temp_file}"
 
     def test_undo_edit(self, editor, temp_file):
@@ -502,13 +510,13 @@ class TestEditorDirectCalls:
         backup_file = f"{temp_file}.bak"
         shutil.copy2(temp_file, backup_file)
 
-        status, text = check(
+        is_error, text = check(
             editor.undo_edit(
                 path=temp_file,
             )
         )
 
-        assert status == "success", text
+        assert not is_error, text
         assert text == f"Reverted last changes of {temp_file}"
 
 
@@ -518,18 +526,18 @@ class TestEditorErrors:
         return tmp_path / "non-existent.txt"
 
     def test_view_with_invalid_params(self, editor, inv_path):
-        status, text = check(
+        is_error, text = check(
             editor.view(
                 path=inv_path,
             )
         )
 
-        assert status == "error", text
+        assert is_error, text
         assert text == f"Error: Path `{inv_path}` does not exist"
 
     @pytest.mark.parametrize("old_str", [None, ""])
     def test_str_replace_with_invalid_params(self, editor, old_str, inv_path):
-        status, text = check(
+        is_error, text = check(
             editor.str_replace(
                 path=inv_path,
                 old_str=old_str,
@@ -537,12 +545,12 @@ class TestEditorErrors:
             )
         )
 
-        assert status == "error", text
+        assert is_error, text
         assert text == "Error: `old_str` cannot be empty for str_replace"
 
     @pytest.mark.parametrize("pattern", [None, ""])
     def test_pattern_replace_with_invalid_params(self, editor, pattern, inv_path):
-        status, text = check(
+        is_error, text = check(
             editor.pattern_replace(
                 path=inv_path,
                 pattern=pattern,
@@ -550,7 +558,7 @@ class TestEditorErrors:
             )
         )
 
-        assert status == "error", text
+        assert is_error, text
         assert text == "Error: `pattern` cannot be empty for pattern_replace"
 
     @pytest.mark.parametrize(
@@ -569,7 +577,7 @@ class TestEditorErrors:
         ],
     )
     def test_pattern_replace_invalid_pattern(self, editor, pattern, inv_path):
-        status, text = check(
+        is_error, text = check(
             editor.pattern_replace(
                 path=inv_path,
                 pattern=pattern,
@@ -577,12 +585,12 @@ class TestEditorErrors:
             )
         )
 
-        assert status == "error", text
+        assert is_error, text
         assert f"Error: Invalid regex pattern: {pattern}"
 
     @pytest.mark.parametrize("new_str", [None, ""])
     def test_insert_with_invalid_params(self, editor, new_str, inv_path):
-        status, text = check(
+        is_error, text = check(
             editor.insert(
                 path=inv_path,
                 new_str=new_str,
@@ -590,7 +598,7 @@ class TestEditorErrors:
             )
         )
 
-        assert status == "error", text
+        assert is_error, text
         assert text == "Error: `new_str` cannot be empty for insert"
 
     @pytest.mark.parametrize(
@@ -609,7 +617,7 @@ class TestEditorErrors:
         doc_str,
         inv_path,
     ):
-        status, text = check(
+        is_error, text = check(
             editor.insert_fun_doc(
                 path=inv_path,
                 fun_sig=fun_sig,
@@ -617,232 +625,276 @@ class TestEditorErrors:
             )
         )
 
-        assert status == "error", text
+        assert is_error, text
         assert (
             text == "Error: `doc_str` and `fun_sig` cannot be empty for insert_fun_doc"
         )
 
     @pytest.mark.parametrize("search_str", [None, ""])
     def test_find_line_with_invalid_params(self, editor, search_str, inv_path):
-        status, text = check(
+        is_error, text = check(
             editor.find_line(
                 path=inv_path,
                 search_str=search_str,
             )
         )
 
-        assert status == "error", text
+        assert is_error, text
         assert text == "Error: `search_str` cannot be empty for find_line"
 
 
-class TestEditorTools:
-    @pytest.fixture
-    def edtools(self):
-        return EditorTools()
+class TestStrandsEditor:
+    def test_view_file(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorViewExecutor(editor)
+        obs = executor(StrandsEditorViewAction(path=str(temp_file)))
+        is_err, text = check(obs)
+        assert not is_err
+        assert "Line 1" in text
+        assert "Line 2" in text
+        assert "Line 3" in text
+        assert "Test Pattern" in text
+        assert "Line 5" in text
 
-    def test_EditorTools_init(self):
-        def resolved(paths):
-            return [p.resolve() for p in paths]
+    def test_view_file_with_range(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorViewExecutor(editor)
+        obs = executor(StrandsEditorViewAction(path=str(temp_file), view_range=[1, 3]))
+        is_err, text = check(obs)
+        assert not is_err
+        assert text
 
-        edtools = EditorTools()
-        assert edtools.editor is not None
+    def test_view_directory(self, editor: Editor, temp_dir: Path) -> None:
+        executor = StrandsEditorViewExecutor(editor)
+        obs = executor(StrandsEditorViewAction(path=str(temp_dir)))
+        is_err, text = check(obs)
+        assert not is_err
+        assert "file_0.txt" in text
+        assert "file_1.txt" in text
 
-        allowed_dirs = [Path("d1"), Path("d2")]
-        allowed_files = [Path("f1"), Path("f2")]
-
-        edtools = EditorTools(allowed_dirs=allowed_dirs)
-        assert edtools.editor is not None
-        assert edtools.editor.allowed_dirs == resolved(allowed_dirs)
-
-        edtools = EditorTools(allowed_files=allowed_files)
-        assert edtools.editor is not None
-        assert edtools.editor.allowed_files == set(resolved(allowed_files))
-
-        edtools = EditorTools(allowed_dirs=allowed_dirs, allowed_files=allowed_files)
-        assert edtools.editor is not None
-        assert edtools.editor.allowed_dirs == resolved(allowed_dirs)
-        assert edtools.editor.allowed_files == set(resolved(allowed_files))
-
-    def test_EditorTools_editor_view(self, edtools, temp_file):
-        temp_file_content = "Line 1\nLine 2\nLine 3\nTest Pattern\nLine 5\n"
-        status, text = check(edtools.editor_view(path=temp_file.as_posix()))
-
-        assert status == "success", text
-        assert text == f"File content:\n{temp_file_content}"
-
-    @pytest.mark.parametrize("disable_backup", ["true", "false"])
-    def test_EditorTools_str_replace(self, edtools, temp_file, disable_backup):
-        os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
-
-        status, text = check(
-            edtools.editor_str_replace(
-                path=temp_file,
-                old_str="Line 3",
-                new_str="REPLACED LINE",
+    def test_str_replace(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorStrReplaceExecutor(editor)
+        obs = executor(
+            StrandsEditorStrReplaceAction(
+                path=str(temp_file), old_str="Line 3", new_str="REPLACED"
             )
         )
-
-        assert status == "success", text
-        assert text == f"Replaced 1 occurrences in {temp_file}"
-
+        is_err, _ = check(obs)
+        assert not is_err
         content = temp_file.read_text()
-        assert "REPLACED LINE" in content, content
-        assert "Line 3" not in content, content
+        assert "REPLACED" in content
+        assert "Line 3" not in content
 
-        backup_path = Path(f"{temp_file}.bak")
-        backup_exists = disable_backup == "false"
-        assert backup_path.exists() == backup_exists
-
-    @pytest.mark.parametrize("disable_backup", ["true", "false"])
-    def test_EditorTools_editor_pattern_replace(
-        self,
-        edtools,
-        temp_file,
-        disable_backup,
-    ):
-        os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
-
-        status, text = check(
-            edtools.editor_pattern_replace(
-                path=temp_file,
+    def test_pattern_replace(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorPatternReplaceExecutor(editor)
+        obs = executor(
+            StrandsEditorPatternReplaceAction(
+                path=str(temp_file),
                 pattern=r"Test\s+Pattern",
                 new_str="PATTERN REPLACED",
             )
         )
-
-        assert status == "success", text
-        assert text == f"Replaced 1 pattern matches in {temp_file}"
-
+        is_err, _ = check(obs)
+        assert not is_err
         content = temp_file.read_text()
-        assert "PATTERN REPLACED" in content, content
-        assert "Test Pattern" not in content, content
+        assert "PATTERN REPLACED" in content
+        assert "Test Pattern" not in content
 
-        backup_path = Path(f"{temp_file}.bak")
-        backup_exists = disable_backup == "false"
-        assert backup_path.exists() == backup_exists
-
-    @pytest.mark.parametrize("disable_backup", ["true", "false"])
-    def test_EditorTools_editor_insert_with_line_num(
-        self,
-        edtools,
-        temp_file,
-        disable_backup,
-    ):
-        os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
-
-        status, text = check(
-            edtools.editor_insert(
-                path=temp_file,
-                insert_line=2,
-                new_str="INSERTED BEFORE LINE",
+    def test_insert_with_line_num(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorInsertExecutor(editor)
+        obs = executor(
+            StrandsEditorInsertAction(
+                path=str(temp_file), insert_line=2, new_str="INSERTED"
             )
         )
+        is_err, _ = check(obs)
+        assert not is_err
+        assert "Line 1\nINSERTED\nLine 2" in temp_file.read_text()
 
-        assert status == "success", text
-        assert text == f"Text inserted at line 2 in {temp_file}"
-
-        content = temp_file.read_text()
-        # editor inserts the line at position 3,
-        # changing the original file structure
-        assert "Line 1\nINSERTED BEFORE LINE\nLine 2" in content, content
-
-        backup_path = Path(f"{temp_file}.bak")
-        backup_exists = disable_backup == "false"
-        assert backup_path.exists() == backup_exists
-
-    @pytest.mark.parametrize("disable_backup", ["true", "false"])
-    def test_EditorTools_editor_insert_with_search_str(
-        self,
-        edtools,
-        temp_file,
-        disable_backup,
-    ):
-        os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
-
-        status, text = check(
-            edtools.editor_insert(
-                path=temp_file,
-                insert_line="Line 2",
-                new_str="INSERTED BEFORE SEARCH",
+    def test_insert_with_search_str(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorInsertExecutor(editor)
+        obs = executor(
+            StrandsEditorInsertAction(
+                path=str(temp_file), insert_line="Line 2", new_str="INSERTED"
             )
         )
+        is_err, _ = check(obs)
+        assert not is_err
+        assert "Line 1\nINSERTED\nLine 2" in temp_file.read_text()
 
-        line = 2
-        assert status == "success", text
-        assert text == (
-            f"Provided insert_line found at line {line}\n"
-            f"Text inserted at line {line} in {temp_file}"
+    def test_insert_fun_doc(self, editor: Editor, tmp_path: Path) -> None:
+        rust_file = tmp_path / "foo.rs"
+        rust_file.write_text(
+            "// module doc\n"
+            "use std::fmt;\n"
+            "\n"
+            "struct Foo;\n"
+            "\n"
+            "pub(crate) fn good(){\n"
+            "    // body\n"
+            "}\n"
         )
-
-        content = temp_file.read_text()
-        assert "Line 1\nINSERTED BEFORE SEARCH\nLine 2" in content, content
-
-        backup_path = Path(f"{temp_file}.bak")
-        backup_exists = disable_backup == "false"
-        assert backup_path.exists() == backup_exists
-
-    @pytest.mark.parametrize("disable_backup", ["true", "false"])
-    def test_EditorTools_editor_insert_fun_doc(
-        self, edtools, temp_file, disable_backup
-    ):
-        os.environ["EDITOR_DISABLE_BACKUP"] = disable_backup
-
-        doc_str = "/// # Safety\n/// comment 1\n/// comment 2"
-        attribute = "#[derive(debug)]"
-        fun_sig = "pub(crate) fn good(){"
-        fun_body = "FUN BODY"
-
-        fun_content = f"}}\n{fun_sig}\n{fun_body}\n"
-        fun_sig_line = 7
-
-        exp_fun_content = f"}}\n{doc_str}\n{fun_sig}\n{fun_body}\n"
-
-        with temp_file.open("at") as fp:
-            fp.write(fun_content)
-
-        provided_doc_str = f"  {doc_str} \n {attribute} \n {fun_sig}  "
-        status, text = check(
-            edtools.editor_insert_fun_doc(
-                path=temp_file,
-                fun_sig=fun_sig,
-                doc_str=provided_doc_str,
+        executor = StrandsEditorInsertFunDocExecutor(editor)
+        obs = executor(
+            StrandsEditorInsertFunDocAction(
+                path=str(rust_file),
+                fun_sig="pub(crate) fn good(){",
+                doc_str="/// # Safety\n/// comment 1",
             )
         )
+        is_err, _ = check(obs)
+        assert not is_err
+        content = rust_file.read_text()
+        fn_pos = content.index("pub(crate) fn good(){")
+        doc_pos = content.index("///")
+        assert doc_pos < fn_pos
 
-        assert status == "success", text
-        assert text == (
-            f"Provided fun_sig found at line {fun_sig_line}\n"
-            f"Doc comment inserted at line {fun_sig_line} in {temp_file}"
+    def test_find_line(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorFindLineExecutor(editor)
+        obs = executor(
+            StrandsEditorFindLineAction(path=str(temp_file), search_str="Test Pattern")
         )
+        is_err, text = check(obs)
+        assert not is_err
+        assert "3" in text
 
-        content = temp_file.read_text()
-        assert exp_fun_content in content
-
-        backup_path = Path(f"{temp_file}.bak")
-        backup_exists = disable_backup == "false"
-        assert backup_path.exists() == backup_exists
-
-    def test_EditorTools_editor_find_line(self, edtools, temp_file):
-        status, text = check(
-            edtools.editor_find_line(
-                path=temp_file,
-                search_str="Test Pattern",
+    def test_find_line_fuzzy(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorFindLineExecutor(editor)
+        obs = executor(
+            StrandsEditorFindLineAction(
+                path=str(temp_file), search_str="Test Patt", fuzzy=True
             )
         )
+        is_err, text = check(obs)
+        assert not is_err
+        assert "3" in text
 
-        assert status == "success", text
-        assert f"Text found starting at line 3 in {temp_file}" == text
-
-    def test_EditorTools_editor_undo_edit(self, edtools, temp_file):
-        # create a backup file to revert
-        backup_file = f"{temp_file}.bak"
-        shutil.copy2(temp_file, backup_file)
-
-        status, text = check(
-            edtools.editor_undo_edit(
-                path=temp_file,
+    def test_undo_edit(self, editor: Editor, temp_file: Path) -> None:
+        original = temp_file.read_text()
+        # perform an edit to produce a .bak file
+        str_replace_exec = StrandsEditorStrReplaceExecutor(editor)
+        str_replace_exec(
+            StrandsEditorStrReplaceAction(
+                path=str(temp_file), old_str="Line 3", new_str="CHANGED"
             )
         )
+        assert "CHANGED" in temp_file.read_text()
+        # undo it
+        undo_exec = StrandsEditorUndoEditExecutor(editor)
+        obs = undo_exec(StrandsEditorUndoEditAction(path=str(temp_file)))
+        is_err, _ = check(obs)
+        assert not is_err
+        assert temp_file.read_text() == original
 
-        assert status == "success", text
-        assert text == f"Reverted last changes of {temp_file}"
+
+class TestStrandsEditorErrors:
+    def test_view_nonexistent(self, editor: Editor, tmp_path: Path) -> None:
+        executor = StrandsEditorViewExecutor(editor)
+        obs = executor(StrandsEditorViewAction(path=str(tmp_path / "ghost.txt")))
+        is_err, _ = check(obs)
+        assert is_err
+
+    def test_str_replace_not_found(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorStrReplaceExecutor(editor)
+        obs = executor(
+            StrandsEditorStrReplaceAction(
+                path=str(temp_file),
+                old_str="this string does not exist",
+                new_str="x",
+            )
+        )
+        is_err, _ = check(obs)
+        assert is_err
+
+    def test_str_replace_empty_old_str(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorStrReplaceExecutor(editor)
+        obs = executor(
+            StrandsEditorStrReplaceAction(path=str(temp_file), old_str="", new_str="x")
+        )
+        is_err, _ = check(obs)
+        assert is_err
+
+    def test_pattern_replace_invalid_pattern(
+        self, editor: Editor, temp_file: Path
+    ) -> None:
+        executor = StrandsEditorPatternReplaceExecutor(editor)
+        obs = executor(
+            StrandsEditorPatternReplaceAction(
+                path=str(temp_file), pattern="(abc", new_str="x"
+            )
+        )
+        is_err, _ = check(obs)
+        assert is_err
+
+    def test_insert_out_of_range(self, editor: Editor, temp_file: Path) -> None:
+        executor = StrandsEditorInsertExecutor(editor)
+        obs = executor(
+            StrandsEditorInsertAction(
+                path=str(temp_file), insert_line=999, new_str="extra"
+            )
+        )
+        is_err, _ = check(obs)
+        assert is_err
+
+    def test_undo_no_backup(self, editor: Editor, temp_file: Path) -> None:
+        # ensure no .bak exists
+        backup = Path(f"{temp_file}.bak")
+        backup.unlink(missing_ok=True)
+        executor = StrandsEditorUndoEditExecutor(editor)
+        obs = executor(StrandsEditorUndoEditAction(path=str(temp_file)))
+        is_err, _ = check(obs)
+        assert is_err
+
+
+class TestStrandsEditorAllowedEditsFiles:
+    def test_write_blocked(
+        self, editor: Editor, temp_file: Path, tmp_path: Path
+    ) -> None:
+        other_file = tmp_path / "other.txt"
+        other_file.write_text("other content")
+        executor = StrandsEditorStrReplaceExecutor(
+            editor, allowed_edits_files=[str(other_file)]
+        )
+        obs = executor(
+            StrandsEditorStrReplaceAction(
+                path=str(temp_file), old_str="Line 1", new_str="blocked"
+            )
+        )
+        is_err, _ = check(obs)
+        assert is_err
+
+    def test_view_bypasses_restriction(
+        self, editor: Editor, temp_file: Path, tmp_path: Path
+    ) -> None:
+        other_file = tmp_path / "other.txt"
+        other_file.write_text("other content")
+        # view should not be blocked by allowed_edits_files
+        executor = StrandsEditorViewExecutor(
+            editor, allowed_edits_files=[str(other_file)]
+        )
+        obs = executor(StrandsEditorViewAction(path=str(temp_file)))
+        is_err, _ = check(obs)
+        assert not is_err
+
+
+def test_strands_shared_editor_across_executors(tmp_path: Path) -> None:
+    """StrandsEditorStrReplaceExecutor and StrandsEditorUndoEditExecutor
+    share the same Editor instance; undo sees the edit made by replace."""
+    shared_file = tmp_path / "shared.txt"
+    shared_file.write_text("original content\n")
+
+    shared_editor = Editor()
+
+    replace_exec = StrandsEditorStrReplaceExecutor(shared_editor)
+    replace_obs = replace_exec(
+        StrandsEditorStrReplaceAction(
+            path=str(shared_file),
+            old_str="original content",
+            new_str="modified content",
+        )
+    )
+    assert not replace_obs.is_error
+    assert "modified content" in shared_file.read_text()
+
+    undo_exec = StrandsEditorUndoEditExecutor(shared_editor)
+    undo_obs = undo_exec(StrandsEditorUndoEditAction(path=str(shared_file)))
+    assert not undo_obs.is_error
+    assert shared_file.read_text() == "original content\n"

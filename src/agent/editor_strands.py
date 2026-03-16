@@ -1,9 +1,540 @@
+from __future__ import annotations
+
 import functools
 import os
 import re
 import shutil
+from abc import abstractmethod
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, ClassVar, override
+
+from openhands.sdk import (
+    Action,
+    Observation,
+    ToolDefinition,
+    register_tool,
+)
+from openhands.sdk.tool import ToolAnnotations, ToolExecutor
+from pydantic import ConfigDict, Field
+
+
+class StrandsEditorAction(Action):
+    """Base action class for all strands editor tools."""
+
+
+class StrandsEditorObservation(Observation):
+    """Shared output schema for all strands editor tools."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", frozen=True, arbitrary_types_allowed=True
+    )
+
+    command: str = Field(
+        description=(
+            "The command that was run: "
+            "`view`, `str_replace`, `pattern_replace`, `insert`, "
+            "`insert_fun_doc`, `find_line`, `undo_edit`."
+        )
+    )
+
+    path: str | None = Field(
+        default=None,
+        description="The file path that was operated on.",
+    )
+
+    prev_exist: bool = Field(
+        default=True,
+        description="Indicates if the file previously existed.",
+    )
+
+    old_content: str | None = Field(
+        default=None,
+        description="The content of the file before the edit.",
+    )
+
+    new_content: str | None = Field(
+        default=None,
+        description="The content of the file after the edit.",
+    )
+
+
+class StrandsEditorExecutor[StrandsEditorActionT](
+    ToolExecutor[StrandsEditorActionT, StrandsEditorObservation]
+):
+    """Base executor shared by all strands editor tools.
+
+    Holds a reference to a single shared Editor instance and delegates to the
+    concrete get_observation implementation.
+    """
+
+    def __init__(
+        self,
+        editor: Editor,
+        allowed_edits_files: list[str] | None = None,
+    ):
+        self.editor = editor
+        self.allowed_edits_files: set[Path] | None = (
+            {Path(f).resolve() for f in allowed_edits_files}
+            if allowed_edits_files
+            else None
+        )
+
+    @abstractmethod
+    def get_observation(self, action: StrandsEditorActionT) -> StrandsEditorObservation:
+        raise NotImplementedError()
+
+    def _is_write_allowed(
+        self, path: str, command: str
+    ) -> StrandsEditorObservation | None:
+        """Return an error observation if the write is not permitted, else None."""
+        if self.allowed_edits_files is None:
+            return None
+        action_path = Path(path).resolve()
+        if action_path not in self.allowed_edits_files:
+            return StrandsEditorObservation.from_text(
+                text=(
+                    f"Operation '{command}' is not allowed "
+                    f"on file '{action_path}'. "
+                    f"Only the following files can be edited: "
+                    f"{sorted(str(p) for p in self.allowed_edits_files)}"
+                ),
+                command=command,
+                is_error=True,
+            )
+        return None
+
+    def __call__(
+        self,
+        action: StrandsEditorActionT,
+        conversation: Any | None = None,
+    ) -> StrandsEditorObservation:
+        try:
+            return self.get_observation(action)
+        except Exception as e:
+            return StrandsEditorObservation.from_text(
+                text=str(e),
+                command=self._command_name,
+                is_error=True,
+            )
+
+    @property
+    def _command_name(self) -> str:
+        """Derived command name used in error fallback; subclasses override."""
+        return "unknown"
+
+
+class StrandsEditorTool(ToolDefinition[StrandsEditorAction, StrandsEditorObservation]):
+    """Base tool class for all strands editor tools."""
+
+    @classmethod
+    def create(
+        cls,
+        description: str,
+        action_type: type[StrandsEditorAction],
+        executor: StrandsEditorExecutor,
+        annotations: ToolAnnotations | None = None,
+    ) -> Sequence[ToolDefinition[StrandsEditorAction, StrandsEditorObservation]]:
+        kwargs: dict = {
+            "description": description,
+            "action_type": action_type,
+            "executor": executor,
+        }
+        if annotations is not None:
+            kwargs["annotations"] = annotations
+        return [cls(**kwargs)]
+
+
+class StrandsEditorViewAction(StrandsEditorAction):
+    """View a file or directory."""
+
+    path: str = Field(description="Absolute or relative path to file or directory.")
+
+    view_range: Annotated[list[int], Field(min_length=2, max_length=2)] | None = Field(
+        default=None,
+        description=(
+            "Optional line range when path points to a file, e.g. [11, 12]. "
+            "Indexing at 1 to start. If omitted the full file is shown."
+        ),
+    )
+
+
+class StrandsEditorViewExecutor(StrandsEditorExecutor[StrandsEditorViewAction]):
+    @property
+    def _command_name(self) -> str:
+        return "view"
+
+    @override
+    def get_observation(
+        self, action: StrandsEditorViewAction
+    ) -> StrandsEditorObservation:
+        view_range = tuple(action.view_range) if action.view_range else None
+        return self.editor.view(Path(action.path), view_range)
+
+
+class StrandsEditorViewTool(StrandsEditorTool):
+    pass
+
+
+class StrandsEditorStrReplaceAction(StrandsEditorAction):
+    """Replace an exact string in a file."""
+
+    path: str = Field(description="Absolute or relative path to the file.")
+
+    old_str: str = Field(description="The exact string to replace.")
+
+    new_str: str = Field(description="The replacement string.")
+
+
+class StrandsEditorStrReplaceExecutor(
+    StrandsEditorExecutor[StrandsEditorStrReplaceAction]
+):
+    @property
+    def _command_name(self) -> str:
+        return "str_replace"
+
+    @override
+    def get_observation(
+        self, action: StrandsEditorStrReplaceAction
+    ) -> StrandsEditorObservation:
+        if err := self._is_write_allowed(action.path, "str_replace"):
+            return err
+        return self.editor.str_replace(
+            Path(action.path), action.old_str, action.new_str
+        )
+
+
+class StrandsEditorStrReplaceTool(StrandsEditorTool):
+    pass
+
+
+class StrandsEditorPatternReplaceAction(StrandsEditorAction):
+    """Replace regex pattern matches in a file."""
+
+    path: str = Field(description="Absolute or relative path to the file.")
+
+    pattern: str = Field(description="The regex pattern to replace.")
+
+    new_str: str = Field(description="The replacement string.")
+
+
+class StrandsEditorPatternReplaceExecutor(
+    StrandsEditorExecutor[StrandsEditorPatternReplaceAction]
+):
+    @property
+    def _command_name(self) -> str:
+        return "pattern_replace"
+
+    @override
+    def get_observation(
+        self, action: StrandsEditorPatternReplaceAction
+    ) -> StrandsEditorObservation:
+        if err := self._is_write_allowed(action.path, "pattern_replace"):
+            return err
+        return self.editor.pattern_replace(
+            Path(action.path), action.pattern, action.new_str
+        )
+
+
+class StrandsEditorPatternReplaceTool(StrandsEditorTool):
+    pass
+
+
+class StrandsEditorInsertAction(StrandsEditorAction):
+    """Insert text at a specific line or after a search string in a file."""
+
+    path: str = Field(description="Absolute or relative path to the file.")
+
+    insert_line: str | int = Field(
+        description=(
+            "The insertion point. "
+            "If an integer (or string parseable as integer): 1-based line number; "
+            "the new text is inserted before that line. "
+            "If a non-integer string: search text; the insertion point is the "
+            "matching line."
+        ),
+    )
+
+    new_str: str = Field(description="The string to insert.")
+
+    fuzzy: bool = Field(
+        default=False,
+        description="Enable fuzzy matching when insert_line is a search string.",
+    )
+
+
+class StrandsEditorInsertExecutor(StrandsEditorExecutor[StrandsEditorInsertAction]):
+    @property
+    def _command_name(self) -> str:
+        return "insert"
+
+    @override
+    def get_observation(
+        self, action: StrandsEditorInsertAction
+    ) -> StrandsEditorObservation:
+        if err := self._is_write_allowed(action.path, "insert"):
+            return err
+        return self.editor.insert(
+            Path(action.path), action.insert_line, action.new_str, action.fuzzy
+        )
+
+
+class StrandsEditorInsertTool(StrandsEditorTool):
+    pass
+
+
+class StrandsEditorInsertFunDocAction(StrandsEditorAction):
+    """Insert or replace a function doc comment."""
+
+    path: str = Field(description="Absolute or relative path to the file.")
+
+    fun_sig: str = Field(
+        description=(
+            "The function signature string to search for (substring of the fn line). "
+            "Must appear exactly as in the file."
+        ),
+    )
+
+    doc_str: str = Field(
+        description=(
+            "The doc comment to insert. "
+            "Must contain only `///` comment lines. "
+            "Example: `/// # Safety\\n/// This function requires ...`"
+        ),
+    )
+
+
+class StrandsEditorInsertFunDocExecutor(
+    StrandsEditorExecutor[StrandsEditorInsertFunDocAction]
+):
+    @property
+    def _command_name(self) -> str:
+        return "insert_fun_doc"
+
+    @override
+    def get_observation(
+        self, action: StrandsEditorInsertFunDocAction
+    ) -> StrandsEditorObservation:
+        if err := self._is_write_allowed(action.path, "insert_fun_doc"):
+            return err
+        return self.editor.insert_fun_doc(
+            Path(action.path), action.fun_sig, action.doc_str
+        )
+
+
+class StrandsEditorInsertFunDocTool(StrandsEditorTool):
+    pass
+
+
+class StrandsEditorFindLineAction(StrandsEditorAction):
+    """Find the line number of a search string in a file."""
+
+    path: str = Field(description="Absolute or relative path to the file.")
+
+    search_str: str = Field(description="The text to search for.")
+
+    fuzzy: bool = Field(
+        default=False,
+        description="Enable fuzzy matching.",
+    )
+
+
+class StrandsEditorFindLineExecutor(StrandsEditorExecutor[StrandsEditorFindLineAction]):
+    @property
+    def _command_name(self) -> str:
+        return "find_line"
+
+    @override
+    def get_observation(
+        self, action: StrandsEditorFindLineAction
+    ) -> StrandsEditorObservation:
+        return self.editor.find_line(Path(action.path), action.search_str, action.fuzzy)
+
+
+class StrandsEditorFindLineTool(StrandsEditorTool):
+    pass
+
+
+class StrandsEditorUndoEditAction(StrandsEditorAction):
+    """Undo the last edit to a file."""
+
+    path: str = Field(
+        description="Absolute or relative path to the file whose last edit to undo."
+    )
+
+
+class StrandsEditorUndoEditExecutor(StrandsEditorExecutor[StrandsEditorUndoEditAction]):
+    @property
+    def _command_name(self) -> str:
+        return "undo_edit"
+
+    @override
+    def get_observation(
+        self, action: StrandsEditorUndoEditAction
+    ) -> StrandsEditorObservation:
+        return self.editor.undo_edit(Path(action.path))
+
+
+class StrandsEditorUndoEditTool(StrandsEditorTool):
+    pass
+
+
+_STRANDS_TOOL_INFO: dict[
+    type[StrandsEditorTool],
+    tuple[type[StrandsEditorAction], type[StrandsEditorExecutor], str, ToolAnnotations],
+] = {
+    StrandsEditorViewTool: (
+        StrandsEditorViewAction,
+        StrandsEditorViewExecutor,
+        (
+            "View the contents of a file or directory.\n"
+            "* On a file: displays the full text. Use `view_range` to limit to "
+            "a line range.\n"
+            "* On a directory: lists non-hidden files recursively."
+        ),
+        ToolAnnotations(
+            title="strands_editor_view",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    ),
+    StrandsEditorStrReplaceTool: (
+        StrandsEditorStrReplaceAction,
+        StrandsEditorStrReplaceExecutor,
+        (
+            "Replace an exact string in a file.\n"
+            "* `old_str` must match exactly as it appears in the file.\n"
+            "* State is persistent across tool calls."
+        ),
+        ToolAnnotations(
+            title="strands_editor_str_replace",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+    StrandsEditorPatternReplaceTool: (
+        StrandsEditorPatternReplaceAction,
+        StrandsEditorPatternReplaceExecutor,
+        (
+            "Replace regex pattern matches in a file.\n"
+            "* `pattern` must be a valid Python regex.\n"
+            "* State is persistent across tool calls."
+        ),
+        ToolAnnotations(
+            title="strands_editor_pattern_replace",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+    StrandsEditorInsertTool: (
+        StrandsEditorInsertAction,
+        StrandsEditorInsertExecutor,
+        (
+            "Insert text at a specific line or after a search string in a file.\n"
+            "* Provide an integer `insert_line` (1-based) to insert before that line, "
+            "or a string to locate the insertion point by content search.\n"
+            "* State is persistent across tool calls."
+        ),
+        ToolAnnotations(
+            title="strands_editor_insert",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+    StrandsEditorInsertFunDocTool: (
+        StrandsEditorInsertFunDocAction,
+        StrandsEditorInsertFunDocExecutor,
+        (
+            "Add or replace a Rust function doc comment (`///`) at a function "
+            "signature.\n"
+            "* Provide `fun_sig` as a substring of the `fn ...` line exactly as it "
+            "appears in the file.\n"
+            "* State is persistent across tool calls."
+        ),
+        ToolAnnotations(
+            title="strands_editor_insert_fun_doc",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+    StrandsEditorFindLineTool: (
+        StrandsEditorFindLineAction,
+        StrandsEditorFindLineExecutor,
+        (
+            "Find the line number of a search string in a file.\n"
+            "* Supports fuzzy matching via the `fuzzy` parameter."
+        ),
+        ToolAnnotations(
+            title="strands_editor_find_line",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    ),
+    StrandsEditorUndoEditTool: (
+        StrandsEditorUndoEditAction,
+        StrandsEditorUndoEditExecutor,
+        (
+            "Revert the last edit made to a file.\n"
+            "* Restores the most recent `.bak` backup.\n"
+            "* State is persistent across tool calls."
+        ),
+        ToolAnnotations(
+            title="strands_editor_undo_edit",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+}
+
+_STRANDS_DEFAULT_ENABLED: tuple[type[StrandsEditorTool], ...] = (
+    StrandsEditorViewTool,
+    StrandsEditorStrReplaceTool,
+    StrandsEditorPatternReplaceTool,
+    StrandsEditorInsertTool,
+    StrandsEditorInsertFunDocTool,
+    StrandsEditorFindLineTool,
+    StrandsEditorUndoEditTool,
+)
+
+
+def _make_strands_editor_tools(
+    conv_state: Any,
+    allowed_dirs: list[Path] | None = None,
+    allowed_files: list[Path] | None = None,
+    tool_classes: tuple[type[StrandsEditorTool], ...] = _STRANDS_DEFAULT_ENABLED,
+) -> Sequence[ToolDefinition]:
+    shared_editor = Editor(allowed_dirs=allowed_dirs, allowed_files=allowed_files)
+
+    tools: list[ToolDefinition] = []
+    for tool_cls in tool_classes:
+        if tool_cls not in _STRANDS_TOOL_INFO:
+            continue
+
+        action_type, executor_cls, description, annotations = _STRANDS_TOOL_INFO[
+            tool_cls
+        ]
+        executor = executor_cls(shared_editor)
+        tools.extend(tool_cls.create(description, action_type, executor, annotations))
+
+    return tools
+
+
+STRANDS_EDITOR_TOOLS = "strands_editor_tools"
+register_tool(STRANDS_EDITOR_TOOLS, _make_strands_editor_tools)
 
 
 class Editor:
@@ -17,8 +548,6 @@ class Editor:
 
         Allow everything if allowed_dirs and allowed_files are empty.
         """
-        # if needed in the future
-        os.environ["BYPASS_TOOL_CONSENT"] = "true"
 
         self.CONTENT_HISTORY = {}
         self.allowed_dirs = [dir.resolve() for dir in allowed_dirs or []]
@@ -134,21 +663,22 @@ class Editor:
     @staticmethod
     def with_result(func):
         @functools.wraps(func)
-        def run_method(self, path: Path, *args, **kwargs) -> dict:
+        def run_method(self, path: Path, *args, **kwargs) -> StrandsEditorObservation:
+            command = func.__name__
             try:
-                command = func.__name__
                 self._validate_args(command, path)
-                result = func(self, path, *args, **kwargs)
-                status = "success"
-
+                text = func(self, path, *args, **kwargs)
+                is_error = False
             except Exception as e:
-                result = f"Error: {str(e)}"
-                status = "error"
+                text = f"Error: {str(e)}"
+                is_error = True
 
-            return {
-                "status": status,
-                "content": [{"text": result}],
-            }
+            return StrandsEditorObservation.from_text(
+                text=text,
+                is_error=is_error,
+                command=command,
+                path=str(path),
+            )
 
         return run_method
 
@@ -354,265 +884,3 @@ class Editor:
         self._put_content(path, content)
 
         return f"Reverted last changes of {path}"
-
-
-class EditorTools:
-    def __init__(
-        self,
-        allowed_dirs: list[Path] | None = None,
-        allowed_files: list[Path] | None = None,
-    ):
-        self.editor = Editor(allowed_dirs, allowed_files)
-
-    editor_prompt = """\
-    >> editor tools <<
-
-    - Use the editor tools to make the appropriate changes in the source code files.
-
-    - Since the current working directory contains the project, the path
-    arguments to the editor tools should be relative, like `src/main.rs` or
-    `./src/main.rs`.
-
-    - CRITICAL: Do NOT load entire files. Use `editor_view` ONLY with specific,
-    narrow `view_range`s (e.g., viewing 10-20 lines around the error).
-
-    - Do NOT use `editor_view` to verify your edits after making them. Use
-    `git_diff_unstaged` instead.
-
-    - To add missing safety documentation use only the `insert_fun_doc` command.
-    Given the function signature and the doc comment, it will automatically insert
-    the doc comment saving you time and effort.
-    """
-
-    def get_tools(self) -> list[Any]:
-        return [
-            self.editor_view,
-            self.editor_str_replace,
-            self.editor_pattern_replace,
-            self.editor_insert,
-            self.editor_insert_fun_doc,
-            self.editor_find_line,
-            # self.editor_undo_edit,
-        ]
-
-    def editor_view(self, path: str, view_range: tuple[int, int] | None = None) -> dict:
-        """Editor tool to view files and directories.
-
-        If `path` is a file, you can also view specific file line ranges using
-        the `view_range` argument, which has the format `(start, end)`
-
-        If `path` is a directory, you can view its contents.
-
-        Example:
-            View a file from line 10 up to line 20:
-                editor_view(
-                    path="/path/to/file",
-                    view_range=[10,20],
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-
-        return self.editor.view(
-            path=Path(path),
-            view_range=view_range,
-        )
-
-    def editor_str_replace(
-        self,
-        path: str,
-        old_str: str,
-        new_str: str,
-    ) -> dict:
-        """Editor tool to replace text.
-
-        Replaces exact string matches in a file
-        Returns details about number of replacements
-
-        Example:
-            Replace text:
-                editor_str_replace(
-                    path="/path/to/file",
-                    old_str="text-to-replace",
-                    new_str="new-text"
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-
-        return self.editor.str_replace(
-            path=Path(path),
-            old_str=old_str,
-            new_str=new_str,
-        )
-
-    def editor_pattern_replace(
-        self,
-        path: str,
-        pattern: str,
-        new_str: str,
-    ) -> dict:
-        """Editor tool to replace patterns of text.
-
-        Uses regex patterns for advanced text replacement
-        Validates patterns before execution
-
-        Example:
-            Replace pattern:
-                editor_pattern_replace(
-                    path="/path/to/file",
-                    pattern="pattern-to-use",
-                    new_str="new-text"
-                )
-
-         Returns dictionary:
-             {
-                 "status": "success|error",
-                 "content": [{"text": "operation details or error cause"}]
-             }
-        """
-
-        return self.editor.pattern_replace(
-            path=Path(path),
-            pattern=pattern,
-            new_str=new_str,
-        )
-
-    def editor_insert(
-        self,
-        path: str,
-        new_str: str,
-        insert_line: str | int,
-        fuzzy: bool = False,
-    ) -> dict:
-        """Editor tool to insert text.
-
-        Supports finding insertion points by search text or line number
-
-        The `new_str` is inserted at the insertion point and the previous
-        content is shifted one line down. For instance, if we insert text
-        at line 10 we will have the following before and after content:
-        ```                                  ```
-        line-9-text      insert 'new-text'   line-9-text
-        line-10-text   ------------------->  new-text
-                           at line 10        line-10-text
-        ```                                  ```
-
-        Example:
-            Insert at line 10:
-                editor_insert(
-                    path="/path/to/file",
-                    insert_line=10,
-                    new_str="new line"
-                )
-
-            Insert after a specific text:
-                editor_insert(
-                    path="/path/to/file",
-                    insert_line="pub fn main",
-                    new_str="new line"
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-
-        return self.editor.insert(
-            path=Path(path),
-            insert_line=insert_line,
-            new_str=new_str,
-            fuzzy=fuzzy,
-        )
-
-    def editor_insert_fun_doc(self, path: str, fun_sig: str, doc_str: str) -> dict:
-        """Editor tool to insert function documentation comment.
-
-        The `fun_sig` is the (first line of the) function signature of the
-        target function, and the `doc_str` is only the documentation comment.
-        The tool places the doc comment on top of the function signature.
-
-        Note that the `fun_sig` should be **exactly** as it appears in the file.
-        If the function signature is split among many lines, the `fun_sig` can
-        either be only the first line, or exactly the signature.
-
-        Example:
-            Insert function doc comment:
-                editor_insert_fun_doc(
-                    path="/path/to/file.py",
-                    insert_line="pub unsafe fn foo(u: i32)",
-                    new_str="/// # Safety\n/// comment 1\n/// comment 2",
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-        return self.editor.insert_fun_doc(
-            path=Path(path),
-            fun_sig=fun_sig,
-            doc_str=doc_str,
-        )
-
-    def editor_find_line(
-        self,
-        path: str,
-        search_str: str,
-        fuzzy: bool = False,
-    ) -> dict:
-        """Editor tool to find the line numbers of specific text.
-
-        The tools also supports fuzzy matching for flexible searches
-
-        Example:
-            Find a line containing text:
-                editor(
-                    path="/path/to/file",
-                    search_text="use foo::bar;"
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-        return self.editor.find_line(
-            path=Path(path),
-            search_str=search_str,
-            fuzzy=fuzzy,
-        )
-
-    def editor_undo_edit(self, path: str) -> dict:
-        """Editor tool to revert the last changes.
-
-        Reverts only to the most recent backup
-        Only the latest changes are backed up
-
-        Example:
-            Undo recent change:
-                editor(
-                    path="/path/to/file.py"
-                )
-
-        Returns dictionary:
-            {
-                "status": "success|error",
-                "content": [{"text": "operation details or error cause"}]
-            }
-        """
-        return self.editor.undo_edit(
-            path=Path(path),
-        )
