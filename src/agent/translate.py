@@ -12,7 +12,7 @@ from agent.base_agent import BaseAgent
 from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.clippy_lint_map import ClippyLintMap
 from agent.compile import COMPILE_TOOLS, Compile
-from agent.editor import CustomFileEditorTool
+from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS, Git
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
@@ -160,7 +160,7 @@ class Translate:
             GIT_TOOLS: {
                 "project_dir": self.project_dir,
             },
-            CustomFileEditorTool.name: {},
+            EDITOR_TOOLS: {},
             GlobTool.name: {},
             GrepTool.name: {},
         }

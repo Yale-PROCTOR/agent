@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import re
-import shutil
-import tempfile
+from abc import abstractmethod
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, get_args
+from typing import ClassVar, override
 
 from binaryornot.check import is_binary
 from openhands.sdk.conversation import LocalConversation
@@ -23,7 +22,6 @@ from openhands.sdk.tool import (
 from openhands.sdk.utils.truncate import maybe_truncate
 from openhands.tools.file_editor.exceptions import (
     EditorToolParameterInvalidError,
-    EditorToolParameterMissingError,
     FileValidationError,
     ToolError,
 )
@@ -41,80 +39,30 @@ from openhands.tools.file_editor.utils.encoding import (
 )
 from openhands.tools.file_editor.utils.history import FileHistoryManager
 from openhands.tools.file_editor.utils.shell import run_shell_cmd
-from pydantic import Field, PrivateAttr
+from pydantic import ConfigDict, Field, PrivateAttr
 from rich.text import Text
 
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
 
-
-Command = Literal[
-    "view",
-    "create",
-    "str_replace",
-    "insert",
-    "insert_fun_doc",
-    "undo_edit",
-]
+# Matches a Rust function definition keyword: `fn` followed by an identifier.
+# Word boundary prevents false-positives on identifiers containing "fn" (e.g. `confn`).
+_FN_SIGNATURE_RE = re.compile(r"\bfn\s+\w+")
 
 
-class CustomFileEditorAction(Action):
-    """Schema for file editor operations."""
+class EditorAction(Action):
+    """Base action class for all editor tools."""
 
-    command: Command = Field(
-        description="The commands to run. Allowed options are: "
-        "`view`, `create`, `str_replace`, `insert`, `insert_fun_doc, `undo_edit`."
+
+class EditorObservation(Observation):
+    """Shared output schema for all editor tools."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", frozen=True, arbitrary_types_allowed=True
     )
 
-    path: str = Field(description="Absolute path to file or directory.")
-
-    file_text: str | None = Field(
-        default=None,
-        description="Required parameter of `create` command, with the content of "
-        "the file to be created.",
-    )
-
-    old_str: str | None = Field(
-        default=None,
-        description="Required parameter of `str_replace` command containing the "
-        "string in `path` to replace.",
-    )
-
-    new_str: str | None = Field(
-        default=None,
-        description="Optional parameter of `str_replace` command containing the "
-        "new string (if not given, no string will be added). "
-        "Required parameter of `insert` command containing the string to insert. "
-        "Required parameter of `insert_fun_doc` command containing the doc comment. "
-        "The new doc comment should contain the initial comment markers `///`.",
-    )
-
-    insert_line: int | None = Field(
-        default=None,
-        ge=0,
-        description="Required parameter of `insert` command. "
-        "The `new_str` will be inserted AFTER the line `insert_line` of `path`. "
-        "Required parameter of `insert_fun_doc` command. "
-        "Provide the line number of the function signature (`fn ...`); the tool "
-        "automatically finds the correct insertion point before any `#[...]` "
-        "attributes and the function body.",
-    )
-
-    view_range: list[int] | None = Field(
-        default=None,
-        description="Optional parameter of `view` command when `path` points to a "
-        "file. If none is given, the full file is shown. If provided, the file "
-        "will be shown in the indicated line number range, e.g. [11, 12] will "
-        "show lines 11 and 12. Indexing at 1 to start. Setting `[start_line, "
-        "-1]` shows all lines from `start_line` to the end of the file.",
-    )
-
-
-class CustomFileEditorObservation(Observation):
-    """A ToolResult that can be rendered as a CLI output."""
-
-    command: Command = Field(
+    command: str = Field(
         description=(
             "The command that was run: "
             "`view`, `create`, `str_replace`, `insert`, `insert_fun_doc`, `undo_edit`."
@@ -205,121 +153,496 @@ class CustomFileEditorObservation(Observation):
         return False
 
 
-_EDITOR_DESCRIPTION = """Custom tool for viewing, creating, and editing plain-text files.
-* State is persistent across command calls and discussions with the user
-* `view` on a file displays `cat -n` output; on a directory, lists non-hidden entries up to 2 levels deep
-* `create` cannot be used if `path` already exists
-* `undo_edit` reverts the last edit to `path`
-* Long outputs are truncated and marked with `<response clipped>`
-* Prefer sending all edits to the same file in a single message with multiple tool calls
+class EditorExecutor[EditorActionT](ToolExecutor[EditorActionT, EditorObservation]):
+    """Base executor shared by all editor tools.
 
-**DOC Comment Rule**: To add or replace function doc comments, call this tool with
-`command: insert_fun_doc`. Do NOT use `command: str_replace` or `command: insert` for
-this — `insert_fun_doc` automatically handles existing doc comments and `#[...]`
-attributes without requiring a fragile exact-match string.
-
-`str_replace` requirements:
-* `old_str` must match EXACTLY one or more consecutive lines (whitespace and indentation included)
-* `old_str` must be unique in the file; include 3–5 lines of context if needed
-* `new_str` must differ from `old_str`
-"""  # noqa: E501
-
-
-class CustomFileEditorExecutor(ToolExecutor):
-    """File editor executor with configurable file restrictions."""
+    Holds a reference to a single shared CustomFileEditor instance and enforces
+    the optional allowed_edits_files restriction before delegating to the
+    concrete get_observation implementation.
+    """
 
     def __init__(
         self,
-        workspace_root: str | None = None,
+        editor: CustomFileEditor,
         allowed_edits_files: list[str] | None = None,
     ):
-        self.editor: CustomFileEditor = CustomFileEditor(workspace_root=workspace_root)
+        self.editor = editor
         self.allowed_edits_files: set[Path] | None = (
             {Path(f).resolve() for f in allowed_edits_files}
             if allowed_edits_files
             else None
         )
 
+    @abstractmethod
+    def get_observation(self, action: EditorActionT) -> EditorObservation:
+        raise NotImplementedError()
+
+    def _is_write_allowed(self, path: str, command: str) -> EditorObservation | None:
+        """Return an error observation if the write is not permitted, else None."""
+        if self.allowed_edits_files is None:
+            return None
+        action_path = Path(path).resolve()
+        if action_path not in self.allowed_edits_files:
+            return EditorObservation.from_text(
+                text=(
+                    f"Operation '{command}' is not allowed "
+                    f"on file '{action_path}'. "
+                    f"Only the following files can be edited: "
+                    f"{sorted(str(p) for p in self.allowed_edits_files)}"
+                ),
+                command=command,
+                is_error=True,
+            )
+        return None
+
     def __call__(
         self,
-        action: CustomFileEditorAction,
+        action: EditorActionT,
         conversation: LocalConversation | None = None,
-    ) -> CustomFileEditorObservation:
-        # Enforce allowed_edits_files restrictions
-        if self.allowed_edits_files is not None and action.command != "view":
-            action_path = Path(action.path).resolve()
-            if action_path not in self.allowed_edits_files:
-                return CustomFileEditorObservation.from_text(
-                    text=(
-                        f"Operation '{action.command}' is not allowed "
-                        f"on file '{action_path}'. "
-                        f"Only the following files can be edited: "
-                        f"{sorted(str(p) for p in self.allowed_edits_files)}"
-                    ),
-                    command=action.command,
-                    is_error=True,
-                )
-
-        result: CustomFileEditorObservation | None = None
+    ) -> EditorObservation:
         try:
-            result = self.editor(
-                command=action.command,
-                path=action.path,
-                file_text=action.file_text,
-                view_range=action.view_range,
-                old_str=action.old_str,
-                new_str=action.new_str,
-                insert_line=action.insert_line,
-            )
+            return self.get_observation(action)
         except ToolError as e:
-            result = CustomFileEditorObservation.from_text(
-                text=e.message, command=action.command, is_error=True
+            return EditorObservation.from_text(
+                text=e.message,
+                command=self._command_name,
+                is_error=True,
             )
-        assert result is not None, "file_editor should always return a result"
-        return result
+        except Exception as e:
+            logger.error("Exception occurred during editor operation", exc_info=e)
+            return EditorObservation.from_text(
+                text=str(e),
+                command=self._command_name,
+                is_error=True,
+            )
+
+    @property
+    def _command_name(self) -> str:
+        """Derived command name used in error fallback; subclasses override."""
+        return "unknown"
 
 
-class CustomFileEditorTool(
-    ToolDefinition[CustomFileEditorAction, CustomFileEditorObservation]
-):
+class EditorTool(ToolDefinition[EditorAction, EditorObservation]):
+    """Base tool class for all editor tools."""
+
     @classmethod
     def create(
         cls,
-        conv_state: ConversationState,
-    ) -> Sequence[CustomFileEditorTool]:
-        executor = CustomFileEditorExecutor(
-            workspace_root=conv_state.workspace.working_dir
+        description: str,
+        action_type: type[EditorAction],
+        executor: EditorExecutor,
+        annotations: ToolAnnotations | None = None,
+    ) -> Sequence[ToolDefinition[EditorAction, EditorObservation]]:
+        kwargs: dict = {
+            "description": description,
+            "action_type": action_type,
+            "executor": executor,
+        }
+        if annotations is not None:
+            kwargs["annotations"] = annotations
+        return [cls(**kwargs)]
+
+
+class EditorViewAction(EditorAction):
+    """View a file or directory."""
+
+    path: str = Field(description="Absolute path to file or directory.")
+
+    view_range: list[int] | None = Field(
+        default=None,
+        description=(
+            "Optional line range when path points to a file. "
+            "If omitted the full file is shown. "
+            "If provided, the file will be shown in the indicated line number range, "
+            "e.g. [11, 12] will show lines 11 and 12. Indexing at 1 to start. "
+            "Setting `[start_line, -1]` shows all lines from `start_line` to end."
+        ),
+    )
+
+
+class EditorViewExecutor(EditorExecutor[EditorViewAction]):
+    @property
+    def _command_name(self) -> str:
+        return "view"
+
+    @override
+    def get_observation(self, action: EditorViewAction) -> EditorObservation:
+        _path = Path(action.path)
+        self.editor.validate_path("view", _path)
+        return self.editor.view(_path, action.view_range)
+
+
+class EditorViewTool(EditorTool):
+    pass
+
+
+class EditorCreateAction(EditorAction):
+    """Create a new file with the given content."""
+
+    path: str = Field(description="Absolute path for the new file to create.")
+
+    file_text: str = Field(
+        description="The content of the file to be created.",
+    )
+
+
+class EditorCreateExecutor(EditorExecutor[EditorCreateAction]):
+    @property
+    def _command_name(self) -> str:
+        return "create"
+
+    @override
+    def get_observation(self, action: EditorCreateAction) -> EditorObservation:
+        _path = Path(action.path)
+        self.editor.validate_path("create", _path)
+
+        if err := self._is_write_allowed(action.path, "create"):
+            return err
+
+        self.editor.write_file(_path, action.file_text)
+        self.editor._history_manager.add_history(_path, action.file_text)
+
+        return EditorObservation.from_text(
+            text=f"File created successfully at: {_path}",
+            command="create",
+            path=str(_path),
+            new_content=action.file_text,
+            prev_exist=False,
         )
 
-        # Add working directory information to the tool description
-        # to guide the agent to use the correct directory instead of root
-        working_dir = conv_state.workspace.working_dir
+
+class EditorCreateTool(EditorTool):
+    pass
+
+
+class EditorStrReplaceAction(EditorAction):
+    """Replace an exact string in a file."""
+
+    path: str = Field(description="Absolute path to the file.")
+
+    old_str: str = Field(
+        description=(
+            "The string in `path` to replace. "
+            "Must match EXACTLY one or more consecutive lines "
+            "(whitespace and indentation included). "
+            "Must be unique in the file; include 3–5 lines of context if needed."
+        ),
+    )
+
+    new_str: str = Field(
+        description=("The replacement string. Must differ from `old_str`."),
+    )
+
+
+class EditorStrReplaceExecutor(EditorExecutor[EditorStrReplaceAction]):
+    @property
+    def _command_name(self) -> str:
+        return "str_replace"
+
+    @override
+    def get_observation(self, action: EditorStrReplaceAction) -> EditorObservation:
+        _path = Path(action.path)
+        self.editor.validate_path("str_replace", _path)
+
+        if err := self._is_write_allowed(action.path, "str_replace"):
+            return err
+
+        if action.new_str == action.old_str:
+            raise EditorToolParameterInvalidError(
+                "new_str",
+                action.new_str,
+                "No replacement was performed. "
+                "`new_str` and `old_str` must be different.",
+            )
+
+        return self.editor.str_replace(_path, action.old_str, action.new_str)
+
+
+class EditorStrReplaceTool(EditorTool):
+    pass
+
+
+class EditorInsertAction(EditorAction):
+    """Insert text after a specific line in a file."""
+
+    path: str = Field(description="Absolute path to the file.")
+
+    insert_line: int = Field(
+        ge=0,
+        description=(
+            "The `new_str` will be inserted AFTER this line number of `path`. "
+            "Use 0 to insert before the first line."
+        ),
+    )
+
+    new_str: str = Field(
+        description="The string to insert.",
+    )
+
+
+class EditorInsertExecutor(EditorExecutor[EditorInsertAction]):
+    @property
+    def _command_name(self) -> str:
+        return "insert"
+
+    @override
+    def get_observation(self, action: EditorInsertAction) -> EditorObservation:
+        _path = Path(action.path)
+        self.editor.validate_path("insert", _path)
+
+        if err := self._is_write_allowed(action.path, "insert"):
+            return err
+
+        return self.editor.insert(_path, action.insert_line, action.new_str)
+
+
+class EditorInsertTool(EditorTool):
+    pass
+
+
+class EditorInsertFunDocAction(EditorAction):
+    """Insert or replace a Rust function doc comment."""
+
+    path: str = Field(description="Absolute path to the file.")
+
+    fun_sig: str = Field(
+        description=(
+            "The function signature string to search for in the file. "
+            "Must be a substring of the `fn ...` line exactly as it appears in the "
+            "file (e.g. `pub fn foo(` or `pub unsafe fn bar`). "
+            "The tool locates the line containing this string and automatically finds "
+            "the correct insertion point before any `#[...]` attributes."
+        ),
+    )
+
+    doc_str: str = Field(
+        description=(
+            "The doc comment to insert. "
+            "Must contain only `///` comment lines — do not include the function "
+            "signature or any other code. "
+            "Example: `/// # Safety\\n/// This function requires ...`"
+        ),
+    )
+
+
+class EditorInsertFunDocExecutor(EditorExecutor[EditorInsertFunDocAction]):
+    @property
+    def _command_name(self) -> str:
+        return "insert_fun_doc"
+
+    @override
+    def get_observation(self, action: EditorInsertFunDocAction) -> EditorObservation:
+        _path = Path(action.path)
+        self.editor.validate_path("insert_fun_doc", _path)
+
+        if err := self._is_write_allowed(action.path, "insert_fun_doc"):
+            return err
+
+        return self.editor.insert_fun_doc(_path, action.fun_sig, action.doc_str)
+
+
+class EditorInsertFunDocTool(EditorTool):
+    pass
+
+
+class EditorUndoEditAction(EditorAction):
+    """Undo the last edit to a file."""
+
+    path: str = Field(description="Absolute path to the file whose last edit to undo.")
+
+
+class EditorUndoEditExecutor(EditorExecutor[EditorUndoEditAction]):
+    @property
+    def _command_name(self) -> str:
+        return "undo_edit"
+
+    @override
+    def get_observation(self, action: EditorUndoEditAction) -> EditorObservation:
+        _path = Path(action.path)
+        self.editor.validate_path("undo_edit", _path)
+        return self.editor.undo_edit(_path)
+
+
+class EditorUndoEditTool(EditorTool):
+    pass
+
+
+_TOOL_INFO: dict[
+    type[EditorTool],
+    tuple[type[EditorAction], type[EditorExecutor], str, ToolAnnotations],
+] = {
+    EditorViewTool: (
+        EditorViewAction,
+        EditorViewExecutor,
+        (
+            "View the contents of a file or directory.\n"
+            "* On a file: displays `cat -n` output (line-numbered). "
+            "Use `view_range` to limit to a line range.\n"
+            "* On a directory: lists non-hidden entries up to 2 levels deep.\n"
+            "* Long outputs are truncated and marked with `<response clipped>`."
+        ),
+        ToolAnnotations(
+            title="editor_view",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    ),
+    EditorCreateTool: (
+        EditorCreateAction,
+        EditorCreateExecutor,
+        (
+            "Create a new plain-text file at the given path with the provided "
+            "content.\n"
+            "* Cannot be used if `path` already exists.\n"
+            "* State is persistent across tool calls and discussions with the user."
+        ),
+        ToolAnnotations(
+            title="editor_create",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+    EditorStrReplaceTool: (
+        EditorStrReplaceAction,
+        EditorStrReplaceExecutor,
+        (
+            "Replace an exact string in a file.\n"
+            "* `old_str` must match EXACTLY one or more consecutive lines "
+            "(whitespace and indentation included).\n"
+            "* `old_str` must be unique in the file; include 3–5 lines of "
+            "context if needed.\n"
+            "* `new_str` must differ from `old_str`.\n"
+            "* Prefer sending all edits to the same file in a single message "
+            "with multiple tool calls.\n"
+            "* State is persistent across tool calls and discussions with the user."
+        ),
+        ToolAnnotations(
+            title="editor_str_replace",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+    EditorInsertTool: (
+        EditorInsertAction,
+        EditorInsertExecutor,
+        (
+            "Insert text after a specific line number in a file.\n"
+            "* `new_str` is inserted AFTER line `insert_line`. Use `insert_line=0` "
+            "to prepend before the first line.\n"
+            "* State is persistent across tool calls and discussions with the user."
+        ),
+        ToolAnnotations(
+            title="editor_insert",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+    EditorInsertFunDocTool: (
+        EditorInsertFunDocAction,
+        EditorInsertFunDocExecutor,
+        (
+            "Add or replace a Rust function doc comment (`///`) at a function "
+            "signature.\n"
+            "* Provide `fun_sig`: a substring of the `fn ...` line exactly as it "
+            "appears in the file (e.g. `pub fn foo(` or `pub unsafe fn bar`). "
+            "The tool locates the matching line and automatically finds the correct "
+            "insertion point before any `#[...]` attributes.\n"
+            "* Use this instead of `editor_str_replace` or `editor_insert` for "
+            "doc comments — it handles existing doc comments and attributes "
+            "without requiring a fragile exact-match string.\n"
+            "* State is persistent across tool calls and discussions with the user."
+        ),
+        ToolAnnotations(
+            title="editor_insert_fun_doc",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+    EditorUndoEditTool: (
+        EditorUndoEditAction,
+        EditorUndoEditExecutor,
+        (
+            "Revert the last edit made to a file.\n"
+            "* Each file maintains its own edit history; only the most recent "
+            "edit is undone.\n"
+            "* State is persistent across tool calls and discussions with the user."
+        ),
+        ToolAnnotations(
+            title="editor_undo_edit",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    ),
+}
+
+EDITOR_TOOLS_PROMPT = """\
+## editor tools
+
+- Use `editor_str_replace` for all text edits. Prefer sending all edits to the
+  same file in a single message with multiple tool calls.
+- To add or replace function doc comments, use `editor_insert_fun_doc` — do NOT
+  use `editor_str_replace` or `editor_insert` for this. Provide `fun_sig` as a
+  substring of the `fn ...` line (e.g. `pub fn foo(` or `pub unsafe fn bar`);
+  the tool locates the function automatically and handles existing doc comments
+  and `#[...]` attributes without requiring a fragile exact-match string.
+- After editing, verify your changes with `git_diff_unstaged` rather than
+  re-viewing the file.
+"""
+
+_DEFAULT_ENABLED: tuple[type[EditorTool], ...] = (
+    EditorViewTool,
+    EditorCreateTool,
+    EditorStrReplaceTool,
+    EditorInsertTool,
+    EditorInsertFunDocTool,
+    EditorUndoEditTool,
+)
+
+
+def _make_editor_tools(
+    conv_state: ConversationState,
+    tool_classes: tuple[type[EditorTool], ...] = _DEFAULT_ENABLED,
+) -> Sequence[ToolDefinition]:
+    working_dir = conv_state.workspace.working_dir
+    shared_editor = CustomFileEditor(workspace_root=working_dir)
+
+    tools: list[ToolDefinition] = []
+    for tool_cls in tool_classes:
+        if tool_cls not in _TOOL_INFO:
+            logger.error(f"Tool class not found: {tool_cls}")
+            continue
+
+        action_type, executor_cls, description, annotations = _TOOL_INFO[tool_cls]
+
         enhanced_description = (
-            f"{_EDITOR_DESCRIPTION}\n\n"
+            f"{description}\n\n"
             f"Your current working directory is: {working_dir}\n"
             f"When exploring project structure, start with this directory "
             f"instead of the root filesystem."
         )
 
-        # Initialize the parent Tool with the executor
-        return [
-            cls(
-                action_type=CustomFileEditorAction,
-                observation_type=CustomFileEditorObservation,
-                description=enhanced_description,
-                annotations=ToolAnnotations(
-                    title="file_editor",
-                    readOnlyHint=False,
-                    destructiveHint=True,
-                    idempotentHint=False,
-                    openWorldHint=False,
-                ),
-                executor=executor,
-            )
-        ]
+        executor = executor_cls(shared_editor)
+        tools.extend(
+            tool_cls.create(enhanced_description, action_type, executor, annotations)
+        )
+
+    return tools
 
 
-register_tool(CustomFileEditorTool.name, CustomFileEditorTool)
+EDITOR_TOOLS = "editor_tools"
+register_tool(EDITOR_TOOLS, _make_editor_tools)
 
 
 class CustomFileEditor:
@@ -368,81 +691,6 @@ class CustomFileEditor:
 
         logger.info(f"CustomFileEditor initialized with cwd: {self._cwd}")
 
-    def __call__(
-        self,
-        *,
-        command: Command,
-        path: str,
-        file_text: str | None = None,
-        view_range: list[int] | None = None,
-        old_str: str | None = None,
-        new_str: str | None = None,
-        insert_line: int | None = None,
-    ) -> CustomFileEditorObservation:
-        _path = Path(path)
-        self.validate_path(command, _path)
-
-        if command == "view":
-            return self.view(_path, view_range)
-
-        if command == "create":
-            if file_text is None:
-                raise EditorToolParameterMissingError(command, "file_text")
-
-            self.write_file(_path, file_text)
-            self._history_manager.add_history(_path, file_text)
-
-            return CustomFileEditorObservation.from_text(
-                text=f"File created successfully at: {_path}",
-                command=command,
-                path=str(_path),
-                new_content=file_text,
-                prev_exist=False,
-            )
-
-        if command == "str_replace":
-            if old_str is None:
-                raise EditorToolParameterMissingError(command, "old_str")
-
-            if new_str is None:
-                raise EditorToolParameterMissingError(command, "new_str")
-
-            if new_str == old_str:
-                raise EditorToolParameterInvalidError(
-                    "new_str",
-                    new_str,
-                    "No replacement was performed. `new_str` and `old_str` must be "
-                    "different.",
-                )
-
-            return self.str_replace(_path, old_str, new_str)
-
-        if command == "insert":
-            if insert_line is None:
-                raise EditorToolParameterMissingError(command, "insert_line")
-
-            if new_str is None:
-                raise EditorToolParameterMissingError(command, "new_str")
-
-            return self.insert(_path, insert_line, new_str)
-
-        if command == "insert_fun_doc":
-            if insert_line is None:
-                raise EditorToolParameterMissingError(command, "insert_line")
-
-            if new_str is None:
-                raise EditorToolParameterMissingError(command, "new_str")
-
-            return self.insert_fun_doc(_path, insert_line, new_str)
-
-        if command == "undo_edit":
-            return self.undo_edit(_path)
-
-        raise ToolError(
-            f"Unrecognized command {command}. The allowed commands for "
-            f"{self.__class__.__name__} tool are: {', '.join(get_args(Command))}"
-        )
-
     @with_encoding
     def _count_lines(self, path: Path, encoding: str = "utf-8") -> int:
         """
@@ -465,7 +713,7 @@ class CustomFileEditor:
         path: Path,
         old_str: str,
         new_str: str | None,
-    ) -> CustomFileEditorObservation:
+    ) -> EditorObservation:
         """
         Implement the str_replace command, which replaces old_str with new_str in
         the file content.
@@ -553,7 +801,7 @@ class CustomFileEditor:
             "Review the changes and make sure they are as expected. Edit the "
             "file again if necessary."
         )
-        return CustomFileEditorObservation.from_text(
+        return EditorObservation.from_text(
             text=success_message,
             command="str_replace",
             prev_exist=True,
@@ -564,7 +812,7 @@ class CustomFileEditor:
 
     def view(
         self, path: Path, view_range: list[int] | None = None
-    ) -> CustomFileEditorObservation:
+    ) -> EditorObservation:
         """
         View the contents of a file or a directory.
         """
@@ -594,7 +842,7 @@ class CustomFileEditor:
                 truncate_notice=DIRECTORY_CONTENT_TRUNCATED_NOTICE,
             )
             if stderr:
-                return CustomFileEditorObservation.from_text(
+                return EditorObservation.from_text(
                     text=stderr,
                     command="view",
                     is_error=True,
@@ -620,7 +868,7 @@ class CustomFileEditor:
                     f"are excluded. You can use 'ls -la {path}' to see them."
                 )
             stdout = "\n".join(msg)
-            return CustomFileEditorObservation.from_text(
+            return EditorObservation.from_text(
                 text=stdout,
                 command="view",
                 path=str(path),
@@ -642,7 +890,7 @@ class CustomFileEditor:
             file_content = self.read_file(path)
             output = self._make_output(file_content, str(path), start_line)
 
-            return CustomFileEditorObservation.from_text(
+            return EditorObservation.from_text(
                 text=output,
                 command="view",
                 path=str(path),
@@ -695,7 +943,7 @@ class CustomFileEditor:
         if warning_message:
             output = f"NOTE: {warning_message}\n{output}"
 
-        return CustomFileEditorObservation.from_text(
+        return EditorObservation.from_text(
             text=output,
             command="view",
             path=str(path),
@@ -730,7 +978,7 @@ class CustomFileEditor:
         insert_line: int,
         new_str: str,
         encoding: str = "utf-8",
-    ) -> CustomFileEditorObservation:
+    ) -> EditorObservation:
         """
         Implement the insert command, which inserts new_str at the specified line
         in the file content.
@@ -741,9 +989,11 @@ class CustomFileEditor:
             new_str: Content to insert
             encoding: The encoding to use (auto-detected by decorator)
         """
-        # Validate file and count lines
+        # Validate file and read content once
         self.validate_file(path)
-        num_lines = self._count_lines(path)
+        old_file_text = self.read_file(path)
+        lines = old_file_text.splitlines()
+        num_lines = len(lines)
 
         if insert_line < 0 or insert_line > num_lines:
             raise EditorToolParameterInvalidError(
@@ -753,49 +1003,22 @@ class CustomFileEditor:
             )
 
         new_str_lines = new_str.split("\n")
+        new_lines = lines[:insert_line] + new_str_lines + lines[insert_line:]
 
-        # Create temporary file for the new content
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding=encoding, delete=False
-        ) as temp_file:
-            # Copy lines before insert point and save them for history
-            history_lines = []
-            with path.open("r", encoding=encoding) as f:
-                for i, line in enumerate(f, 1):
-                    if i > insert_line:
-                        break
-                    temp_file.write(line)
-                    history_lines.append(line)
+        new_file_text = "\n".join(new_lines)
+        if old_file_text.endswith("\n"):
+            new_file_text += "\n"
 
-            # Insert new content
-            for line in new_str_lines:
-                temp_file.write(line + "\n")
+        self.write_file(path, new_file_text)
+        self._history_manager.add_history(path, old_file_text)
 
-            # Copy remaining lines and save them for history
-            with path.open("r", encoding=encoding) as f:
-                for i, line in enumerate(f, 1):
-                    if i <= insert_line:
-                        continue
-                    temp_file.write(line)
-                    history_lines.append(line)
-
-        # Move temporary file to original location
-        shutil.move(temp_file.name, path)
-
-        # Read just the snippet range
+        # Build snippet from the new lines
         start_line = max(0, insert_line - SNIPPET_CONTEXT_WINDOW)
         end_line = min(
-            num_lines + len(new_str_lines),
+            len(new_lines),
             insert_line + SNIPPET_CONTEXT_WINDOW + len(new_str_lines),
         )
-        snippet = self.read_file(path, start_line=start_line + 1, end_line=end_line)
-
-        # Save history - we already have the lines in memory
-        file_text = "".join(history_lines)
-        self._history_manager.add_history(path, file_text)
-
-        # Read new content for result
-        new_file_text = self.read_file(path)
+        snippet = "\n".join(new_lines[start_line:end_line])
 
         success_message = f"The file {path} has been edited. "
         success_message += self._make_output(
@@ -808,12 +1031,12 @@ class CustomFileEditor:
             "Review the changes and make sure they are as expected (correct "
             "indentation, no duplicate lines, etc). Edit the file again if necessary."
         )
-        return CustomFileEditorObservation.from_text(
+        return EditorObservation.from_text(
             text=success_message,
             command="insert",
             prev_exist=True,
             path=str(path),
-            old_content=file_text,
+            old_content=old_file_text,
             new_content=new_file_text,
         )
 
@@ -821,88 +1044,107 @@ class CustomFileEditor:
     def insert_fun_doc(
         self,
         path: Path,
-        insert_line: int,
+        fun_sig: str,
         new_str: str,
         encoding: str = "utf-8",
-    ) -> CustomFileEditorObservation:
+    ) -> EditorObservation:
         """
         Implement the insert_fun_doc command, which inserts a function documentation
-        at the function signature specified in the given line in the file content.
+        comment before the function identified by fun_sig.
 
         Args:
             path: Path to the file
-            insert_line: Line number (1-indexed) of the function signature
+            fun_sig: Substring of the function signature line to search for
             new_str: doc comment to insert
             encoding: The encoding to use (auto-detected by decorator)
         """
-        # Validate file and count lines
-        self.validate_file(path)
-        num_lines = self._count_lines(path)
-
-        if insert_line < 0 or insert_line > num_lines:
+        if not fun_sig:
             raise EditorToolParameterInvalidError(
-                "insert_line",
-                str(insert_line),
-                f"It should be within the range of allowed values: ({0, num_lines}]",
+                "fun_sig",
+                repr(fun_sig),
+                "`fun_sig` cannot be empty.",
             )
 
-        # Convert to 0-based
-        insert_line -= 1
+        # Validate file and read content once
+        self.validate_file(path)
+        old_file_text = self.read_file(path)
+        lines = old_file_text.splitlines()
+
+        # Locate the function signature line (0-based)
+        line_num = next(
+            (i for i, line in enumerate(lines) if fun_sig in line),
+            None,
+        )
+        if line_num is None:
+            raise EditorToolParameterInvalidError(
+                "fun_sig",
+                fun_sig,
+                f"Could not find `{fun_sig}` in {path}.",
+            )
+
+        # Validate that the matched line is actually a Rust fn definition
+        if not _FN_SIGNATURE_RE.search(lines[line_num]):
+            raise EditorToolParameterInvalidError(
+                "fun_sig",
+                fun_sig,
+                f"The line matching `{fun_sig}` (line {line_num + 1}) does not "
+                f"appear to contain a Rust function definition (`fn ...`). "
+                f"Got: {lines[line_num]!r}",
+            )
+
+        self._history_manager.add_history(path, old_file_text)
 
         new_str_lines = new_str.splitlines()
         doc_str_lines = []
 
-        # Clean provided doc string
+        # Clean provided doc string — keep only `///` lines
         for line in new_str_lines:
             line = line.strip()
             if line.startswith("///"):
                 doc_str_lines.append(line)
 
-        old_file_text = self.read_file(path)
-        lines = old_file_text.splitlines()
-
-        self._history_manager.add_history(path, old_file_text)
-
-        # Find and remove possible previous doc comment
-        for line in lines[insert_line - 1 :: -1]:
+        # Walk backwards from the line above the fn to remove any existing doc
+        # comment and skip over any #[...] attributes
+        insert_at = line_num
+        for line in lines[line_num - 1 :: -1]:
             if line.startswith("///"):
-                line_idx = insert_line - 1
+                line_idx = insert_at - 1
                 lines.pop(line_idx)
-                insert_line -= 1
+                insert_at -= 1
             elif line.startswith("#"):
-                # found function attribute
-                # attributes come after the doc comment
-                insert_line -= 1
+                # attribute block sits between doc and fn — step over it
+                insert_at -= 1
             else:
-                # doc comment ended
                 break
 
-        # Insert new content
-        lines.insert(insert_line, "\n".join(doc_str_lines))
+        # Insert new doc comment
+        lines.insert(insert_at, "\n".join(doc_str_lines))
 
-        # Read just the snippet range
-        start_line = max(0, insert_line - SNIPPET_CONTEXT_WINDOW)
+        num_lines = len(lines)
+        # Snippet around the insertion point
+        start_line = max(0, insert_at - SNIPPET_CONTEXT_WINDOW)
         end_line = min(
-            num_lines + len(doc_str_lines),
-            insert_line + SNIPPET_CONTEXT_WINDOW + len(doc_str_lines),
+            num_lines,
+            insert_at + SNIPPET_CONTEXT_WINDOW + len(doc_str_lines),
         )
         snippet = "\n".join(lines[start_line + 1 : end_line])
 
         new_file_text = "\n".join(lines)
+        if old_file_text.endswith("\n"):
+            new_file_text += "\n"
         self.write_file(path, new_file_text)
 
         success_message = f"The file {path} has been edited. "
         success_message += self._make_output(
             snippet,
             "a snippet of the edited file",
-            max(1, insert_line - SNIPPET_CONTEXT_WINDOW + 1),
+            max(1, insert_at - SNIPPET_CONTEXT_WINDOW + 1),
         )
-
         success_message += (
             "Review the changes and make sure they are as expected (correct "
             "indentation, no duplicate lines, etc). Edit the file again if necessary."
         )
-        return CustomFileEditorObservation.from_text(
+        return EditorObservation.from_text(
             text=success_message,
             command="insert_fun_doc",
             prev_exist=True,
@@ -911,7 +1153,7 @@ class CustomFileEditor:
             new_content=new_file_text,
         )
 
-    def undo_edit(self, path: Path) -> CustomFileEditorObservation:
+    def undo_edit(self, path: Path) -> EditorObservation:
         """
         Implement the undo_edit command.
         """
@@ -922,7 +1164,7 @@ class CustomFileEditor:
 
         self.write_file(path, old_text)
 
-        return CustomFileEditorObservation.from_text(
+        return EditorObservation.from_text(
             text=(
                 f"Last edit to {path} undone successfully. "
                 f"{self._make_output(old_text, str(path))}"
@@ -934,7 +1176,7 @@ class CustomFileEditor:
             new_content=old_text,
         )
 
-    def validate_path(self, command: Command, path: Path) -> None:
+    def validate_path(self, command: str, path: Path) -> None:
         """
         Check that the path/command combination is valid.
 
