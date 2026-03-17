@@ -167,6 +167,30 @@ def make_tests_dct():
     return _make_tests_dct
 
 
+class TestModels:
+    def test_hashable_CargoResultItemLint(self):
+        c1 = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
+        c1_other = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
+        c2 = CargoResultItemLint(tag="tag2", filename="f2", rendered="r2")
+
+        assert hash(c1) == hash(c1_other)
+        assert hash(c1) != hash(c2)
+
+    def test_set_of_CargoResultItemLint(self):
+        item_set: set[CargoResultItemLint] = set()
+
+        c1 = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
+        c1_other = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
+        c2 = CargoResultItemLint(tag="tag2", filename="f2", rendered="r2")
+
+        item_set.add(c1)
+        item_set.add(c2)
+
+        assert c1 in item_set
+        assert c2 in item_set
+        assert c1_other in item_set
+
+
 class TestCargoResult:
     def test_CargoResultBase_init(self, base_list):
         crb = CargoResult(res_data_lint=base_list, res_data_ccc=[])
@@ -327,7 +351,7 @@ class TestCargoResult:
     def test_CargoResultBase_filter_with_offset_count(self, base_list, offset, count):
         def filter_list(lst, offset, count):
             offset = max(0, min(offset, len(lst) - 1))
-            count = max(0, count)
+            count = min(count, len(lst)) if count > 0 else len(lst)
             return lst[offset : offset + count]
 
         fkeys = []

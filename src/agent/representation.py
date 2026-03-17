@@ -114,7 +114,7 @@ class CargoResult(ToolResult):
         self,
         keys: list[str],
         offset: int = 0,
-        count: int = 10,
+        count: int = -1,
     ) -> CargoResult:
         """Filters only the lints list"""
 
@@ -136,8 +136,11 @@ class CargoResult(ToolResult):
                     filtered_items.append(item)
 
         # Apply offset and count
-        offset = max(0, min(offset, len(self.res_data_lint) - 1))
-        count = max(0, count)
+        max_offset = len(self.res_data_lint) - 1
+        offset = max(0, min(offset, max_offset))
+
+        max_count = max_offset + 1
+        count = min(count, max_count) if count > 0 else max_count
         filtered_items = filtered_items[offset : offset + count]
 
         return CargoResult(res_data_lint=filtered_items, res_data_ccc=self.res_data_ccc)

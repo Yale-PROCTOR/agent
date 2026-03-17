@@ -17,7 +17,6 @@ from agent.compile import (
 )
 from agent.representation import CargoResult, CargoResultItemLint
 from tests.conftest import (
-    filter_base_list,
     get_compiler_log,
     make_content,
     make_rustc_error,
@@ -165,19 +164,18 @@ def test_RefreshCompileLintsTool_call(
         RefreshCompileLintsAction()
     )  # type: ignore[assignment]
 
+    filtered_res = CargoResult.from_merged(base_list).filter(filter_keys)
+
     # executor state updated
     assert executor.filtered_result is not None
-    filtered_list = filter_base_list(base_list, filter_keys)
-    assert executor.filtered_result.res_data_lint == filtered_list
+    assert executor.filtered_result.res_data_lint == filtered_res.res_data_lint
 
     # structured fields on the observation
-    assert observation.result.res_data_lint == filtered_list
+    assert observation.result.res_data_lint == filtered_res.res_data_lint
     assert observation.error == ""
     assert not observation.is_error
 
-    expected_res = CargoResult.from_merged(filtered_list).format_readable(
-        format="file_count"
-    )
+    expected_res = filtered_res.format_readable(format="file_count")
     expected_err = ""
 
     llm_content = observation.to_llm_content
@@ -227,14 +225,12 @@ def test_ViewCompileLintsTool_call_after_refresh(
     assert observation.error == ""
 
     flt_keys: list[str] = []
-    filtered_list = filter_base_list(base_list, flt_keys, offset, count)
+    filtered_res = CargoResult.from_merged(base_list).filter(flt_keys, offset, count)
 
     # structured field
-    assert observation.result.res_data_lint == filtered_list
+    assert observation.result.res_data_lint == filtered_res.res_data_lint
 
-    expected_res = CargoResult.from_merged(filtered_list).format_readable(
-        format="file_base"
-    )
+    expected_res = filtered_res.format_readable(format="file_base")
     expected_err = ""
 
     llm_content = observation.to_llm_content
