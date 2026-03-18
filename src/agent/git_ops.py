@@ -289,10 +289,6 @@ GIT_TOOLS_PROMPT = """\
 after editing files. This is much faster and cleaner than reloading the file
 with the editor tools. Rely on this diff to verify your changes are correct
 before deciding you are finished with an item.
-
-- In case you need to revert your changes, use the `git_restore_unstaged`.
-Be careful, however, that this will revert all your unstaged changes and you
-will have to redo them.
 """
 
 _DEFAULT_ENABLED: tuple[type[GitTool], ...] = (
