@@ -49,7 +49,10 @@ class Apptainer:
         f"VLLM_CONFIG_ROOT={VLLM_CONFIG_ROOT}",
     ]
 
-    def create_command(common_bench_dir: Path) -> list[str]:
+    def __init__(self):
+        self.instance_name = f"agent_{int(time.time())}"
+
+    def start(self, common_bench_dir: Path):
         bind_args = []
         for bind_path in [common_bench_dir] + Apptainer._BINDS:
             bind_args.extend(["--bind", bind_path.as_posix()])
@@ -58,18 +61,39 @@ class Apptainer:
         for env_str in Apptainer._ENVS:
             env_args.extend(["--env", env_str])
 
-        return [
+        cmd = [
             "apptainer",
-            "exec",
+            "instance",
+            "start",
             "--nv",
             "--overlay",
             Apptainer.APPTAINER_OVERLAY.as_posix(),
             "--containall",
-            "--pwd",
-            Apptainer.ROOT_DIR.as_posix(),
             *bind_args,
             *env_args,
             Apptainer.APPTAINER_SIF.as_posix(),
+            self.instance_name,
+        ]
+        logger.info(f"Starting apptainer instance: {self.instance_name}")
+        subprocess.run(cmd, check=True)
+
+    def stop(self):
+        cmd = [
+            "apptainer",
+            "instance",
+            "stop",
+            self.instance_name,
+        ]
+        logger.info(f"Stopping apptainer instance: {self.instance_name}")
+        subprocess.run(cmd, check=True)
+
+    def create_command(self) -> list[str]:
+        return [
+            "apptainer",
+            "exec",
+            "--pwd",
+            Apptainer.ROOT_DIR.as_posix(),
+            f"instance://{self.instance_name}",
         ]
 
 
@@ -710,32 +734,47 @@ def main():
 
     args, translate_args = get_parser().parse_known_args()
 
+    apptainer = None
     apptainer_cmd = []
+
     if args.in_apptainer:
         if args.apptainer_common_dir is None:
             logger.critical("--apptainer_common_dir is required for the apptainer")
             return
 
-        apptainer_cmd = Apptainer.create_command(args.apptainer_common_dir)
+        apptainer = Apptainer()
+        try:
+            apptainer.start(args.apptainer_common_dir)
+            apptainer_cmd = apptainer.create_command()
+        except Exception as e:
+            logger.critical(f"Failed to start Apptainer instance: {e}")
+            return
 
-    if args.mode == "translation":
-        # translate_args = Translation.prepare_translate_args(partial_translate_args)
-        Translation.run(args, translate_args, apptainer_cmd)
+    try:
+        if args.mode == "translation":
+            Translation.run(args, translate_args, apptainer_cmd)
 
-    elif args.mode == "unsafety":
-        Unsafety.run(args.source_project_dirs, apptainer_cmd)
+        elif args.mode == "unsafety":
+            Unsafety.run(args.source_project_dirs, apptainer_cmd)
 
-    elif args.mode == "idiomaticity":
-        Idiomaticity.run(args.source_project_dirs, apptainer_cmd)
+        elif args.mode == "idiomaticity":
+            Idiomaticity.run(args.source_project_dirs, apptainer_cmd)
 
-    elif args.mode == "tests":
-        Tests.run(args.source_project_dirs, apptainer_cmd)
+        elif args.mode == "tests":
+            Tests.run(args.source_project_dirs, apptainer_cmd)
 
-    elif args.mode == "clippy_fix":
-        ClippyFix.run(args.source_project_dirs, args.postfix, apptainer_cmd)
+        elif args.mode == "clippy_fix":
+            ClippyFix.run(args.source_project_dirs, args.postfix, apptainer_cmd)
 
-    else:
-        logger.error(f"Unknown mode: {args.mode}")
+        else:
+            logger.error(f"Unknown mode: {args.mode}")
+
+    finally:
+        if apptainer:
+            try:
+                apptainer.stop()
+            except Exception as e:
+                logger.error(f"Failed to stop Apptainer instance: {e}")
 
 
 if __name__ == "__main__":
