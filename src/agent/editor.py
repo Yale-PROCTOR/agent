@@ -65,7 +65,7 @@ class EditorObservation(Observation):
     command: str = Field(
         description=(
             "The command that was run: "
-            "`view`, `create`, `str_replace`, `insert`, `insert_fun_doc`, `undo_edit`."
+            "`view`, `create`, `str_replace`, `insert`, `insert_fun_docs`, `undo_edit`."
         )
     )
 
@@ -136,7 +136,7 @@ class EditorObservation(Observation):
             "create",
             "str_replace",
             "insert",
-            "insert_fun_doc",
+            "insert_fun_docs",
             "undo_edit",
         ):
             return False
@@ -146,7 +146,7 @@ class EditorObservation(Observation):
             return True
 
         # Only show diff if content actually changed
-        if self.command in ("str_replace", "insert", "insert_fun_doc", "undo_edit"):  # noqa: SIM102
+        if self.command in ("str_replace", "insert", "insert_fun_docs", "undo_edit"):  # noqa: SIM102
             if self.old_content is not None and self.new_content is not None:
                 return self.old_content != self.new_content
 
@@ -400,48 +400,48 @@ class EditorInsertTool(EditorTool):
     pass
 
 
-class EditorInsertFunDocAction(EditorAction):
-    """Insert or replace a Rust function doc comment."""
+class EditorInsertFunDocsAction(EditorAction):
+    """Insert or replace Rust function doc comments."""
 
     path: str = Field(description="Absolute path to the file.")
 
-    fun_sig: str = Field(
+    fun_sigs: list[str] = Field(
         description=(
-            "The function signature string to search for in the file. "
-            "Must be a substring of the `fn ...` line exactly as it appears in the "
-            "file (e.g. `pub fn foo(` or `pub unsafe fn bar`). "
+            "List of function signature strings to search for in the file. "
+            "Each must be a substring of the `fn ...` line exactly as it "
+            "appears in the file (e.g. `pub fn foo(` or `pub unsafe fn bar`). "
             "The tool locates the line containing this string and automatically finds "
             "the correct insertion point before any `#[...]` attributes."
         ),
     )
 
-    doc_str: str = Field(
+    doc_strs: list[str] = Field(
         description=(
-            "The doc comment to insert. "
-            "Must contain only `///` comment lines — do not include the function "
+            "List of doc comments to insert, corresponding to `fun_sigs`. "
+            "Each must contain only `///` comment lines — do not include the function "
             "signature or any other code. "
             "Example: `/// # Safety\\n/// This function requires ...`"
         ),
     )
 
 
-class EditorInsertFunDocExecutor(EditorExecutor[EditorInsertFunDocAction]):
+class EditorInsertFunDocsExecutor(EditorExecutor[EditorInsertFunDocsAction]):
     @property
     def _command_name(self) -> str:
-        return "insert_fun_doc"
+        return "insert_fun_docs"
 
     @override
-    def get_observation(self, action: EditorInsertFunDocAction) -> EditorObservation:
+    def get_observation(self, action: EditorInsertFunDocsAction) -> EditorObservation:
         _path = Path(action.path)
-        self.editor.validate_path("insert_fun_doc", _path)
+        self.editor.validate_path("insert_fun_docs", _path)
 
-        if err := self._is_write_allowed(action.path, "insert_fun_doc"):
+        if err := self._is_write_allowed(action.path, "insert_fun_docs"):
             return err
 
-        return self.editor.insert_fun_doc(_path, action.fun_sig, action.doc_str)
+        return self.editor.insert_fun_docs(_path, action.fun_sigs, action.doc_strs)
 
 
-class EditorInsertFunDocTool(EditorTool):
+class EditorInsertFunDocsTool(EditorTool):
     pass
 
 
@@ -545,23 +545,26 @@ _TOOL_INFO: dict[
             openWorldHint=False,
         ),
     ),
-    EditorInsertFunDocTool: (
-        EditorInsertFunDocAction,
-        EditorInsertFunDocExecutor,
+    EditorInsertFunDocsTool: (
+        EditorInsertFunDocsAction,
+        EditorInsertFunDocsExecutor,
         (
-            "Add or replace a Rust function doc comment (`///`) at a function "
-            "signature.\n"
-            "* Provide `fun_sig`: a substring of the `fn ...` line exactly as it "
-            "appears in the file (e.g. `pub fn foo(` or `pub unsafe fn bar`). "
-            "The tool locates the matching line and automatically finds the correct "
-            "insertion point before any `#[...]` attributes.\n"
+            "Add or replace Rust function doc comments (`///`) at function "
+            "signatures.\n"
+            "* Provide `fun_sigs`: a list of substrings of the `fn ...` lines "
+            "exactly as they appear in the file "
+            '(e.g. `["pub fn foo(", "pub unsafe fn bar"]`). '
+            "The tool locates the matching lines and automatically finds the correct "
+            "insertion points before any `#[...]` attributes.\n"
+            "* Provide `doc_strs`: a list of doc comments corresponding to "
+            "`fun_sigs`.\n"
             "* Use this instead of `editor_str_replace` or `editor_insert` for "
             "doc comments — it handles existing doc comments and attributes "
             "without requiring a fragile exact-match string.\n"
             "* State is persistent across tool calls and discussions with the user."
         ),
         ToolAnnotations(
-            title="editor_insert_fun_doc",
+            title="editor_insert_fun_docs",
             readOnlyHint=False,
             destructiveHint=True,
             idempotentHint=False,
@@ -592,11 +595,13 @@ EDITOR_TOOLS_PROMPT = """\
 
 - Use `editor_str_replace` for all text edits. Prefer sending all edits to the
   same file in a single message with multiple tool calls.
-- To add or replace function doc comments, use `editor_insert_fun_doc` — do NOT
-  use `editor_str_replace` or `editor_insert` for this. Provide `fun_sig` as a
-  substring of the `fn ...` line (e.g. `pub fn foo(` or `pub unsafe fn bar`);
-  the tool locates the function automatically and handles existing doc comments
-  and `#[...]` attributes without requiring a fragile exact-match string.
+- To add or replace function doc comments, use `editor_insert_fun_docs` — do NOT
+  use `editor_str_replace` or `editor_insert` for this. Provide `fun_sigs` as a
+  list of substrings of the `fn ...` line
+  (e.g. `["pub fn foo(", "pub unsafe fn bar"]`); and `doc_strs` as the
+  corresponding doc comments. The tool locates the functions automatically and
+  handles existing doc comments and `#[...]` attributes without requiring a
+  fragile exact-match string.
 - After editing, verify your changes with `git_diff_unstaged` rather than
   re-viewing the file.
 """
@@ -606,7 +611,7 @@ _DEFAULT_ENABLED: tuple[type[EditorTool], ...] = (
     EditorCreateTool,
     EditorStrReplaceTool,
     EditorInsertTool,
-    EditorInsertFunDocTool,
+    EditorInsertFunDocsTool,
     EditorUndoEditTool,
 )
 
@@ -1147,6 +1152,116 @@ class CustomFileEditor:
         return EditorObservation.from_text(
             text=success_message,
             command="insert_fun_doc",
+            prev_exist=True,
+            path=str(path),
+            old_content=old_file_text,
+            new_content=new_file_text,
+        )
+
+    def insert_fun_docs(
+        self,
+        path: Path,
+        fun_sigs: list[str],
+        doc_strs: list[str],
+    ) -> EditorObservation:
+        """
+        Batch version of insert_fun_doc that processes multiple function signatures.
+
+        Args:
+            path: Path to the file
+            fun_sigs: List of function signature substrings to search for
+            doc_strs: List of doc comments corresponding to fun_sigs
+
+        Returns:
+            Aggregated EditorObservation showing all changes and warnings
+        """
+        # Validate equal lengths
+        if len(fun_sigs) != len(doc_strs):
+            raise EditorToolParameterInvalidError(
+                "fun_sigs/doc_strs",
+                f"lengths {len(fun_sigs)} vs {len(doc_strs)}",
+                "The lengths of `fun_sigs` and `doc_strs` must be equal.",
+            )
+
+        # Read initial file state
+        old_file_text = self.read_file(path)
+
+        successful_sigs = []
+        warnings = []
+        snippets = []  # Collect snippets from each successful update
+
+        # Process each function signature
+        for fun_sig, doc_str in zip(fun_sigs, doc_strs, strict=True):
+            # Skip empty signatures
+            if not fun_sig:
+                warnings.append("Skipped empty `fun_sig`.")
+                continue
+
+            # Skip empty doc strings (after cleaning)
+            cleaned_lines = [
+                line.strip()
+                for line in doc_str.splitlines()
+                if line.strip().startswith("///")
+            ]
+            if not cleaned_lines:
+                warnings.append(
+                    f"Skipped `{fun_sig}` - no valid `///` lines in doc_str."
+                )
+                continue
+
+            try:
+                # Call existing insert_fun_doc method
+                obs = self.insert_fun_doc(path, fun_sig, doc_str)
+                successful_sigs.append(fun_sig)
+
+                # Extract snippet from the observation text
+                snippets.append(obs.text)
+
+            except (EditorToolParameterInvalidError, ToolError) as e:
+                # Catch errors and add to warnings
+                error_msg = e.message if hasattr(e, "message") else str(e)
+                warnings.append(f"Skipped `{fun_sig}` - {error_msg}")
+                continue
+
+        # Read final file state
+        new_file_text = self.read_file(path)
+
+        # Check if any updates succeeded
+        if not successful_sigs:
+            msg = f"No valid function signatures were updated in {path}."
+            if warnings:
+                msg += "\n\nWarnings:\n- " + "\n- ".join(warnings)
+            raise ToolError(msg)
+
+        # Construct aggregated success message
+        success_message = f"The file {path} has been edited.\n"
+        success_message += f"Successfully updated {len(successful_sigs)} function(s):\n"
+        for sig in successful_sigs:
+            success_message += f"  - {sig}\n"
+
+        if warnings:
+            success_message += f"\nSkipped {len(warnings)} item(s):\n"
+            for warning in warnings:
+                success_message += f"  - {warning}\n"
+
+        # Concatenate all snippets
+        success_message += "\n" + "=" * 60 + "\n"
+        success_message += "Snippets of changes:\n"
+        success_message += "=" * 60 + "\n"
+        for i, snippet_text in enumerate(snippets, 1):
+            success_message += f"\n--- Change {i}/{len(snippets)} ---\n"
+            success_message += snippet_text
+            if i < len(snippets):
+                success_message += "\n"
+
+        success_message += (
+            "\nReview the changes and make sure they are as expected (correct "
+            "indentation, no duplicate lines, etc). Edit the file again if necessary."
+        )
+
+        return EditorObservation.from_text(
+            text=success_message,
+            command="insert_fun_docs",
             prev_exist=True,
             path=str(path),
             old_content=old_file_text,

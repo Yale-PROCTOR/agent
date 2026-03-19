@@ -8,8 +8,8 @@ from agent.editor import (
     EditorCreateExecutor,
     EditorInsertAction,
     EditorInsertExecutor,
-    EditorInsertFunDocAction,
-    EditorInsertFunDocExecutor,
+    EditorInsertFunDocsAction,
+    EditorInsertFunDocsExecutor,
     EditorObservation,
     EditorStrReplaceAction,
     EditorStrReplaceExecutor,
@@ -122,12 +122,12 @@ class TestCustomFileEditor:
             "    // body\n"
             "}\n"
         )
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="pub fn foo()",
-                doc_str="/// Does foo things.",
+                fun_sigs=["pub fn foo()"],
+                doc_strs=["/// Does foo things."],
             )
         )
         is_err, _ = check(obs)
@@ -154,12 +154,12 @@ class TestCustomFileEditor:
     ) -> None:
         rust_file = tmp_path / "trail.rs"
         rust_file.write_text("pub fn trail() {\n}\n")
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="pub fn trail()",
-                doc_str="/// Trail doc.",
+                fun_sigs=["pub fn trail()"],
+                doc_strs=["/// Trail doc."],
             )
         )
         is_err, _ = check(obs)
@@ -294,12 +294,12 @@ class TestInsertFunDocValidation:
         return f
 
     def test_valid_fun_sig(self, editor: CustomFileEditor, rust_file: Path) -> None:
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="pub fn foo()",
-                doc_str="/// Valid doc.",
+                fun_sigs=["pub fn foo()"],
+                doc_strs=["/// Valid doc."],
             )
         )
         is_err, _ = check(obs)
@@ -309,12 +309,12 @@ class TestInsertFunDocValidation:
         # fn preceded by a #[...] attribute; doc should be inserted before the attribute
         rust_file = tmp_path / "attr.rs"
         rust_file.write_text("#[inline]\npub fn bar() {\n    // body\n}\n")
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="pub fn bar()",
-                doc_str="/// Bar doc.",
+                fun_sigs=["pub fn bar()"],
+                doc_strs=["/// Bar doc."],
             )
         )
         is_err, _ = check(obs)
@@ -331,12 +331,12 @@ class TestInsertFunDocValidation:
         # fn already has a /// doc; new doc should replace it
         rust_file = tmp_path / "existing_doc.rs"
         rust_file.write_text("/// Old doc.\npub fn baz() {\n    // body\n}\n")
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="pub fn baz()",
-                doc_str="/// New doc.",
+                fun_sigs=["pub fn baz()"],
+                doc_strs=["/// New doc."],
             )
         )
         is_err, _ = check(obs)
@@ -348,12 +348,12 @@ class TestInsertFunDocValidation:
     def test_fun_sig_matches_comment(
         self, editor: CustomFileEditor, rust_file: Path
     ) -> None:
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="unique_comment_marker",
-                doc_str="/// x",
+                fun_sigs=["unique_comment_marker"],
+                doc_strs=["/// x"],
             )
         )
         is_err, _ = check(obs)
@@ -362,12 +362,12 @@ class TestInsertFunDocValidation:
     def test_fun_sig_matches_let(
         self, editor: CustomFileEditor, rust_file: Path
     ) -> None:
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="unique_let_marker",
-                doc_str="/// x",
+                fun_sigs=["unique_let_marker"],
+                doc_strs=["/// x"],
             )
         )
         is_err, _ = check(obs)
@@ -376,12 +376,12 @@ class TestInsertFunDocValidation:
     def test_fun_sig_matches_closing_brace(
         self, editor: CustomFileEditor, rust_file: Path
     ) -> None:
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="unique_brace_marker",
-                doc_str="/// x",
+                fun_sigs=["unique_brace_marker"],
+                doc_strs=["/// x"],
             )
         )
         is_err, _ = check(obs)
@@ -390,36 +390,36 @@ class TestInsertFunDocValidation:
     def test_fun_sig_matches_attribute(
         self, editor: CustomFileEditor, rust_file: Path
     ) -> None:
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="unique_attr_marker",
-                doc_str="/// x",
+                fun_sigs=["unique_attr_marker"],
+                doc_strs=["/// x"],
             )
         )
         is_err, _ = check(obs)
         assert is_err
 
     def test_fun_sig_not_found(self, editor: CustomFileEditor, rust_file: Path) -> None:
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="this_string_is_not_in_the_file",
-                doc_str="/// x",
+                fun_sigs=["this_string_is_not_in_the_file"],
+                doc_strs=["/// x"],
             )
         )
         is_err, _ = check(obs)
         assert is_err
 
     def test_empty_fun_sig(self, editor: CustomFileEditor, rust_file: Path) -> None:
-        executor = EditorInsertFunDocExecutor(editor)
+        executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
-            EditorInsertFunDocAction(
+            EditorInsertFunDocsAction(
                 path=str(rust_file),
-                fun_sig="",
-                doc_str="/// x",
+                fun_sigs=[""],
+                doc_strs=["/// x"],
             )
         )
         is_err, _ = check(obs)
