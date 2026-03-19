@@ -1,8 +1,30 @@
+from __future__ import annotations
+
 import re
 from os import chdir
 from pathlib import Path
 
-from agent.git_ops import Git
+from agent.git_ops import (
+    _DEFAULT_ENABLED,
+    Git,
+    GitAddAction,
+    GitAddExecutor,
+    GitAddTool,
+    GitCommitAction,
+    GitCommitExecutor,
+    GitCommitTool,
+    GitDiffUnstagedAction,
+    GitDiffUnstagedExecutor,
+    GitObservation,
+    GitRestoreStagedAction,
+    GitRestoreStagedExecutor,
+    GitRestoreUnstagedAction,
+    GitRestoreUnstagedExecutor,
+    GitStatusAction,
+    GitStatusExecutor,
+    GitTool,
+    _make_git_tools,
+)
 
 
 def write_to_tmpfile(idx: int, msg: str) -> Path:
@@ -228,3 +250,99 @@ def test_Git_add_commit_log(tmpdir):
     assert len(commit_msgs) == len(line_msgs)
     for commit_msg, line_msg in zip(commit_msgs, line_msgs, strict=True):
         assert match_log_line(commit_msg, line_msg)
+
+
+def test_GitTools_create_default(tmpdir):
+    tools = _make_git_tools(None, project_dir=Path(tmpdir))
+    assert len(tools) == len(_DEFAULT_ENABLED)
+    for tool, tool_ty in zip(tools, _DEFAULT_ENABLED, strict=True):
+        assert isinstance(tool, GitTool)
+        assert type(tool) is tool_ty
+
+
+def test_GitTools_create_custom_enabled(tmpdir):
+    enabled_tools = (GitAddTool, GitCommitTool)
+    tools = _make_git_tools(None, project_dir=Path(tmpdir), tool_classes=enabled_tools)
+    assert len(tools) == 2
+    assert tools[0].action_type is GitAddAction
+    assert tools[1].action_type is GitCommitAction
+
+
+def test_GitObservation_to_llm_content(tmpdir):
+    chdir(tmpdir)
+    executor = GitStatusExecutor(project_dir=Path(tmpdir))
+    obs: GitObservation = executor(GitStatusAction())
+
+    llm_content = obs.to_llm_content
+    assert len(llm_content) == 1
+    assert llm_content[0].text == ""
+
+
+def test_GitStatusExecutor(tmpdir):
+    chdir(tmpdir)
+    executor = GitStatusExecutor(project_dir=Path(tmpdir))
+    obs: GitObservation = executor(GitStatusAction())
+    assert not obs.is_error
+    assert obs.message == ""
+
+
+def test_GitDiffUnstagedExecutor(tmpdir):
+    chdir(tmpdir)
+    executor = GitDiffUnstagedExecutor(project_dir=Path(tmpdir))
+
+    tmp = write_to_tmpfile(1, "content")
+    executor.git.git_add([tmp.as_posix()])
+    executor.git.git_commit(f"Commit {tmp.name}")
+    write_to_tmpfile(1, "new content")
+
+    obs: GitObservation = executor(GitDiffUnstagedAction())
+    assert not obs.is_error
+    assert f"diff --git a/{tmp} b/{tmp}" in obs.message
+    assert "-content" in obs.message
+    assert "+new content" in obs.message
+
+
+def test_GitRestoreUnstagedExecutor(tmpdir):
+    chdir(tmpdir)
+    executor = GitRestoreUnstagedExecutor(project_dir=Path(tmpdir))
+
+    tmp = write_to_tmpfile(1, "content")
+    executor.git.git_add([tmp.as_posix()])
+    executor.git.git_commit(f"Commit {tmp.name}")
+    write_to_tmpfile(1, "modified content")
+
+    obs: GitObservation = executor(GitRestoreUnstagedAction(files=[tmp.as_posix()]))
+    assert not obs.is_error
+    assert obs.message == f"Unstaged files restored: {tmp}"
+
+
+def test_GitExecutor_git_add_and_restore_staged(tmpdir):
+    chdir(tmpdir)
+    executor = GitAddExecutor(project_dir=Path(tmpdir))
+
+    tmp = write_to_tmpfile(1, "content")
+
+    obs: GitObservation = executor(GitAddAction(files=[tmp.as_posix()]))
+    assert not obs.is_error
+    assert obs.message == f"Files staged: {tmp}"
+
+    executor = GitRestoreStagedExecutor(project_dir=Path(tmpdir))
+    obs = executor(GitRestoreStagedAction(files=[tmp.as_posix()]))
+    assert not obs.is_error
+    assert obs.message == f"Staged files restored: {tmp}"
+
+
+def test_GitCommitExecutor(tmpdir):
+    chdir(tmpdir)
+    executor = GitCommitExecutor(project_dir=Path(tmpdir))
+
+    tmp = write_to_tmpfile(1, "content")
+    executor.git.git_add([tmp.as_posix()])
+
+    obs: GitObservation = executor(GitCommitAction(message="test commit"))
+    assert not obs.is_error
+    assert obs.message.startswith("Staged files committed with hash: ")
+
+    obs = executor(GitCommitAction(message="nothing"))
+    assert not obs.is_error
+    assert obs.message == "Nothing to commit"

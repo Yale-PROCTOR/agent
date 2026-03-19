@@ -1,11 +1,22 @@
+from __future__ import annotations
+
 import subprocess
 
 import pytest
 
-from agent.clippy import Clippy, ClippyTools
+from agent.clippy import (
+    Clippy,
+    ClippyExecutor,
+    RefreshClippyLintsAction,
+    RefreshClippyLintsObservation,
+    RefreshClippyLintsTool,
+    ViewClippyLintsAction,
+    ViewClippyLintsObservation,
+    ViewClippyLintsTool,
+    _make_clippy_tools,
+)
 from agent.representation import CargoResult, CargoResultItemLint
 from tests.conftest import (
-    filter_base_list,
     get_compiler_log,
     make_clippy_lint,
     make_content,
@@ -87,15 +98,38 @@ def test_Clippy__collect_lints(lint_to_group_dct, good_compiler_log_tuple):
     assert lst == exp_list
 
 
-def test_ClippyTools_init(lint_to_group_dct):
-    timeout = 300
-    clippy_tools = ClippyTools(lint_to_group_dct, timeout)
+def test_ClippyToolSet_create_tools(lint_to_group_dct):
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
+    assert len(tools) == 2
+    assert isinstance(tools[0], RefreshClippyLintsTool)
+    assert isinstance(tools[1], ViewClippyLintsTool)
 
-    assert clippy_tools.clippy is not None
-    assert clippy_tools.clippy.lint_to_group_dct is lint_to_group_dct
-    assert clippy_tools.clippy.timeout == timeout
-    assert clippy_tools.filter_keys == []
-    assert clippy_tools.res_file_base is None
+
+def test_ClippyToolSet_create_shared_executor(lint_to_group_dct):
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
+    refresh_tool, view_tool = tools
+    assert refresh_tool.executor is view_tool.executor
+    assert isinstance(refresh_tool.executor, ClippyExecutor)
+
+
+def test_ClippyToolSet_create_action_observation_types(lint_to_group_dct):
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
+    refresh_tool, view_tool = tools
+    assert refresh_tool.action_type is RefreshClippyLintsAction
+    assert view_tool.action_type is ViewClippyLintsAction
+
+
+def test_ClippyExecutor_init(lint_to_group_dct):
+    filter_keys = ["clippy"]
+    executor = ClippyExecutor(
+        lint_to_group_dct=lint_to_group_dct,
+        timeout=300,
+        filter_keys=filter_keys,
+    )
+
+    assert executor.clippy is not None
+    assert executor.filter_keys == filter_keys
+    assert executor.filtered_result is None
 
 
 @pytest.mark.parametrize(
@@ -113,7 +147,7 @@ def test_ClippyTools_init(lint_to_group_dct):
         ["rustc"],
     ],
 )
-def test_ClippyTools_refresh_clippy_lints(
+def test_RefreshClippyLintsTool_call(
     lint_to_group_dct,
     good_compiler_log_tuple,
     filter_keys,
@@ -126,23 +160,54 @@ def test_ClippyTools_refresh_clippy_lints(
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    timeout = 300
-    filtered_list = filter_base_list(base_list, filter_keys)
+    tools = _make_clippy_tools(
+        None,
+        lint_to_group_dct=lint_to_group_dct,
+        timeout=300,
+        filter_keys=filter_keys,
+    )
+    refresh_tool = tools[0]
+    executor: ClippyExecutor = refresh_tool.executor  # type: ignore[assignment]
 
-    clippy_tools = ClippyTools(lint_to_group_dct, timeout, filter_keys)
-    dct_str, err = clippy_tools.refresh_clippy_lints()  # type: ignore
+    observation: RefreshClippyLintsObservation = refresh_tool(
+        RefreshClippyLintsAction()
+    )  # type: ignore[assignment]
 
-    assert not err
-    assert clippy_tools.res_file_base is not None
-    assert clippy_tools.res_file_base.res_data == filtered_list
+    filtered_res = CargoResult.from_merged(base_list).filter(filter_keys)
 
-    crf = CargoResult(filtered_list)
-    assert dct_str == crf.format_readable(format="file_count")
+    # executor state updated
+    assert executor.filtered_result is not None
+    assert executor.filtered_result.res_data_lint == filtered_res.res_data_lint
+
+    # structured fields on the observation
+    assert observation.result.res_data_lint == filtered_res.res_data_lint
+    assert observation.error == ""
+    assert not observation.is_error
+
+    expected_res = filtered_res.format_readable(format="file_count")
+    expected_err = ""
+
+    llm_content = observation.to_llm_content
+    assert len(llm_content) == 2
+    assert llm_content[0].text == expected_res
+    assert llm_content[1].text == expected_err
+
+
+def test_ViewClippyLintsTool_call_before_refresh(lint_to_group_dct):
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
+    view_tool = tools[1]
+
+    observation: ViewClippyLintsObservation = view_tool(
+        ViewClippyLintsAction(offset=0, count=10)
+    )  # type: ignore[assignment]
+
+    assert observation.is_error
+    assert observation.error == "Nothing to view"
 
 
 @pytest.mark.parametrize("offset", [-2, 0, 2, 4, 6, 8])
 @pytest.mark.parametrize("count", [-2, 0, 2, 4, 6, 8])
-def test_ClippyTools_view_clippy_lints(
+def test_ViewClippyLintsTool_call_after_refresh(
     lint_to_group_dct,
     good_compiler_log_tuple,
     offset,
@@ -156,22 +221,29 @@ def test_ClippyTools_view_clippy_lints(
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    timeout = 300
-    flt_keys = []
-    filtered_list = filter_base_list(base_list, flt_keys, offset, count)
+    tools = _make_clippy_tools(None, lint_to_group_dct=lint_to_group_dct, timeout=300)
+    refresh_tool, view_tool = tools
 
-    clippy_tools = ClippyTools(lint_to_group_dct, timeout)
-    view_str, err = clippy_tools.view_clippy_lints(offset=offset, count=count)  # type: ignore
-    assert view_str == "" and err == "Nothing to view"
+    # Run refresh first to populate executor.res_file_base
+    refresh_tool(RefreshClippyLintsAction())
 
-    _, err = clippy_tools.refresh_clippy_lints()  # type: ignore
-    assert not err
+    observation: ViewClippyLintsObservation = view_tool(
+        ViewClippyLintsAction(offset=offset, count=count)
+    )  # type: ignore[assignment]
 
-    view_str, err = clippy_tools.view_clippy_lints(offset=offset, count=count)  # type: ignore
+    assert not observation.is_error
+    assert observation.error == ""
 
-    assert not err
-    assert clippy_tools.res_file_base is not None
-    assert clippy_tools.res_file_base.res_data == base_list
+    flt_keys: list[str] = []
+    filtered_res = CargoResult.from_merged(base_list).filter(flt_keys, offset, count)
 
-    crf = CargoResult(filtered_list)
-    assert view_str == crf.format_readable(format="file_base")
+    # structured field
+    assert observation.result.res_data_lint == filtered_res.res_data_lint
+
+    expected_res = filtered_res.format_readable(format="file_base")
+    expected_err = ""
+
+    llm_content = observation.to_llm_content
+    assert len(llm_content) == 2
+    assert llm_content[0].text == expected_res
+    assert llm_content[1].text == expected_err

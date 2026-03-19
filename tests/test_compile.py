@@ -1,11 +1,22 @@
+from __future__ import annotations
+
 import subprocess
 
 import pytest
 
-from agent.compile import Compile, CompileTools
+from agent.compile import (
+    Compile,
+    CompileExecutor,
+    RefreshCompileLintsAction,
+    RefreshCompileLintsObservation,
+    RefreshCompileLintsTool,
+    ViewCompileLintsAction,
+    ViewCompileLintsObservation,
+    ViewCompileLintsTool,
+    _make_compile_tools,
+)
 from agent.representation import CargoResult, CargoResultItemLint
 from tests.conftest import (
-    filter_base_list,
     get_compiler_log,
     make_content,
     make_rustc_error,
@@ -16,7 +27,7 @@ from tests.conftest import (
 @pytest.fixture
 def good_compiler_log_tuple() -> tuple[str, list[CargoResultItemLint]]:
     """
-    Returns: cargo_process_output, base_list, file_base_list, file_count_list
+    Returns: cargo_process_output, base_list
     """
 
     log_str = "\n".join(
@@ -79,16 +90,38 @@ def test_compile__collect_lints(good_compiler_log_tuple):
     assert lst == exp_list
 
 
-def test_CompileTools_init():
-    release = True
-    timeout = 300
-    compile_tools = CompileTools(release, timeout)
+def test_CompileToolSet_create_tools():
+    tools = _make_compile_tools(None, release=True, timeout=300)
+    assert len(tools) == 2
+    assert isinstance(tools[0], RefreshCompileLintsTool)
+    assert isinstance(tools[1], ViewCompileLintsTool)
 
-    assert compile_tools.compile is not None
-    assert compile_tools.compile.release == release
-    assert compile_tools.compile.timeout == timeout
-    assert compile_tools.filter_keys == []
-    assert compile_tools.res_file_base is None
+
+def test_CompileToolSet_create_shared_executor():
+    tools = _make_compile_tools(None, release=True, timeout=300)
+    refresh_tool, view_tool = tools
+    assert refresh_tool.executor is view_tool.executor
+    assert isinstance(refresh_tool.executor, CompileExecutor)
+
+
+def test_CompileToolSet_create_action_observation_types():
+    tools = _make_compile_tools(None, release=True, timeout=300)
+    refresh_tool, view_tool = tools
+    assert refresh_tool.action_type is RefreshCompileLintsAction
+    assert view_tool.action_type is ViewCompileLintsAction
+
+
+def test_CompileExecutor_init():
+    filter_keys = ["rustc"]
+    executor = CompileExecutor(
+        release=True,
+        timeout=300,
+        filter_keys=filter_keys,
+    )
+
+    assert executor.compile is not None
+    assert executor.filter_keys == filter_keys
+    assert executor.filtered_result is None
 
 
 @pytest.mark.parametrize(
@@ -106,39 +139,66 @@ def test_CompileTools_init():
         ["rustc"],
     ],
 )
-def test_CompileTools_refresh_compile_lints(
+def test_RefreshCompileLintsTool_call(
     good_compiler_log_tuple,
     filter_keys,
     monkeypatch,
 ):
     compile_out, base_list = good_compiler_log_tuple
 
-    def filter_list(lst, filename):
-        return [item for item in lst if item.get("filename") == filename]
-
     def mock_subprocess_run(*_args, **_kwargs):
         return subprocess.CompletedProcess("cmd", 0, compile_out, "")
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    release = True
-    timeout = 300
-    filtered_list = filter_base_list(base_list, filter_keys)
+    tools = _make_compile_tools(
+        None,
+        release=True,
+        timeout=300,
+        filter_keys=filter_keys,
+    )
+    refresh_tool = tools[0]
+    executor: CompileExecutor = refresh_tool.executor  # type: ignore[assignment]
 
-    compile_tools = CompileTools(release, timeout, filter_keys)
-    dct_str, err = compile_tools.refresh_compile_lints()  # type: ignore
+    observation: RefreshCompileLintsObservation = refresh_tool(
+        RefreshCompileLintsAction()
+    )  # type: ignore[assignment]
 
-    assert not err
-    assert compile_tools.res_file_base is not None
-    assert compile_tools.res_file_base.res_data == filtered_list
+    filtered_res = CargoResult.from_merged(base_list).filter(filter_keys)
 
-    crf = CargoResult(filtered_list)
-    assert dct_str == crf.format_readable(format="file_count")
+    # executor state updated
+    assert executor.filtered_result is not None
+    assert executor.filtered_result.res_data_lint == filtered_res.res_data_lint
+
+    # structured fields on the observation
+    assert observation.result.res_data_lint == filtered_res.res_data_lint
+    assert observation.error == ""
+    assert not observation.is_error
+
+    expected_res = filtered_res.format_readable(format="file_count")
+    expected_err = ""
+
+    llm_content = observation.to_llm_content
+    assert len(llm_content) == 2
+    assert llm_content[0].text == expected_res
+    assert llm_content[1].text == expected_err
+
+
+def test_ViewCompileLintsTool_call_before_refresh():
+    tools = _make_compile_tools(None, release=True, timeout=300)
+    view_tool = tools[1]
+
+    observation: ViewCompileLintsObservation = view_tool(
+        ViewCompileLintsAction(offset=0, count=10)
+    )  # type: ignore[assignment]
+
+    assert observation.is_error
+    assert observation.error == "Nothing to view"
 
 
 @pytest.mark.parametrize("offset", [-2, 0, 2, 4, 6, 8])
 @pytest.mark.parametrize("count", [-2, 0, 2, 4, 6, 8])
-def test_compileTools_view_compile_lints(
+def test_ViewCompileLintsTool_call_after_refresh(
     good_compiler_log_tuple,
     offset,
     count,
@@ -151,24 +211,29 @@ def test_compileTools_view_compile_lints(
 
     monkeypatch.setattr(subprocess, "run", mock_subprocess_run)
 
-    flt_keys = []
-    release = True
-    timeout = 300
+    tools = _make_compile_tools(None, release=True, timeout=300)
+    refresh_tool, view_tool = tools
 
-    filtered_list = filter_base_list(base_list, flt_keys, offset, count)
+    # Run refresh first to populate executor.filtered_result
+    refresh_tool(RefreshCompileLintsAction())
 
-    compile_tools = CompileTools(release, timeout)
-    v_dct_str, err = compile_tools.view_compile_lints(offset=offset, count=count)  # type: ignore
-    assert v_dct_str == "" and err == "Nothing to view"
+    observation: ViewCompileLintsObservation = view_tool(
+        ViewCompileLintsAction(offset=offset, count=count)
+    )  # type: ignore[assignment]
 
-    _, err = compile_tools.refresh_compile_lints()  # type: ignore
-    assert not err
+    assert not observation.is_error
+    assert observation.error == ""
 
-    v_dct_str, err = compile_tools.view_compile_lints(offset=offset, count=count)  # type: ignore
+    flt_keys: list[str] = []
+    filtered_res = CargoResult.from_merged(base_list).filter(flt_keys, offset, count)
 
-    assert not err
-    assert compile_tools.res_file_base is not None
-    assert compile_tools.res_file_base.res_data == base_list
+    # structured field
+    assert observation.result.res_data_lint == filtered_res.res_data_lint
 
-    crf = CargoResult(filtered_list)
-    assert v_dct_str == crf.format_readable(format="file_base")
+    expected_res = filtered_res.format_readable(format="file_base")
+    expected_err = ""
+
+    llm_content = observation.to_llm_content
+    assert len(llm_content) == 2
+    assert llm_content[0].text == expected_res
+    assert llm_content[1].text == expected_err

@@ -95,25 +95,3 @@ def make_clippy_lint(
         filename=f"file_{file_idx}",
         rendered=rendered,
     )
-
-
-def filter_base_list(base_list, keys, offset=0, count=10):
-    res = base_list
-    if keys:
-        res = []
-        for item in base_list:
-            if item.tag.startswith("rustc::error"):
-                res.append(item)
-                continue
-
-            tags = item.tag.split("::")
-            filename = item.filename
-            searchable = set(tags + [filename])
-
-            if all(k in searchable for k in keys):
-                res.append(item)
-
-    offset = max(0, min(offset, len(res) - 1))
-    count = max(0, count)
-
-    return res[offset : offset + count]

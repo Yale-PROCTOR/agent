@@ -40,7 +40,7 @@ async def session():
     await session.get_diagnostics(_LIB_RS)
     await session.get_diagnostics(_SHAPES_RS)
 
-    sleep_time = 9
+    sleep_time = 15
     logger.info(f"Waiting {sleep_time}s for rust-analyzer to finish indexing")
     time.sleep(sleep_time)
 

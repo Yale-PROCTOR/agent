@@ -7,7 +7,6 @@ from agent.representation import (
     CargoResultItemLint,
     TestsResult,
     TestsResultItem,
-    ToolResult,
 )
 from tests.conftest import make_clippy_lint, make_rustc_error, make_rustc_warning
 
@@ -168,35 +167,45 @@ def make_tests_dct():
     return _make_tests_dct
 
 
-class TestToolResult:
-    @pytest.mark.parametrize(
-        "inp",
-        ["base_list", "count_dct"],
-        indirect=["inp"],
-    )
-    def test_ToolResult_basic(self, inp):
-        tr = ToolResult(inp)
+class TestModels:
+    def test_hashable_CargoResultItemLint(self):
+        c1 = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
+        c1_other = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
+        c2 = CargoResultItemLint(tag="tag2", filename="f2", rendered="r2")
 
-        with pytest.raises(NotImplementedError):
-            tr.is_successful()
+        assert hash(c1) == hash(c1_other)
+        assert hash(c1) != hash(c2)
 
-        with pytest.raises(NotImplementedError):
-            tr.format_readable()
+    def test_set_of_CargoResultItemLint(self):
+        item_set: set[CargoResultItemLint] = set()
 
-        with pytest.raises(NotImplementedError):
-            tr.filter([])
+        c1 = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
+        c1_other = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
+        c2 = CargoResultItemLint(tag="tag2", filename="f2", rendered="r2")
+
+        item_set.add(c1)
+        item_set.add(c2)
+
+        assert c1 in item_set
+        assert c2 in item_set
+        assert c1_other in item_set
 
 
 class TestCargoResult:
     def test_CargoResultBase_init(self, base_list):
-        crb = CargoResult(base_list)
-        assert crb.res_data is base_list
+        crb = CargoResult(res_data_lint=base_list, res_data_ccc=[])
+        assert crb.res_data_lint == base_list
+        assert len(crb.res_data_ccc) == 0
+
+        crb = CargoResult.from_merged(base_list)
+        assert crb.res_data_lint == base_list
+        assert len(crb.res_data_ccc) == 0
 
     def test_CargoResultBase_is_successful_no_initial_result(self, base_list):
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         assert not crb.is_successful()
 
-        crb = CargoResult([])
+        crb = CargoResult.from_merged([])
         assert crb.is_successful()
 
     @pytest.mark.parametrize(
@@ -273,8 +282,8 @@ class TestCargoResult:
         ],
     )
     def test_CargoResultBase_is_successful(self, initial_res_data, res_data, success):
-        initial_crb = CargoResult(initial_res_data)
-        crb = CargoResult(res_data)
+        initial_crb = CargoResult.from_merged(initial_res_data)
+        crb = CargoResult.from_merged(res_data)
         assert crb.is_successful(initial_crb) == success
 
     @pytest.mark.parametrize(
@@ -314,9 +323,9 @@ class TestCargoResult:
         indirect=["inp", "exp_1"],
     )
     def test_CargoResultBase_filter(self, inp, exp_1, keys):
-        crb = CargoResult(inp)
+        crb = CargoResult.from_merged(inp)
         fcrb = crb.filter(keys)
-        assert fcrb.res_data == exp_1
+        assert fcrb.res_data_lint == exp_1
 
     @pytest.mark.parametrize(
         "unknown_keys",
@@ -327,30 +336,32 @@ class TestCargoResult:
         ],
     )
     def test_CargoResultBase_filter_nothing(self, base_list, unknown_keys):
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         fcrb = crb.filter(unknown_keys)
         if not unknown_keys:
             exp_list = base_list
-            assert fcrb.res_data == exp_list
+            assert fcrb.res_data_lint == exp_list
         else:
-            assert all(item.tag.startswith("rustc::error") for item in fcrb.res_data)
+            assert all(
+                item.tag.startswith("rustc::error") for item in fcrb.res_data_lint
+            )
 
     @pytest.mark.parametrize("offset", [-2, 0, 2, 4, 6, 8])
     @pytest.mark.parametrize("count", [-2, 0, 2, 4, 6, 8])
     def test_CargoResultBase_filter_with_offset_count(self, base_list, offset, count):
         def filter_list(lst, offset, count):
             offset = max(0, min(offset, len(lst) - 1))
-            count = max(0, count)
+            count = min(count, len(lst)) if count > 0 else len(lst)
             return lst[offset : offset + count]
 
         fkeys = []
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         fcrb = crb.filter(fkeys, offset, count)
         exp_list = filter_list(base_list, offset, count)
-        assert fcrb.res_data == exp_list
+        assert fcrb.res_data_lint == exp_list
 
     def test_CargoResultBase_to_count_dct(self, base_list, count_dct, file_count_dct):
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         cdct = crb.to_count_dct(by_file=False)
         assert cdct == count_dct
 
@@ -358,19 +369,19 @@ class TestCargoResult:
         assert fcdct == file_count_dct
 
     def test_CargoResultBase_format_count(self, base_list, count_dct):
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         dct_str = crb.format_readable(format="count")
         dct = json.loads(dct_str)
         assert dct == count_dct
 
     def test_CargoResultBase_format_file_count(self, base_list, file_count_dct):
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         dct_str = crb.format_readable(format="file_count")
         dct = json.loads(dct_str)
         assert dct == file_count_dct
 
     def test_CargoResultBase_format_base(self, base_list, format_readable_base):
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         assert crb.format_readable(format="base") == format_readable_base
 
     def test_CargoResultBase_format_file_base(
@@ -378,18 +389,18 @@ class TestCargoResult:
         base_list,
         format_readable_file_base,
     ):
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         assert crb.format_readable(format="file_base") == format_readable_file_base
 
     def test_CargoResultBase_format_raw(self, base_list):
-        crb = CargoResult(base_list)
+        crb = CargoResult.from_merged(base_list)
         assert isinstance(json.loads(crb.format_raw()), list)
 
 
 class TestTestsResult:
     def test_TestsResult_init(self, make_tests_dct):
         tests_dct = make_tests_dct(2, 2, 2, 2)
-        tr = TestsResult(tests_dct)
+        tr = TestsResult(res_data=tests_dct)
         assert tr.res_data is tests_dct
 
     @pytest.mark.parametrize(
@@ -414,7 +425,7 @@ class TestTestsResult:
         make_tests_dct,
     ):
         tests_dct = make_tests_dct(errors, failures, skipped, successes)
-        tr = TestsResult(tests_dct)
+        tr = TestsResult(res_data=tests_dct)
         assert tr.is_successful() == is_successful
 
     @pytest.mark.parametrize(
@@ -439,10 +450,10 @@ class TestTestsResult:
         make_tests_dct,
     ):
         initial_tests_dct = make_tests_dct(*initial_er_fa_sk_su_args)
-        initial_tr = TestsResult(initial_tests_dct)
+        initial_tr = TestsResult(res_data=initial_tests_dct)
 
         tests_dct = make_tests_dct(*found_er_fa_sk_su_args)
-        tr = TestsResult(tests_dct)
+        tr = TestsResult(res_data=tests_dct)
         assert tr.is_successful(initial_tr) == is_successful
 
     @pytest.mark.parametrize(
@@ -466,8 +477,8 @@ class TestTestsResult:
         make_tests_dct,
     ):
         tests_dct = make_tests_dct(errors, failures, skipped, successes)
-        tr = TestsResult(tests_dct)
-        assert json.loads(tr.format_readable()) == tests_dct.to_dict()
+        tr = TestsResult(res_data=tests_dct)
+        assert json.loads(tr.format_readable()) == tests_dct.model_dump()
 
     @pytest.mark.parametrize(
         ["errors", "failures", "skipped", "successes"],
@@ -490,5 +501,5 @@ class TestTestsResult:
         make_tests_dct,
     ):
         tests_dct = make_tests_dct(errors, failures, skipped, successes)
-        tr = TestsResult(tests_dct)
-        assert json.loads(tr.format_raw()) == tests_dct.to_dict()
+        tr = TestsResult(res_data=tests_dct)
+        assert json.loads(tr.format_raw()) == tests_dct.model_dump()

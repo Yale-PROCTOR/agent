@@ -1,10 +1,22 @@
+from __future__ import annotations
+
 import argparse
 import json
 import re
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any, ClassVar
 
-from strands.tools import tool
+from openhands.sdk import (
+    Action,
+    Observation,
+    TextContent,
+    ToolDefinition,
+    register_tool,
+)
+from openhands.sdk.tool import ToolExecutor
+from pydantic import ConfigDict, Field
 
 from agent.clippy_lint_map import ClippyLintMap
 from agent.representation import (
@@ -64,7 +76,7 @@ class Clippy:
         cog_comp_pattern = re.compile(
             r"^the function has a cognitive complexity of \((\d+)/0\)$"
         )
-        cog_counts = {}
+        cog_counts: dict[int, int] = {}
         messages: list[CargoResultItem] = []
         seen_items: set[CargoResultItem] = set()
 
@@ -222,10 +234,134 @@ class Clippy:
             res_base: list[CargoResultItem] = []
             error = str(e)
 
-        return CargoResult(res_base), error
+        return CargoResult.from_merged(res_base), error
 
 
-class ClippyTools:
+_REFRESH_DESCRIPTION = """\
+Run clippy on the current Rust project to find remaining lints and errors.
+
+Use this tool to check for remaining lints and compilation errors. By default,
+clippy uses the Rust compiler to compile the project, which means rustc errors
+are included in the output as well.
+
+Note: To view any item from this output — including rustc errors — always use
+`view_clippy_lints`, never `view_compile_lints`. `view_compile_lints` only shows
+state from `refresh_compile_lints`.
+
+Returns a tuple (counts_summary, error_message) where:
+  - counts_summary: total counts of rustc errors and clippy lints grouped by file.
+  - error_message: non-empty string if the clippy invocation itself failed.
+"""
+
+
+class RefreshClippyLintsAction(Action):
+    """Input schema for the refresh_clippy_lints tool. No parameters needed."""
+
+
+class RefreshClippyLintsObservation(Observation):
+    """Output schema for the refresh_clippy_lints tool."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
+
+    result: CargoResult = Field(
+        description="class containing rustc warnings/errors and clippy lints",
+        default_factory=lambda: CargoResult.from_merged([]),
+    )
+    error: str = Field(
+        description="optional error messages during clippy execution",
+        default="",
+    )
+
+    @property
+    def to_llm_content(self) -> Sequence[TextContent]:
+        return [
+            TextContent(text=self.result.format_readable(format="file_count")),
+            TextContent(text=self.error),
+        ]
+
+
+class RefreshClippyLintsTool(
+    ToolDefinition[RefreshClippyLintsAction, RefreshClippyLintsObservation]
+):
+    @classmethod
+    def create(
+        cls,
+        executor: ClippyExecutor,
+    ) -> Sequence[RefreshClippyLintsTool]:
+        return [
+            cls(
+                description=_REFRESH_DESCRIPTION,
+                action_type=RefreshClippyLintsAction,
+                observation_type=RefreshClippyLintsObservation,
+                executor=executor,
+            )
+        ]
+
+
+_VIEW_DESCRIPTION = """\
+View the lints captured by the last `refresh_clippy_lints` call.
+
+You can paginate with `offset` and `count`. To see updated lints after editing
+code, call `refresh_clippy_lints` first.
+
+Returns a tuple (lints_text, error_message) where:
+  - lints_text: numbered, tagged lint messages in the format
+      [filename][rustc][level][code]  or  [filename][clippy][group][lint]
+    with the file path and line numbers for easy navigation.
+  - error_message: non-empty string if there is nothing to view.
+"""
+
+
+class ViewClippyLintsAction(Action):
+    """Input schema for the view_clippy_lints tool."""
+
+    offset: int = Field(default=0, description="Offset of starting element")
+    count: int = Field(default=10, description="Number of elements after offset")
+
+
+class ViewClippyLintsObservation(Observation):
+    """Output schema for the view_clippy_lints tool."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
+
+    result: CargoResult = Field(
+        description="class containing rustc warnings/errors and clippy lints",
+        default_factory=lambda: CargoResult.from_merged([]),
+    )
+    error: str = Field(
+        description="optional error messages",
+        default="",
+    )
+
+    @property
+    def to_llm_content(self) -> Sequence[TextContent]:
+        return [
+            TextContent(text=self.result.format_readable(format="file_base")),
+            TextContent(text=self.error),
+        ]
+
+
+class ViewClippyLintsTool(
+    ToolDefinition[ViewClippyLintsAction, ViewClippyLintsObservation]
+):
+    @classmethod
+    def create(
+        cls,
+        executor: ClippyExecutor,
+    ) -> Sequence[ViewClippyLintsTool]:
+        return [
+            cls(
+                description=_VIEW_DESCRIPTION,
+                action_type=ViewClippyLintsAction,
+                observation_type=ViewClippyLintsObservation,
+                executor=executor,
+            )
+        ]
+
+
+class ClippyExecutor(ToolExecutor):
+    """Stateful executor shared by RefreshClippyLintsTool and ViewClippyLintsTool."""
+
     def __init__(
         self,
         lint_to_group_dct: dict,
@@ -233,90 +369,60 @@ class ClippyTools:
         filter_keys: list[str] | None = None,
     ):
         self.clippy = Clippy(lint_to_group_dct, timeout)
-        self.filter_keys = filter_keys or []
-        self.res_file_base = None
+        self.filter_keys: list[str] = filter_keys or []
+        self.filtered_result: CargoResult | None = None
 
-    refresh_clippy_lints_prompt = """\
-    >> refresh_clippy_lints <<
-
-    - Use the `refresh_clippy_lints` tool in order to find the remaining lints that
-    need to be resolved. The goal is to resolve all of them.
-
-    - If it finds lints and errors, then these exist and should be resolved."""
-
-    view_clippy_lints_prompt = """\
-    >> view_clippy_lints <<
-
-    - Use the `view_clippy_lints` tool to focus on specific category and see the
-    actual lints.
-
-    - Use the `offset` and `count` parameters to explore as many lints as possible.
-
-    - This tool only views the state captured by the **last**
-    `refresh_clippy_lints` call. If you have made edits, you must call
-    `refresh_clippy_lints` again before viewing to see the updated lints state."""
-
-    @tool
-    def refresh_clippy_lints(self) -> tuple[str, str]:
-        """
-        Run clippy on the current Rust project.
-
-        Use this tool to check for remaining lints and compilation errors.
-
-        By default, clippy uses the Rust compiler to compile the project,
-        which means that rustc errors are included in the output as well.
-
-        Note: To view any item from this output - including rustc errors -
-        always use `view_clippy_lints`, never `view_compile_lints`.
-        `view_compile_lints` only shows state from `refresh_compile_lints`.
-
-        Returns:
-            A tuple of two strings:
-                1) The total counts of rustc error messages and clippy lints.
-
-                2) An optional error message indicating that the clippy
-                invocation went wrong. If it is present, it provides useful
-                information about the error.
-        """
-        res_base, err_base = self.clippy.run_clippy()
-        res_file_base = res_base.filter(self.filter_keys)
-        self.res_file_base = res_file_base
-
-        return res_file_base.format_readable(format="file_count"), err_base
-
-    @tool
-    def view_clippy_lints(
+    def __call__(
         self,
-        offset: int = 0,
-        count: int = 10,
-    ) -> tuple[str, str]:
-        """
-        View the underlying lints.
+        action: RefreshClippyLintsAction | ViewClippyLintsAction,
+        conversation: Any = None,
+    ) -> RefreshClippyLintsObservation | ViewClippyLintsObservation:
 
-        You can limit the result starting from `offset` up to `count` elements.
-        Use this tool to render specific lints.
+        if isinstance(action, RefreshClippyLintsAction):
+            return self._refresh()
 
-        Note: To refresh the lints use the `refresh_clippy_lints`.
+        if isinstance(action, ViewClippyLintsAction):
+            return self._view(action.offset, action.count)
 
-        Returns:
-            A tuple of two strings:
-                1) The corresponding rustc error messages and clippy lints.
-                The messages are numbered and tagged in the following format:
-                    - for rustc:  [filename][rustc][level][code]
-                    - for clippy: [filename][clippy][group][lint]
-                They also contain the specific file and lines that you can
-                use to focus on the specific code fragments.
+        msg = f"Unexpected action type: {type(action)}"
+        raise TypeError(msg)
 
-                2) An optional error message indicating that the clippy
-                invocation went wrong. If it is present, it provides useful
-                information about the error.
-        """
-        if not self.res_file_base:
-            return "", "Nothing to view"
+    def _refresh(self) -> RefreshClippyLintsObservation:
+        result, error = self.clippy.run_clippy()
+        self.filtered_result = result.filter(self.filter_keys)
 
-        flt_keys = []
-        flt_res_file_base = self.res_file_base.filter(flt_keys, offset, count)
-        return flt_res_file_base.format_readable(format="file_base"), ""
+        return RefreshClippyLintsObservation(
+            result=self.filtered_result,
+            error=error,
+            is_error=bool(error),
+        )
+
+    def _view(self, offset: int, count: int) -> ViewClippyLintsObservation:
+        if not self.filtered_result:
+            return ViewClippyLintsObservation(
+                error="Nothing to view",
+                is_error=True,
+            )
+
+        result = self.filtered_result.filter([], offset, count)
+        return ViewClippyLintsObservation(result=result)
+
+
+def _make_clippy_tools(
+    conv_state,
+    lint_to_group_dct: dict,
+    timeout: float,
+    filter_keys: list[str] | None = None,
+) -> Sequence[ToolDefinition]:
+    executor = ClippyExecutor(lint_to_group_dct, timeout, filter_keys)
+    return [
+        *RefreshClippyLintsTool.create(executor),
+        *ViewClippyLintsTool.create(executor),
+    ]
+
+
+CLIPPY_TOOLS = "clippy_tools"
+register_tool(CLIPPY_TOOLS, _make_clippy_tools)
 
 
 def get_parser():

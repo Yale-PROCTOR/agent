@@ -1,19 +1,19 @@
 import json
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
-from contextlib import ExitStack
 from os import chdir, environ
 from pathlib import Path
 from queue import Queue
 from time import time
 
-from strands_tools import stop
+from openhands.tools.glob import GlobTool
+from openhands.tools.grep import GrepTool
 
 from agent.base_agent import BaseAgent
-from agent.clippy import Clippy, ClippyTools
+from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.clippy_lint_map import ClippyLintMap
-from agent.compile import Compile, CompileTools
-from agent.editor import EditorTools
-from agent.git_ops import Git, GitTools
+from agent.compile import COMPILE_TOOLS, Compile
+from agent.editor import EDITOR_TOOLS
+from agent.git_ops import GIT_TOOLS, Git
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
 from agent.representation import (
@@ -22,7 +22,7 @@ from agent.representation import (
     TestsResult,
     ToolResult,
 )
-from agent.tests import Tests, TestsTools
+from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -70,8 +70,6 @@ class Translate:
         self.solved_items: set[CargoResultItemLint] = set()
         self.unsolved_items: set[CargoResultItemLint] = set()
 
-        self._mcp_tool_fns: list = []
-
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
         if not cargo_toml.exists():
@@ -88,7 +86,8 @@ class Translate:
             logger.warning(f"Error during initial compile: {err}")
 
         logger.info(
-            f"Initial compile result: ({len(self.current_compile_result.res_data)})\n"
+            f"Initial compile result: "
+            f"({len(self.current_compile_result.res_data_lint)})\n"
             + self.current_compile_result.format_readable("file_count")
         )
 
@@ -99,7 +98,8 @@ class Translate:
 
         self.current_clippy_result.sort_by_file()
         logger.info(
-            f"Initial clippy result: ({len(self.current_clippy_result.res_data)})\n"
+            f"Initial clippy result: "
+            f"({len(self.current_clippy_result.res_data_lint)})\n"
             + self.current_clippy_result.format_readable("file_count")
         )
 
@@ -120,46 +120,78 @@ class Translate:
 
         return True
 
-    def _get_prompt_and_tools(
+    def _build_mcp_config(self) -> dict:
+        servers: dict = {}
+        for name in self.mcp_tools:
+            if name not in self.agent.mcp_server_configs:
+                logger.warning(f"Provided unavailable mcp tool: {name}")
+                continue
+
+            server_config = self.agent.mcp_server_configs[name]
+            if name == "rust_analyzer_mcp":
+                server_config["args"][-1] = self.project_dir.as_posix()
+
+            servers[name] = server_config
+            logger.info(f"MCP server '{name}' added to config")
+
+        return {"mcpServers": servers} if servers else {}
+
+    def _get_prompt_and_tools_specs(
         self,
         filename: str,
         file_path: Path,
         filter_keys: list[str],
-    ) -> tuple[str, list]:
-        clippy_tools = ClippyTools(
-            self.lint_to_group_dct, self.tool_timeout, filter_keys
-        )
-        compile_tools = CompileTools(self.release, self.tool_timeout, filter_keys)
-        tests_tools = TestsTools(self.tool_timeout)
-        editor_tools = EditorTools(allowed_dirs=[self.project_dir])
-        git_tools = GitTools(self.project_dir)
+    ) -> tuple[str, list[tuple[str, dict]]]:
 
-        available_tools = {
-            "refresh_compile_lints": [compile_tools.refresh_compile_lints],
-            "view_compile_lints": [compile_tools.view_compile_lints],
-            "refresh_clippy_lints": [clippy_tools.refresh_clippy_lints],
-            "view_clippy_lints": [clippy_tools.view_clippy_lints],
-            "run_tests": [tests_tools.run_tests],
-            "editor": editor_tools.get_tools(),
-            "git_tools": git_tools.get_tools(),
-            "stop": [stop],
+        available_tool_specs: dict[str, dict] = {
+            COMPILE_TOOLS: {
+                "release": self.release,
+                "timeout": self.tool_timeout,
+                "filter_keys": filter_keys,
+            },
+            CLIPPY_TOOLS: {
+                "lint_to_group_dct": self.lint_to_group_dct,
+                "timeout": self.tool_timeout,
+                "filter_keys": filter_keys,
+            },
+            TESTS_TOOLS: {
+                "timeout": self.tool_timeout,
+            },
+            GIT_TOOLS: {
+                "project_dir": self.project_dir,
+            },
+            EDITOR_TOOLS: {},
+            GlobTool.name: {},
+            GrepTool.name: {},
         }
+        for name in available_tool_specs:
+            assert name in BaseAgent.available_tool_names
 
-        tools = []
-        custom_tool_names = []
+        tool_specs: list[tuple[str, dict]] = []
+        custom_tool_names: list[str] = []
         for name in self.custom_tools:
-            if name not in available_tools:
+            if name not in available_tool_specs:
                 logger.warning(f"Provided unavailable custom tool: {name}")
                 continue
             custom_tool_names.append(name)
-            tools.extend(available_tools[name])
+            tool_specs.append((name, available_tool_specs[name]))
 
         prompt = create_instructions_prompt(custom_tool_names)
 
-        # MCP tools are already resolved
-        tools.extend(self._mcp_tool_fns)
+        return prompt, tool_specs
 
-        return prompt, tools
+    def _commit_changes(self, tag: str):
+        msg = self.git.git_status()
+        if msg != "":
+            logger.info("Committing changes...")
+            logger.info(f"Status:\n{msg}")
+            self.git.git_add(["."])
+            files = ", ".join(
+                [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
+            )
+            commit_msg = f"orch: add changes for {tag}\nfiles modified: {files}"
+            msg = self.git.git_commit(commit_msg)
+            logger.info(f"{commit_msg}\n{msg}")
 
     def _revert_changes(self):
         logger.warning("Reverting changes...")
@@ -175,51 +207,37 @@ class Translate:
         msg = self.git.git_status()
         logger.info(f"Status after:\n{msg}")
 
-    def _commit_changes(self, tag: str):
-        msg = self.git.git_status()
-        if msg != "":
-            logger.info("Committing changes...")
-            logger.info(f"Status:\n{msg}")
-            self.git.git_add(["."])
-            files = ", ".join(
-                [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
-            )
-            commit_msg = f"orch: add changes for {tag}\nfiles modified: {files}"
-            msg = self.git.git_commit(commit_msg)
-            logger.info(f"{commit_msg}\n{msg}")
-
-    def _check_and_update(
-        self,
-        status_dct: dict,
-        res_common: ToolResult,
-        err: str,
-        kind: str,
-        key: str,
-        filter_keys: list[str],
-        initial_result: ToolResult | None = None,
-    ):
-        if err:
-            logger.critical(f"Error during final {kind}: {err}")
-            return
-
-        res_common = res_common.filter(filter_keys)
-        logger.info(f"{kind}:\n{res_common.format_readable('file_count')}")
-
-        if initial_result:
-            initial_result = initial_result.filter(filter_keys)
-
-        if not res_common.is_successful(initial_result):
-            logger.warning(f"Unsuccessful final {kind}")
-        else:
-            logger.info(f"Successful final {kind}")
-            status_dct[key] = True
-
     def _status_check(
         self,
         status_json: Path,
         filter_keys: list[str],
         tag: str,
     ) -> tuple[dict, CargoResult, CargoResult, TestsResult]:
+        def check_and_update(
+            status_dct: dict,
+            res_common: ToolResult,
+            err: str,
+            kind: str,
+            key: str,
+            filter_keys: list[str],
+            initial_result: ToolResult | None = None,
+        ):
+            if err:
+                logger.critical(f"Error during final {kind}: {err}")
+                return
+
+            res_common = res_common.filter(filter_keys)
+            logger.info(f"{kind}:\n{res_common.format_readable('file_count')}")
+
+            if initial_result:
+                initial_result = initial_result.filter(filter_keys)
+
+            if not res_common.is_successful(initial_result):
+                logger.warning(f"Unsuccessful final {kind}")
+            else:
+                logger.info(f"Successful final {kind}")
+                status_dct[key] = True
+
         success_statuses = [
             "compile_lints_success",
             "clippy_lints_success",
@@ -233,7 +251,7 @@ class Translate:
         }
 
         res_compile, err = self.compile.run_compile()
-        self._check_and_update(
+        check_and_update(
             status_dct,
             res_compile,
             err,
@@ -244,7 +262,7 @@ class Translate:
         )
 
         res_clippy, err = self.clippy.run_clippy()
-        self._check_and_update(
+        check_and_update(
             status_dct,
             res_clippy,
             err,
@@ -255,7 +273,7 @@ class Translate:
         )
 
         res_tests, err = self.tests.run_tests()
-        self._check_and_update(
+        check_and_update(
             status_dct,
             res_tests,
             err,
@@ -299,17 +317,19 @@ class Translate:
         filter_keys = tag.split("::") + [filename]
 
         filtered_source_result = source_result.filter(filter_keys)
-        target_items = set(filtered_source_result.res_data)
+        target_items = set(filtered_source_result.res_data_lint)
 
         logger.info(
             "Lints to process:\n" + filtered_source_result.format_readable("file_count")
         )
 
-        prompt, tools = self._get_prompt_and_tools(
+        prompt, tool_specs = self._get_prompt_and_tools_specs(
             filename,
             file_path,
             filter_keys,
         )
+
+        mcp_config = self._build_mcp_config()
 
         logger.info(f"Starting processing {filename} for {tag}")
 
@@ -318,7 +338,8 @@ class Translate:
         try:
             response_str = self.agent.query(
                 prompt=prompt,
-                tools=tools,
+                tool_specs=tool_specs,
+                mcp_config=mcp_config,
                 timeout_sec=self.llm_timeout,
                 temperature=0,
             ).to_string()
@@ -350,13 +371,15 @@ class Translate:
             if not status_dct["success"]:
                 self.unsolved_items.update(target_items)
             else:
-                new_result_data = set(res_compile.res_data).union(res_clippy.res_data)
+                new_result_data = set(res_compile.res_data_lint).union(
+                    res_clippy.res_data_lint
+                )
 
                 solved = target_items - new_result_data
                 self.solved_items.update(solved)
 
-                failed = target_items.intersection(new_result_data)
-                self.unsolved_items.update(failed)
+                unsolved = target_items.intersection(new_result_data)
+                self.unsolved_items.update(unsolved)
 
                 self.current_compile_result = res_compile
                 self.compile_queue = res_compile.to_queue()
@@ -369,7 +392,7 @@ class Translate:
             logger.info(f"Ending processing {filename} for {tag}\n")
 
     def _format_items(self, items: set[CargoResultItemLint]) -> str:
-        return CargoResult(list(items)).format_readable("count")
+        return CargoResult.from_merged(list(items)).format_readable("count")
 
     def run(self):
         proceed = self._setup()
@@ -378,45 +401,34 @@ class Translate:
 
         logger.info(f"Starting {self.project_id}")
 
-        with ExitStack() as stack:
-            for name in self.mcp_tools:
-                if name not in self.agent.mcp_clients:
-                    logger.warning(f"Provided unavailable mcp tool: {name}")
-                    continue
+        while not self.compile_queue.empty() or not self.clippy_queue.empty():
+            if not self.clippy_queue.empty():
+                item = self.clippy_queue.get()
+                source_result = self.current_clippy_result
+            else:
+                item = self.compile_queue.get()
+                source_result = self.current_compile_result
 
-                client = self.agent.mcp_clients[name](self.project_dir)
-                stack.enter_context(client)
-                self._mcp_tool_fns.extend(client.list_tools_sync())
-                logger.info(f"MCP client '{name}' started and tools loaded")
+            if not isinstance(item, CargoResultItemLint):
+                logger.warning(f"Provided non CargoResultItemLint item: {item}")
+                continue
 
-            while not self.compile_queue.empty() or not self.clippy_queue.empty():
-                if not self.clippy_queue.empty():
-                    item = self.clippy_queue.get()
-                    source_result = self.current_clippy_result
-                else:
-                    item = self.compile_queue.get()
-                    source_result = self.current_compile_result
+            if not source_result or not source_result.res_data_lint:
+                continue
 
-                if not isinstance(item, CargoResultItemLint):
-                    logger.warning(f"Provided non CargoResultItemLint item: {item}")
-                    continue
+            if item in self.solved_items or item in self.unsolved_items:
+                continue
 
-                if not source_result or not source_result.res_data:
-                    continue
+            logger.info(
+                f"Solved items ({len(self.solved_items)}):\n"
+                f"{self._format_items(self.solved_items)}"
+            )
+            logger.info(
+                f"Unsolved items ({len(self.unsolved_items)}):\n"
+                f"{self._format_items(self.unsolved_items)}"
+            )
 
-                if item in self.solved_items or item in self.unsolved_items:
-                    continue
-
-                logger.info(
-                    f"Solved items ({len(self.solved_items)}):\n"
-                    f"{self._format_items(self.solved_items)}"
-                )
-                logger.info(
-                    f"Unsolved items ({len(self.unsolved_items)}):\n"
-                    f"{self._format_items(self.unsolved_items)}"
-                )
-
-                self._process_item(item, source_result)
+            self._process_item(item, source_result)
 
 
 def get_parser() -> ArgumentParser:
@@ -468,12 +480,12 @@ def get_parser() -> ArgumentParser:
         "obtained from the environment by default",
     )
 
-    all_tools = list(BaseAgent.available_tool_names)
+    available_tool_names = list(BaseAgent.available_tool_names)
     parser.add_argument(
         "--custom_tools",
         nargs="*",
-        default=all_tools,
-        choices=all_tools,
+        default=available_tool_names,
+        choices=available_tool_names,
         help="specify which custom tools to use",
     )
 
@@ -481,14 +493,14 @@ def get_parser() -> ArgumentParser:
         "--mcp_tools",
         nargs="*",
         default=["rust_analyzer_mcp"],
-        choices=list(BaseAgent.mcp_clients.keys()),
+        choices=list(BaseAgent.mcp_server_configs.keys()),
         help="specify which mcp tools to use, ",
     )
 
     parser.add_argument(
         "--tool_timeout",
         type=float,
-        default=300.0,
+        default=100.0,
         help="specify the timeout (sec) of compile, clippy, tests tools",
     )
 
