@@ -4,6 +4,7 @@ from os import chdir, environ
 from pathlib import Path
 from queue import Queue
 from time import time
+from typing import get_args
 
 from openhands.tools.glob import GlobTool
 from openhands.tools.grep import GrepTool
@@ -17,6 +18,7 @@ from agent.git_ops import GIT_TOOLS, Git
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
 from agent.representation import (
+    FILTER_KEY_OPT,
     CargoResult,
     CargoResultItemLint,
     TestsResult,
@@ -38,6 +40,7 @@ class Translate:
         mcp_tools: list[str],
         tool_timeout: float,
         llm_timeout: float,
+        filter_key_opts: list[FILTER_KEY_OPT],
         lint_to_group_dct: dict,
         release: bool,
     ):
@@ -49,6 +52,7 @@ class Translate:
         self.mcp_tools = mcp_tools or []
         self.tool_timeout = tool_timeout
         self.llm_timeout = llm_timeout
+        self.filter_key_opts = filter_key_opts
         self.lint_to_group_dct = lint_to_group_dct
         self.release = release
 
@@ -139,7 +143,6 @@ class Translate:
     def _get_prompt_and_tools_specs(
         self,
         filename: str,
-        file_path: Path,
         filter_keys: list[str],
     ) -> tuple[str, list[tuple[str, dict]]]:
 
@@ -180,7 +183,7 @@ class Translate:
 
         return prompt, tool_specs
 
-    def _commit_changes(self, tag: str):
+    def _commit_changes(self, target: str):
         msg = self.git.git_status()
         if msg != "":
             logger.info("Committing changes...")
@@ -189,7 +192,7 @@ class Translate:
             files = ", ".join(
                 [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
             )
-            commit_msg = f"orch: add changes for {tag}\nfiles modified: {files}"
+            commit_msg = f"orch: add changes for {target}\nfiles modified: {files}"
             msg = self.git.git_commit(commit_msg)
             logger.info(f"{commit_msg}\n{msg}")
 
@@ -211,7 +214,6 @@ class Translate:
         self,
         status_json: Path,
         filter_keys: list[str],
-        tag: str,
     ) -> tuple[dict, CargoResult, CargoResult, TestsResult]:
         def check_and_update(
             status_dct: dict,
@@ -289,7 +291,7 @@ class Translate:
         if not success:
             self._revert_changes()
         else:
-            self._commit_changes(tag)
+            self._commit_changes("::".join(filter_keys))
 
         with status_json.open("wt") as fp:
             fp.write(json.dumps(status_dct) + "\n")
@@ -304,34 +306,24 @@ class Translate:
         source_result: CargoResult,
     ):
         # the item is treated as a sample for its filter_keys
-
-        filename = item.filename
-        tag = item.tag
-
-        file_path = Path(item.filename).resolve()
-        partial_file_id = str(file_path.relative_to(self.project_dir)).replace(
-            "/", "--"
-        )
-
-        file_id = f"{partial_file_id}_{tag}"
-        filter_keys = tag.split("::") + [filename]
+        filter_keys = CargoResult.filter_keys_from_opts(item, self.filter_key_opts)
+        proc_id = "-".join(filter_keys).replace("/", ".")
 
         filtered_source_result = source_result.filter(filter_keys)
         target_items = set(filtered_source_result.res_data_lint)
 
-        logger.info(
-            "Lints to process:\n" + filtered_source_result.format_readable("file_count")
-        )
-
         prompt, tool_specs = self._get_prompt_and_tools_specs(
-            filename,
-            file_path,
+            item.filename,
             filter_keys,
         )
 
         mcp_config = self._build_mcp_config()
 
-        logger.info(f"Starting processing {filename} for {tag}")
+        logger.info(
+            f"Starting processing using filter keys: {filter_keys}\n"
+            f"Lints to process ({len(filtered_source_result.res_data_lint)}):\n"
+            f"{filtered_source_result.format_readable('file_count')}\n"
+        )
 
         st = time()
         response_str = "No response"
@@ -355,17 +347,16 @@ class Translate:
             took_time = time() - st
             logger.info(f"Took time: {took_time:.2f}s")
 
-            llm_out = self.llm_file_log_dir / f"llm_response_{file_id}.txt"
+            llm_out = self.llm_file_log_dir / f"llm_response-{proc_id}.txt"
             with llm_out.open("wt") as fp:
                 fp.write(f"{response_str}\n\n")
                 fp.write(f"Took time: {took_time:.2f}s\n")
                 logger.info(f"LLM response stored in {llm_out}")
 
-            status_json = self.status_logs_dir / f"status_{file_id}.json"
+            status_json = self.status_logs_dir / f"status-{proc_id}.json"
             status_dct, res_compile, res_clippy, res_tests = self._status_check(
                 status_json=status_json,
                 filter_keys=filter_keys,
-                tag=tag,
             )
 
             if not status_dct["success"]:
@@ -389,7 +380,7 @@ class Translate:
 
                 self.current_tests_result = res_tests
 
-            logger.info(f"Ending processing {filename} for {tag}\n")
+            logger.info(f"Ending processing using filter keys: {filter_keys}\n")
 
     def _format_items(self, items: set[CargoResultItemLint]) -> str:
         return CargoResult.from_merged(list(items)).format_readable("count")
@@ -512,6 +503,15 @@ def get_parser() -> ArgumentParser:
     )
 
     parser.add_argument(
+        "--filter_key_opts",
+        type=str,
+        nargs="*",
+        choices=get_args(FILTER_KEY_OPT),
+        default=list(get_args(FILTER_KEY_OPT)),
+        help="select and combine filter key options",
+    )
+
+    parser.add_argument(
         "--clippy_lint_to_group_json",
         type=Path,
         default=ClippyLintMap.LINT_TO_GROUP_FILE,
@@ -584,6 +584,7 @@ def main(args: Namespace | None = None):
         mcp_tools=mcp_tools,
         tool_timeout=tool_timeout,
         llm_timeout=llm_timeout,
+        filter_key_opts=args.filter_key_opts,
         lint_to_group_dct=lint_to_group_dct,
         release=release,
     ).run()

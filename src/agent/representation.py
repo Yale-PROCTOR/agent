@@ -20,6 +20,7 @@ def print_exit_on_error(res: ToolResult, error: str):
 
 
 FORMAT = Literal["base", "count", "file_base", "file_count"]
+FILTER_KEY_OPT = Literal["tool", "group", "lint", "filename"]
 
 
 class ToolResult(BaseModel):
@@ -109,6 +110,24 @@ class CargoResult(ToolResult):
 
         # be strict and disallow everything
         return not found_res_count_dct
+
+    @staticmethod
+    def filter_keys_from_opts(
+        item: CargoResultItemLint,
+        opts: list[FILTER_KEY_OPT],
+    ) -> list[str]:
+        tag_parts = item.tag.split("::")
+        assert len(tag_parts) == 3
+        filename = item.filename
+
+        opt2part = {
+            "tool": tag_parts[0],
+            "group": tag_parts[1],
+            "lint": tag_parts[2],
+            "filename": filename,
+        }
+
+        return [opt2part[opt] for opt in opts]
 
     def filter(
         self,
