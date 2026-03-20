@@ -76,6 +76,9 @@ class CargoResult(ToolResult):
 
         return CargoResult(res_data_lint=res_data_lint, res_data_ccc=res_data_ccc)
 
+    def is_error_tag(self, tag: str):
+        return tag.startswith(("rustc::error", "clippy::correctness"))
+
     def is_successful(self, initial_result: ToolResult | None = None) -> bool:
         found_res_count_dct = self.to_count_dct()
         if not found_res_count_dct:
@@ -95,8 +98,8 @@ class CargoResult(ToolResult):
                     logger.warning(f"unsuccessful: introduced new lint: {tag}")
                     return False
 
-                if tag.startswith("rustc::error"):
-                    logger.warning(f"unsuccessful: found rustc::error: {tag}")
+                if self.is_error_tag(tag):
+                    logger.warning(f"unsuccessful: found error tag: {tag}")
                     return False
 
                 if found_res_count_dct[tag] > initial_res_count_dct[tag]:
@@ -143,7 +146,7 @@ class CargoResult(ToolResult):
             filtered_items = []
             for item in self.res_data_lint:
                 # always add existing errors
-                if item.tag.startswith("rustc::error"):
+                if self.is_error_tag(item.tag):
                     filtered_items.append(item)
                     continue
 
