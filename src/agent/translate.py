@@ -7,7 +7,6 @@ from time import time
 from typing import get_args
 
 from openhands.tools.glob import GlobTool
-from openhands.tools.grep import GrepTool
 
 from agent.base_agent import BaseAgent
 from agent.clippy import CLIPPY_TOOLS, Clippy
@@ -15,6 +14,7 @@ from agent.clippy_lint_map import ClippyLintMap
 from agent.compile import COMPILE_TOOLS, Compile
 from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS, Git
+from agent.grep import GrepTool
 from agent.openai_agent import OpenAIAgent
 from agent.prompts import create_instructions_prompt
 from agent.representation import (
@@ -503,7 +503,7 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--llm_timeout",
         type=float,
-        default=150.0,
+        default=300.0,
         help="specify the timeout (sec) of an agent query",
     )
 

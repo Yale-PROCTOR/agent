@@ -10,12 +10,12 @@ from openhands.sdk import (
 )
 from openhands.sdk.event import Event
 from openhands.tools.glob import GlobTool
-from openhands.tools.grep import GrepTool
 
 from agent.clippy import CLIPPY_TOOLS
 from agent.compile import COMPILE_TOOLS
 from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS
+from agent.grep import GrepTool
 from agent.tests import TESTS_TOOLS
 from agent.utils import getLogger
 
