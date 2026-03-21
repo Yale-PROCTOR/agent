@@ -1097,8 +1097,6 @@ class CustomFileEditor:
                 f"Got: {lines[line_num]!r}",
             )
 
-        self._history_manager.add_history(path, old_file_text)
-
         new_str_lines = new_str.splitlines()
         doc_str_lines = []
 
@@ -1108,15 +1106,32 @@ class CustomFileEditor:
             if line.startswith("///"):
                 doc_str_lines.append(line)
 
+        if not doc_str_lines:
+            raise EditorToolParameterInvalidError(
+                "new_str",
+                "...",
+                "The provided doc string must contain at least one line starting "
+                "with `///`.",
+            )
+
+        self._history_manager.add_history(path, old_file_text)
+
+        # Calculate indentation from the function definition line
+        fn_line = lines[line_num]
+        indentation = fn_line[: len(fn_line) - len(fn_line.lstrip())]
+
+        # Apply indentation to doc lines
+        doc_str_lines = [f"{indentation}{line}" for line in doc_str_lines]
+
         # Walk backwards from the line above the fn to remove any existing doc
         # comment and skip over any #[...] attributes
         insert_at = line_num
         for line in lines[line_num - 1 :: -1]:
-            if line.startswith("///"):
+            if line.strip().startswith("///"):
                 line_idx = insert_at - 1
                 lines.pop(line_idx)
                 insert_at -= 1
-            elif line.startswith("#"):
+            elif line.strip().startswith("#"):
                 # attribute block sits between doc and fn — step over it
                 insert_at -= 1
             else:
@@ -1192,23 +1207,6 @@ class CustomFileEditor:
 
         # Process each function signature
         for fun_sig, doc_str in zip(fun_sigs, doc_strs, strict=True):
-            # Skip empty signatures
-            if not fun_sig:
-                warnings.append("Skipped empty `fun_sig`.")
-                continue
-
-            # Skip empty doc strings (after cleaning)
-            cleaned_lines = [
-                line.strip()
-                for line in doc_str.splitlines()
-                if line.strip().startswith("///")
-            ]
-            if not cleaned_lines:
-                warnings.append(
-                    f"Skipped `{fun_sig}` - no valid `///` lines in doc_str."
-                )
-                continue
-
             try:
                 # Call existing insert_fun_doc method
                 obs = self.insert_fun_doc(path, fun_sig, doc_str)

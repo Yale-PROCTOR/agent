@@ -110,33 +110,134 @@ class TestCustomFileEditor:
         assert "Line 1\nINSERTED\nLine 2" in content
 
     def test_insert_fun_doc(self, editor: CustomFileEditor, tmp_path: Path) -> None:
-        # Build a Rust-like file with pub fn foo() at line 6
-        rust_file = tmp_path / "foo.rs"
-        rust_file.write_text(
-            "// module doc\n"
-            "use std::fmt;\n"
-            "\n"
-            "struct Foo;\n"
-            "\n"
-            "pub fn foo() {\n"
-            "    // body\n"
-            "}\n"
-        )
+        file_path = tmp_path / "foo.rs"
+
+        original_content = """\
+// module doc
+use std::fmt;
+
+struct Foo;
+
+pub fn foo() {
+    // body
+}
+"""
+        file_path.write_text(original_content)
         executor = EditorInsertFunDocsExecutor(editor)
         obs = executor(
             EditorInsertFunDocsAction(
-                path=str(rust_file),
+                path=str(file_path),
                 fun_sigs=["pub fn foo()"],
                 doc_strs=["/// Does foo things."],
             )
         )
         is_err, _ = check(obs)
         assert not is_err
-        content = rust_file.read_text()
-        # Doc comment should appear before the fn line
-        fn_pos = content.index("pub fn foo()")
-        doc_pos = content.index("///")
-        assert doc_pos < fn_pos
+        content = file_path.read_text()
+
+        expected_content = """\
+// module doc
+use std::fmt;
+
+struct Foo;
+
+/// Does foo things.
+pub fn foo() {
+    // body
+}
+"""
+        assert content.strip() == expected_content.strip()
+
+    def test_insert_fun_docs_indentation(
+        self, editor: CustomFileEditor, tmp_path: Path
+    ) -> None:
+        # Create a file with an indented function
+        file_path = tmp_path / "src" / "lib.rs"
+        file_path.parent.mkdir(parents=True)
+
+        original_content = """
+struct MyStruct;
+
+impl MyStruct {
+    fn my_method(&self) {
+        println!("Hello");
+    }
+}
+"""
+        file_path.write_text(original_content)
+
+        doc_str = "/// This is a method doc.\n/// It has multiple lines."
+        fun_sig = "fn my_method("
+
+        # Call insert_fun_docs
+        executor = EditorInsertFunDocsExecutor(editor)
+        executor(
+            EditorInsertFunDocsAction(
+                path=str(file_path), fun_sigs=[fun_sig], doc_strs=[doc_str]
+            )
+        )
+
+        # Check the content
+        new_content = file_path.read_text()
+
+        expected_content = """
+struct MyStruct;
+
+impl MyStruct {
+    /// This is a method doc.
+    /// It has multiple lines.
+    fn my_method(&self) {
+        println!("Hello");
+    }
+}
+"""
+        assert new_content.strip() == expected_content.strip()
+
+    def test_insert_fun_docs_indentation_with_attributes(
+        self, editor: CustomFileEditor, tmp_path: Path
+    ) -> None:
+        # Create a file with an indented function and attributes
+        file_path = tmp_path / "src" / "lib.rs"
+        file_path.parent.mkdir(parents=True)
+
+        original_content = """
+struct MyStruct;
+
+impl MyStruct {
+    #[inline]
+    fn my_method(&self) {
+        println!("Hello");
+    }
+}
+"""
+        file_path.write_text(original_content)
+
+        doc_str = "/// This is a method doc."
+        fun_sig = "fn my_method("
+
+        # Call insert_fun_docs
+        executor = EditorInsertFunDocsExecutor(editor)
+        executor(
+            EditorInsertFunDocsAction(
+                path=str(file_path), fun_sigs=[fun_sig], doc_strs=[doc_str]
+            )
+        )
+
+        # Check the content
+        new_content = file_path.read_text()
+
+        expected_content = """
+struct MyStruct;
+
+impl MyStruct {
+    /// This is a method doc.
+    #[inline]
+    fn my_method(&self) {
+        println!("Hello");
+    }
+}
+"""
+        assert new_content.strip() == expected_content.strip()
 
     def test_insert_preserves_trailing_newline(
         self, editor: CustomFileEditor, tmp_path: Path
