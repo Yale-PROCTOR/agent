@@ -43,6 +43,7 @@ class Translate:
         filter_key_opts: list[FILTER_KEY_OPT],
         lint_to_group_dct: dict,
         release: bool,
+        disable_tests: bool,
     ):
         self.project_id = project_dir.as_posix()
         self.project_dir = project_dir.resolve()
@@ -55,13 +56,14 @@ class Translate:
         self.filter_key_opts = filter_key_opts
         self.lint_to_group_dct = lint_to_group_dct
         self.release = release
+        self.disable_tests = disable_tests
 
         self.llm_file_log_dir = res_dir / "llm_response_logs"
         self.status_logs_dir = res_dir / "status_logs"
 
         self.compile: Compile = Compile(release, tool_timeout)
         self.clippy: Clippy = Clippy(lint_to_group_dct, tool_timeout)
-        self.tests: Tests = Tests(tool_timeout)
+        self.tests: Tests = Tests(tool_timeout, disable_tests)
         self.git: Git = Git(project_dir)
 
         self.current_compile_result: CargoResult
@@ -159,6 +161,7 @@ class Translate:
             },
             TESTS_TOOLS: {
                 "timeout": self.tool_timeout,
+                "disable": self.disable_tests,
             },
             GIT_TOOLS: {
                 "project_dir": self.project_dir,
@@ -405,10 +408,14 @@ class Translate:
                 continue
 
             if not source_result or not source_result.res_data_lint:
+                logger.info("Empty source result or items")
                 continue
 
             if item in self.solved_items or item in self.unsolved_items:
+                logger.info(f"Item already solved or unsolved: {item}")
                 continue
+
+            self._process_item(item, source_result)
 
             logger.info(
                 f"Solved items ({len(self.solved_items)}):\n"
@@ -418,8 +425,6 @@ class Translate:
                 f"Unsolved items ({len(self.unsolved_items)}):\n"
                 f"{self._format_items(self.unsolved_items)}"
             )
-
-            self._process_item(item, source_result)
 
 
 def get_parser() -> ArgumentParser:
@@ -524,6 +529,12 @@ def get_parser() -> ArgumentParser:
         help="use --debug flag for compilation instead of --release",
     )
 
+    parser.add_argument(
+        "--disable_tests",
+        action="store_true",
+        help="disable tests if they are unavailable",
+    )
+
     return parser
 
 
@@ -587,6 +598,7 @@ def main(args: Namespace | None = None):
         filter_key_opts=args.filter_key_opts,
         lint_to_group_dct=lint_to_group_dct,
         release=release,
+        disable_tests=args.disable_tests,
     ).run()
 
     logger.info(f"Total time: {time() - st:.2f}s")
