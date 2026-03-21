@@ -29,6 +29,9 @@ jobs:
         with:
           components: "rust-analyzer"
 
+      - name: Install ripgrep
+        run: cargo install ripgrep
+
       - name: Lint check (ruff)
         run: uv run ruff check src evaluation tests
 
