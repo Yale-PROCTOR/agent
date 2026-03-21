@@ -32,7 +32,7 @@ class Apptainer:
     ROOT_DIR = Path(__file__).parent.parent.parent.resolve()
     APPTAINER_DIR = ROOT_DIR / "apptainer"
     APPTAINER_SIF = APPTAINER_DIR / "apptainer.sif"
-    APPTAINER_OVERLAY = APPTAINER_DIR / "apptainer_ext3.img"
+    APPTAINER_OVERLAY = APPTAINER_DIR / os.getenv("APP_IMG", "apptainer_ext3.img")
 
     _BINDS: list[Path] = [
         TMP_DIR,

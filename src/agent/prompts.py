@@ -41,27 +41,26 @@ Follow this execution plan to minimize tool calls:
      Always pair each `refresh_*` with its own matching `view_*` — never cross them.
      Note: clippy output already includes all rustc errors, so prefer it over
      `refresh_compile_lints` unless you need compiler-only output.
-   - Use the editor with `command: view` with a **narrow `view_range`** to read only
+   - Use the `editor_view` with a **narrow `view_range`** to read only
      the lines relevant to the fix. Do NOT load the entire file.
 
 2. **Cross-file Navigation and Code Understanding (LSP)**:
    *(Available only when rust-analyzer tools are listed in the tool usage notes below.)*
-   When available, prefer LSP tools over the editor with `command: view` for any lookup
+   When available, prefer LSP tools over the `editor_view` for any lookup
    that does not require surrounding context lines. If no LSP tools are listed,
-   use the editor with `command: view` for cross-file lookups.
+   use the `editor_view` for cross-file lookups.
 
 3. **Targeted Editing**:
-   - Apply changes using the editor tool with specific commands.
-    **DOC Comment Rule**: To add or replace function doc comments, call this tool with
-    `command: insert_fun_doc`. Do NOT use `command: str_replace` or `command: insert`
-    for this — `insert_fun_doc` automatically handles existing doc comments and `#[...]`
-    attributes without requiring a fragile exact-match string.
+   - Apply changes using the editor tools.
+    **DOC Comment Rule**: To add or replace function doc comments, use the
+    `editor_insert_fun_doc`, because it automatically handles existing doc
+    comments and function attributes without requiring a fragile exact-match string.
    - Batch multiple edits in a single message when you are confident in your plan.
    - Using `#[allow(clippy::*)]` attributes is **PROHIBITED** — resolve the underlying
      issue instead.
 
 4. **Inspection and Verification**:
-   - Do NOT use the editor with `command: view` to verify your edits.
+   - Do NOT use the `editor_view` to verify your edits.
    - Use `git_diff_unstaged` to inspect exactly what changes you have made.
    - Run `refresh_compile_lints` or `refresh_clippy_lints` only if you are unsure the
      fix is correct or it may introduce new errors. If you are confident, skip it —

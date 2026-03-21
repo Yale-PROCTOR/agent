@@ -224,11 +224,11 @@ class CargoResult(ToolResult):
 class TestsResultItem(BaseModel):
     __test__ = False
 
-    tests: int = -1
-    errors: int = -1
-    failures: int = -1
-    skipped: int = -1
-    successes: int = -1
+    tests: int = 0
+    errors: int = 0
+    failures: int = 0
+    skipped: int = 0
+    successes: int = 0
     incorrect_testcases: list[dict] | None = None
 
 
