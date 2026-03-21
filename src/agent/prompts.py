@@ -53,7 +53,7 @@ Follow this execution plan to minimize tool calls:
 3. **Targeted Editing**:
    - Apply changes using the editor tools.
     **DOC Comment Rule**: To add or replace function doc comments, use the
-    `editor_insert_fun_doc`, because it automatically handles existing doc
+    `editor_insert_fun_docs`, because it automatically handles existing doc
     comments and function attributes without requiring a fragile exact-match string.
    - Batch multiple edits in a single message when you are confident in your plan.
    - Using `#[allow(clippy::*)]` attributes is **PROHIBITED** — resolve the underlying
