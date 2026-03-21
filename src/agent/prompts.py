@@ -84,8 +84,12 @@ specific_tool_prompts = {
 
 def ensure_system_prompt_file() -> Path:
     PROMPT_DIR.mkdir(parents=True, exist_ok=True)
-    if not SYSTEM_PROMPT_FILE.exists():
+    if (
+        not SYSTEM_PROMPT_FILE.exists()
+        or SYSTEM_PROMPT_FILE.read_text() != SYSTEM_PROMPT
+    ):
         SYSTEM_PROMPT_FILE.write_text(SYSTEM_PROMPT)
+
     return SYSTEM_PROMPT_FILE
 
 
