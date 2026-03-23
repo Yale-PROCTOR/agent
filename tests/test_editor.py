@@ -249,7 +249,7 @@ class TestCustomFileEditorErrors:
         assert is_err
 
     def test_insert_line_zero(self, editor: CustomFileEditor, temp_file: Path) -> None:
-        # insert_line=0 is valid — inserts before line 1
+        # insert_line=0 is valid - inserts before line 1
         executor = EditorInsertExecutor(editor)
         obs = executor(
             EditorInsertAction(path=str(temp_file), insert_line=0, new_str="PREPENDED")

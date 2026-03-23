@@ -134,7 +134,7 @@ class Tests:
 _RUN_TESTS_DESCRIPTION = """\
 Run end-to-end tests on the current Rust project and return results and statistics.
 
-Use this tool at the start to detect any pre-existing failures — if failures are
+Use this tool at the start to detect any pre-existing failures - if failures are
 present before any changes, they are inherent to the project and do not need to
 be resolved.
 

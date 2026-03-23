@@ -1,7 +1,7 @@
 """
 The related rust project lives at tests/rust_fixture/:
-  src/shapes.rs  — defines Rectangle, area, perimeter
-  src/lib.rs     — has a broken import (use shapes::perimeterr;)
+  src/shapes.rs  - defines Rectangle, area, perimeter
+  src/lib.rs     - has a broken import (use shapes::perimeterr;)
                    that triggers E0432 because of the typo.
 """
 
@@ -51,7 +51,7 @@ async def session():
 
 async def test_get_diagnostics(session: RustAnalyzerSession) -> None:
     """
-    get_diagnostics — open lib.rs and confirm the response has the expected keys.
+    get_diagnostics - open lib.rs and confirm the response has the expected keys.
     """
     res = await session.get_diagnostics(_LIB_RS)
     assert "uri" in res, "Response must contain 'uri'"
@@ -61,7 +61,7 @@ async def test_get_diagnostics(session: RustAnalyzerSession) -> None:
 
 async def test_get_cached_diagnostics(session: RustAnalyzerSession) -> None:
     """
-    get_cached_diagnostics — after indexing, lib.rs has a broken import
+    get_cached_diagnostics - after indexing, lib.rs has a broken import
     (use shapes::perimeterr) so at least one E0432 error must be present.
     """
     res = await session.get_cached_diagnostics(_LIB_RS)
@@ -74,7 +74,7 @@ async def test_get_cached_diagnostics(session: RustAnalyzerSession) -> None:
         sev = {1: "error", 2: "warning", 3: "info", 4: "hint"}.get(
             d.get("severity"), "?"
         )
-        logger.info(f"  [{sev}] {d.get('code', '?')} — {d.get('message', '')}")
+        logger.info(f"  [{sev}] {d.get('code', '?')} - {d.get('message', '')}")
 
     assert errors, "Expected at least one error from the broken import"
     assert "E0432" in codes, (
@@ -84,7 +84,7 @@ async def test_get_cached_diagnostics(session: RustAnalyzerSession) -> None:
 
 async def test_get_document_symbols(session: RustAnalyzerSession) -> None:
     """
-    get_document_symbols — shapes.rs must expose Rectangle, area, perimeter.
+    get_document_symbols - shapes.rs must expose Rectangle, area, perimeter.
     """
     res = await session.get_document_symbols(_SHAPES_RS)
     symbols = res.get("result") or []
@@ -106,7 +106,7 @@ async def test_get_document_symbols(session: RustAnalyzerSession) -> None:
 
 async def test_get_definition(session: RustAnalyzerSession) -> None:
     """
-    get_definition — cursor on `Rectangle` at lib.rs line 5, char 13.
+    get_definition - cursor on `Rectangle` at lib.rs line 5, char 13.
     rust-analyzer should resolve it to its definition in shapes.rs.
 
     lib.rs line 5 (1-indexed):
@@ -129,7 +129,7 @@ async def test_get_definition(session: RustAnalyzerSession) -> None:
 
 async def test_get_hover(session: RustAnalyzerSession) -> None:
     """
-    get_hover — hover over `area` at shapes.rs line 8 (1-indexed), char 8.
+    get_hover - hover over `area` at shapes.rs line 8 (1-indexed), char 8.
 
     shapes.rs line 8 (1-indexed):
         pub fn area(rect: &Rectangle) -> f64 {
@@ -148,7 +148,7 @@ async def test_get_hover(session: RustAnalyzerSession) -> None:
 
 async def test_get_references(session: RustAnalyzerSession) -> None:
     """
-    get_references — find all references to `area` at shapes.rs line 8, char 8.
+    get_references - find all references to `area` at shapes.rs line 8, char 8.
     lib.rs calls it, so at least one reference must appear there.
 
     shapes.rs line 8 (1-indexed):
@@ -174,7 +174,7 @@ async def test_get_references(session: RustAnalyzerSession) -> None:
 
 async def test_get_type_definition(session: RustAnalyzerSession) -> None:
     """
-    get_type_definition — cursor on `rect` at lib.rs line 9, char 9.
+    get_type_definition - cursor on `rect` at lib.rs line 9, char 9.
     rust-analyzer should return the Rectangle struct location in shapes.rs.
 
     lib.rs line 9 (1-indexed):
@@ -197,7 +197,7 @@ async def test_get_type_definition(session: RustAnalyzerSession) -> None:
 
 async def test_get_implementations(session: RustAnalyzerSession) -> None:
     """
-    get_implementations — cursor on `Rectangle` at shapes.rs line 2, char 12.
+    get_implementations - cursor on `Rectangle` at shapes.rs line 2, char 12.
     The call must succeed; result may be empty (no impl blocks in the fixture).
 
     shapes.rs line 2 (1-indexed):
@@ -219,7 +219,7 @@ async def test_get_implementations(session: RustAnalyzerSession) -> None:
 
 async def test_workspace_symbol(session: RustAnalyzerSession) -> None:
     """
-    workspace_symbol — query 'area' and expect to find the `area` function.
+    workspace_symbol - query 'area' and expect to find the `area` function.
     """
     res = await session.workspace_symbol(query="area")
     symbols = res.get("result") or []
@@ -237,7 +237,7 @@ async def test_workspace_symbol(session: RustAnalyzerSession) -> None:
 
 async def test_get_code_actions(session: RustAnalyzerSession) -> None:
     """
-    get_code_actions — E0432 position in lib.rs (line 4, char 13).
+    get_code_actions - E0432 position in lib.rs (line 4, char 13).
     rust-analyzer should suggest a rename quickfix (perimeter exists).
 
     lib.rs line 4 (1-indexed):
@@ -257,7 +257,7 @@ async def test_get_code_actions(session: RustAnalyzerSession) -> None:
 
 async def test_apply_code_action(session: RustAnalyzerSession) -> None:
     """
-    apply_code_action — apply action 0 at the E0432 position in lib.rs, verify
+    apply_code_action - apply action 0 at the E0432 position in lib.rs, verify
     the file is written to disk, then restore lib.rs to keep the suite idempotent.
     """
     lib_path = Path(_LIB_RS)
@@ -290,7 +290,7 @@ async def test_apply_code_action(session: RustAnalyzerSession) -> None:
 
 async def test_get_signature_help(session: RustAnalyzerSession) -> None:
     """
-    get_signature_help — position cursor inside the area(&rect) call at
+    get_signature_help - position cursor inside the area(&rect) call at
     lib.rs line 13, char 10 (inside the argument list).
     rust-analyzer should return at least one signature mentioning 'area' or 'rect'.
 
@@ -321,7 +321,7 @@ async def test_get_signature_help(session: RustAnalyzerSession) -> None:
 
 async def test_get_inlay_hints(session: RustAnalyzerSession) -> None:
     """
-    get_inlay_hints — request hints for lib.rs lines 9–12 (the Rectangle { ... }
+    get_inlay_hints - request hints for lib.rs lines 9–12 (the Rectangle { ... }
     struct initialisation block inside unit_area).
     The call must not raise; verify the 'hints' key is present and is a list.
 
@@ -347,7 +347,7 @@ async def test_get_inlay_hints(session: RustAnalyzerSession) -> None:
 
 async def test_get_call_hierarchy(session: RustAnalyzerSession) -> None:
     """
-    get_call_hierarchy — call with direction='incoming' on area at
+    get_call_hierarchy - call with direction='incoming' on area at
     shapes.rs line 8, char 8.
     Verify that the calls list contains at least one entry whose from.name is
     'unit_area' (defined in lib.rs).

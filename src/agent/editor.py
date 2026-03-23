@@ -418,7 +418,7 @@ class EditorInsertFunDocAction(EditorAction):
     doc_str: str = Field(
         description=(
             "The doc comment to insert. "
-            "Must contain only `///` comment lines — do not include the function "
+            "Must contain only `///` comment lines - do not include the function "
             "signature or any other code. "
             "Example: `/// # Safety\\n/// This function requires ...`"
         ),
@@ -556,7 +556,7 @@ _TOOL_INFO: dict[
             "The tool locates the matching line and automatically finds the correct "
             "insertion point before any `#[...]` attributes.\n"
             "* Use this instead of `editor_str_replace` or `editor_insert` for "
-            "doc comments — it handles existing doc comments and attributes "
+            "doc comments - it handles existing doc comments and attributes "
             "without requiring a fragile exact-match string.\n"
             "* State is persistent across tool calls and discussions with the user."
         ),
@@ -592,7 +592,7 @@ EDITOR_TOOLS_PROMPT = """\
 
 - Use `editor_str_replace` for all text edits. Prefer sending all edits to the
   same file in a single message with multiple tool calls.
-- To add or replace function doc comments, use `editor_insert_fun_doc` — do NOT
+- To add or replace function doc comments, use `editor_insert_fun_doc` - do NOT
   use `editor_str_replace` or `editor_insert` for this. Provide `fun_sig` as a
   substring of the `fn ...` line (e.g. `pub fn foo(` or `pub unsafe fn bar`);
   the tool locates the function automatically and handles existing doc comments
@@ -1097,7 +1097,7 @@ class CustomFileEditor:
         new_str_lines = new_str.splitlines()
         doc_str_lines = []
 
-        # Clean provided doc string — keep only `///` lines
+        # Clean provided doc string - keep only `///` lines
         for line in new_str_lines:
             line = line.strip()
             if line.startswith("///"):
@@ -1112,7 +1112,7 @@ class CustomFileEditor:
                 lines.pop(line_idx)
                 insert_at -= 1
             elif line.startswith("#"):
-                # attribute block sits between doc and fn — step over it
+                # attribute block sits between doc and fn - step over it
                 insert_at -= 1
             else:
                 break
