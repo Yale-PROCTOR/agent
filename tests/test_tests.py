@@ -240,8 +240,8 @@ def test_RunTestsTool_call(
     assert not observation.is_error
     assert observation.error == ""
 
-    expected_res = observation.result.format_readable()
-    expected_err = ""
+    expected_res = observation.result.format_readable() + "\n"
+    expected_err = "\n"
     llm_content = observation.to_llm_content
     assert len(llm_content) == 2
     assert llm_content[0].text == expected_res

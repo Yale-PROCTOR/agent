@@ -244,7 +244,7 @@ Use this tool to check for remaining lints and compilation errors. By default,
 clippy uses the Rust compiler to compile the project, which means rustc errors
 are included in the output as well.
 
-Note: To view any item from this output — including rustc errors — always use
+Note: To view any item from this output - including rustc errors - always use
 `view_clippy_lints`, never `view_compile_lints`. `view_compile_lints` only shows
 state from `refresh_compile_lints`.
 
@@ -272,11 +272,17 @@ class RefreshClippyLintsObservation(Observation):
         default="",
     )
 
+    hint: str = Field(
+        description="hint to display for further actions",
+        default="If there are lints, view their details using `view_clippy_lints`",
+    )
+
     @property
     def to_llm_content(self) -> Sequence[TextContent]:
         return [
-            TextContent(text=self.result.format_readable(format="file_count")),
-            TextContent(text=self.error),
+            TextContent(text=self.result.format_readable(format="file_count") + "\n"),
+            TextContent(text=self.error + "\n"),
+            TextContent(text=self.hint + "\n"),
         ]
 
 
@@ -336,8 +342,8 @@ class ViewClippyLintsObservation(Observation):
     @property
     def to_llm_content(self) -> Sequence[TextContent]:
         return [
-            TextContent(text=self.result.format_readable(format="file_base")),
-            TextContent(text=self.error),
+            TextContent(text=self.result.format_readable(format="file_base") + "\n"),
+            TextContent(text=self.error + "\n"),
         ]
 
 

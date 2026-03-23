@@ -175,8 +175,8 @@ class RunTestsObservation(Observation):
     @property
     def to_llm_content(self) -> Sequence[TextContent]:
         return [
-            TextContent(text=self.result.format_readable()),
-            TextContent(text=self.error),
+            TextContent(text=self.result.format_readable() + "\n"),
+            TextContent(text=self.error + "\n"),
         ]
 
 
