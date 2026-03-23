@@ -216,17 +216,14 @@ class GrepTool(ToolDefinition[GrepAction, GrepObservation]):
         if not working_dir.is_dir():
             raise ValueError(f"working_dir '{working_dir}' is not a valid directory")
 
-        # Initialize the executor
-        executor = CustomGrepExecutor(working_dir=str(working_dir))
+        executor = CustomGrepExecutor(working_dir=working_dir.as_posix())
 
-        # Add working directory information to the tool description
         enhanced_description = (
             f"{TOOL_DESCRIPTION}\n\n"
             f"Your current working directory is: {working_dir}\n"
             f"When searching for content, searches are performed in this directory."
         )
 
-        # Initialize the parent ToolDefinition with the executor
         return [
             cls(
                 description=enhanced_description,

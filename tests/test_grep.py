@@ -16,7 +16,6 @@ def test_grep_content_format(tmp_path, use_ripgrep):
     file2.write_text("hello inside subdir", encoding="utf-8")
 
     executor = CustomGrepExecutor(working_dir=str(tmp_path))
-    # Force the executor to use the specific implementation
     executor._ripgrep_available = use_ripgrep
 
     action = GrepAction(pattern="hello")
@@ -24,14 +23,14 @@ def test_grep_content_format(tmp_path, use_ripgrep):
 
     content = observation.content[0]
     assert isinstance(content, TextContent)
-    output_text = content.text
+    content_text = content.text
 
     # Assert relative paths
-    assert "file1.txt:1:hello world" in output_text
-    assert "file1.txt:3:hello again" in output_text
-    assert "subdir/file2.txt:1:hello inside subdir" in output_text
+    assert "file1.txt:1:hello world" in content_text
+    assert "file1.txt:3:hello again" in content_text
+    assert "subdir/file2.txt:1:hello inside subdir" in content_text
     # Ensure absolute paths are NOT present
-    assert str(file1) not in output_text
+    assert str(file1) not in content_text
 
 
 @pytest.mark.parametrize("use_ripgrep", [True, False])
@@ -43,7 +42,6 @@ def test_grep_include_filter(tmp_path, use_ripgrep):
     file2.write_text("hello world", encoding="utf-8")
 
     executor = CustomGrepExecutor(working_dir=str(tmp_path))
-    # Force the executor to use the specific implementation
     executor._ripgrep_available = use_ripgrep
 
     action = GrepAction(pattern="hello", include="*.py")
@@ -51,8 +49,8 @@ def test_grep_include_filter(tmp_path, use_ripgrep):
 
     content = observation.content[0]
     assert isinstance(content, TextContent)
-    output_text = content.text
+    content_text = content.text
 
     # Assert relative paths
-    assert "file1.py:1:def hello(): pass" in output_text
-    assert "file2.txt" not in output_text
+    assert "file1.py:1:def hello(): pass" in content_text
+    assert "file2.txt" not in content_text
