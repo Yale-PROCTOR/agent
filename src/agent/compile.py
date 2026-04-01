@@ -189,11 +189,17 @@ class RefreshCompileLintsObservation(Observation):
         default="",
     )
 
+    hint: str = Field(
+        description="hint to display for further actions",
+        default="If there are lints, view their details using `view_compile_lints`",
+    )
+
     @property
     def to_llm_content(self) -> Sequence[TextContent]:
         return [
-            TextContent(text=self.result.format_readable(format="file_count")),
-            TextContent(text=self.error),
+            TextContent(text=self.result.format_readable(format="file_count") + "\n"),
+            TextContent(text=self.error + "\n"),
+            TextContent(text=self.hint + "\n"),
         ]
 
 
@@ -255,8 +261,8 @@ class ViewCompileLintsObservation(Observation):
     @property
     def to_llm_content(self) -> Sequence[TextContent]:
         return [
-            TextContent(text=self.result.format_readable(format="file_base")),
-            TextContent(text=self.error),
+            TextContent(text=self.result.format_readable(format="file_base") + "\n"),
+            TextContent(text=self.error + "\n"),
         ]
 
 

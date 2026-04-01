@@ -175,13 +175,14 @@ def test_RefreshCompileLintsTool_call(
     assert observation.error == ""
     assert not observation.is_error
 
-    expected_res = filtered_res.format_readable(format="file_count")
-    expected_err = ""
+    expected_res = filtered_res.format_readable(format="file_count") + "\n"
+    expected_err = "\n"
 
     llm_content = observation.to_llm_content
-    assert len(llm_content) == 2
+    assert len(llm_content) == 3
     assert llm_content[0].text == expected_res
     assert llm_content[1].text == expected_err
+    assert isinstance(llm_content[2].text, str)
 
 
 def test_ViewCompileLintsTool_call_before_refresh():
@@ -230,8 +231,8 @@ def test_ViewCompileLintsTool_call_after_refresh(
     # structured field
     assert observation.result.res_data_lint == filtered_res.res_data_lint
 
-    expected_res = filtered_res.format_readable(format="file_base")
-    expected_err = ""
+    expected_res = filtered_res.format_readable(format="file_base") + "\n"
+    expected_err = "\n"
 
     llm_content = observation.to_llm_content
     assert len(llm_content) == 2
