@@ -9,12 +9,12 @@ from openhands.sdk import (
     ConversationStats,
 )
 from openhands.sdk.event import Event
-from openhands.tools.glob import GlobTool
 
 from agent.clippy import CLIPPY_TOOLS
 from agent.compile import COMPILE_TOOLS
 from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS
+from agent.glob import GlobTool
 from agent.grep import GrepTool
 from agent.tests import TESTS_TOOLS
 from agent.utils import getLogger
