@@ -9,8 +9,8 @@ APPTAINER_SIF_LINK="${SCRIPT_DIR}/apptainer.sif"
 APPTAINER_OVERLAY_LINK="${SCRIPT_DIR}/apptainer_ext3.img"
 RUN_APPTAINER_SH_LINK="${SCRIPT_DIR}/run_apptainer.sh"
 
-CONTAINER_REPO="git@github.com:Yale-PROCTOR/tractor-crat-dockerfile.git"
-CONTAINER_REPO_DIR="$(pwd -P)/tractor-crat-dockerfile"
+CONTAINER_REPO="git@github.com:Yale-PROCTOR/proctor.git"
+CONTAINER_REPO_DIR="$(pwd -P)/proctor"
 
 TEST_CORPUS="${CONTAINER_REPO_DIR}/Test-Corpus"
 TEST_CORPUS_CUSTOM="${CONTAINER_REPO_DIR}/Test-Corpus-Custom"
