@@ -191,7 +191,7 @@ class CargoResult(ToolResult):
 
     def sort_by_file(self) -> CargoResult:
         """Sorts in-place the underlying lint results"""
-        self.res_data_lint = sorted(self.res_data_lint, key=lambda x: x.filename)
+        self.res_data_lint.sort(key=lambda x: x.filename)
         return self
 
     def format_raw(self) -> str:

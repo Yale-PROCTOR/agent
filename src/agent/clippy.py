@@ -394,7 +394,7 @@ class ClippyExecutor(ToolExecutor):
         raise TypeError(msg)
 
     def _refresh(self) -> RefreshClippyLintsObservation:
-        result, error = self.clippy.run_clippy()
+        result, error = self.clippy.run_clippy(fix=True)
         self.filtered_result = result.filter(self.filter_keys)
 
         return RefreshClippyLintsObservation(

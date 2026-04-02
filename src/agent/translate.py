@@ -63,7 +63,7 @@ class Translate:
         self.compile: Compile = Compile(release, tool_timeout)
         self.clippy: Clippy = Clippy(lint_to_group_dct, tool_timeout)
         self.tests: Tests = Tests(tool_timeout, disable_tests)
-        self.git: Git = Git(project_dir)
+        self.git: Git
 
         self.current_compile_result: CargoResult
         self.current_clippy_result: CargoResult
@@ -122,6 +122,9 @@ class Translate:
 
         self.compile_queue = self.current_compile_result.to_queue()
         self.clippy_queue = self.current_clippy_result.to_queue()
+
+        # create the git repo now after possible automatic fixes
+        self.git = Git(self.project_dir)
 
         return True
 
@@ -265,7 +268,7 @@ class Translate:
             self.current_compile_result,
         )
 
-        res_clippy, err = self.clippy.run_clippy()
+        res_clippy, err = self.clippy.run_clippy(fix=True)
         check_and_update(
             status_dct,
             res_clippy,
