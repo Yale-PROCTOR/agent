@@ -169,60 +169,84 @@ class Clippy:
     ) -> tuple[CargoResult, str]:
         """
         Runs clippy in the current directory, which needs to be a Rust project.
+        Note that due to certain limitations, enabling `fix` results in
+          first running `cargo clippy --fix` and then `cargo clippy`.
 
-        Returns a tuple of a ClippyResultBase and an error message.
-        The internal list is of the format:
-        [
-            {"tag": "rustc::level::code", "filename": filename, "rendered": rendered},
-            ...
-            {"tag": "clippy::group::lint", "filename": filename, "rendered": rendered},
-            ...
-            {"tag": "ccc::::", "<complexity_num>": count}
-        ]
+        Returns a tuple of a CargoResult and an error message.
         """
 
         lint_to_group_dct = lint_to_group_dct or self.lint_to_group_dct
         timeout = timeout or self.timeout
 
-        clippy_lint_args = [
-            ("-D", "correctness"),
-            ("-W", "suspicious"),
-            ("-W", "complexity"),
-            ("-W", "perf"),
-            ("-W", "style"),
-        ]
-
-        if ccc_counts:
-            clippy_lint_args.append(("-W", "cognitive_complexity"))
-
-        args = [
+        args_common = [
             "cargo",
             "clippy",
             "--message-format",
             "json",
             "--workspace",
             "--all-targets",
-            *(["--fix", "--allow-no-vcs", "--allow-dirty"] if fix else []),
-            "--",
-            "-A",
-            "clippy::all",
         ]
-        for flag, name in clippy_lint_args:
-            args.extend([flag, f"clippy::{name}"])
+
+        # fmt: off
+        lint_args = [
+            "-A", "clippy::all",
+            "-D", "clippy::correctness",
+            "-W", "clippy::suspicious",
+            "-W", "clippy::complexity",
+            "-W", "clippy::perf",
+            "-W", "clippy::style",
+        ]
+        # fmt: on
+
+        if ccc_counts:
+            lint_args.extend(["-W", "clippy::cognitive_complexity"])
+
+        # create clippy fix pass (if enabled)
+        args_fix = [
+            *args_common,
+            "--fix",
+            "--allow-no-vcs",
+            "--allow-dirty",
+            "--",
+            *lint_args,
+        ]
+
+        # create clippy check pass (always)
+        args_check = [
+            *args_common,
+            "--",
+            *lint_args,
+        ]
 
         try:
-            res = subprocess.run(
-                args,
+            if fix:
+                logger.info("Using clippy --fix")
+
+                res_fix = subprocess.run(
+                    args_fix,
+                    timeout=timeout,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                if dump_cargo_logs:
+                    logger.info(f"Dumping clippy fix logs to {dump_cargo_logs}")
+                    with dump_cargo_logs.open("a") as fp:
+                        fp.write(res_fix.stdout)
+
+            res_check = subprocess.run(
+                args_check,
                 timeout=timeout,
                 check=True,
                 capture_output=True,
                 text=True,
             )
             if dump_cargo_logs:
-                logger.info(f"Dumping cargo logs to {dump_cargo_logs}")
-                dump_cargo_logs.write_text(res.stdout)
+                logger.info(f"Dumping clippy logs to {dump_cargo_logs}")
+                with dump_cargo_logs.open("a") as fp:
+                    fp.write(res_check.stdout)
 
-            res_base = self._collect_lints(res.stdout, lint_to_group_dct)
+            res_base = self._collect_lints(res_check.stdout, lint_to_group_dct)
             error = ""
 
         except subprocess.CalledProcessError as e:
@@ -399,7 +423,7 @@ class ClippyExecutor(ToolExecutor):
         raise TypeError(msg)
 
     def _refresh(self) -> RefreshClippyLintsObservation:
-        result, error = self.clippy.run_clippy(fix=True)
+        result, error = self.clippy.run_clippy()
         self.filtered_result = result.filter(self.filter_keys)
 
         return RefreshClippyLintsObservation(
