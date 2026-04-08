@@ -50,6 +50,7 @@ class CargoResultItem(BaseModel):
 class CargoResultItemLint(CargoResultItem):
     filename: str
     rendered: str
+    machine_applicable: bool
 
 
 class CargoResultItemCCC(CargoResultItem):
@@ -113,6 +114,9 @@ class CargoResult(ToolResult):
 
         # be strict and disallow everything
         return not found_res_count_dct
+
+    def has_machine_applicable_lint(self) -> bool:
+        return any(item.machine_applicable for item in self.res_data_lint)
 
     @staticmethod
     def filter_keys_from_opts(
