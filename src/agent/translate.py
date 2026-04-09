@@ -56,6 +56,7 @@ class Translate:
         self.lint_to_group_dct = lint_to_group_dct
         self.release = release
         self.disable_tests = disable_tests
+        self.mappl_clippy_calls = 0
 
         self.llm_file_log_dir = res_dir / "llm_response_logs"
         self.status_logs_dir = res_dir / "status_logs"
@@ -219,19 +220,18 @@ class Translate:
         self,
         status_json: Path,
         filter_keys: list[str],
+        use_clippy_fix: bool,
     ) -> tuple[dict, CargoResult, CargoResult, TestsResult]:
-        def check_and_update(
-            status_dct: dict,
+        def check(
+            kind: str,
+            filter_keys: list[str],
+            initial_result: ToolResult | None,
             res_common: ToolResult,
             err: str,
-            kind: str,
-            key: str,
-            filter_keys: list[str],
-            initial_result: ToolResult | None = None,
-        ):
+        ) -> bool:
             if err:
                 logger.critical(f"Error during final {kind}: {err}")
-                return
+                return False
 
             res_common = res_common.filter(filter_keys)
             logger.info(f"{kind}:\n{res_common.format_readable('file_count')}")
@@ -239,11 +239,11 @@ class Translate:
             if initial_result:
                 initial_result = initial_result.filter(filter_keys)
 
-            if not res_common.is_successful(initial_result):
-                logger.warning(f"Unsuccessful final {kind}")
-            else:
-                logger.info(f"Successful final {kind}")
-                status_dct[key] = True
+            is_success = res_common.is_successful(initial_result)
+            status_str = "Successful" if is_success else "Unsuccessful"
+
+            logger.info(f"{status_str} final {kind}")
+            return is_success
 
         success_statuses = [
             "compile_lints_success",
@@ -253,41 +253,34 @@ class Translate:
 
         status_dct = {
             "model_id": self.agent.model_id,
-            **dict.fromkeys(success_statuses, False),
             "success": False,
         }
 
         res_compile, err = self.compile.run_compile()
-        check_and_update(
-            status_dct,
-            res_compile,
-            err,
-            "compile",
-            "compile_lints_success",
-            filter_keys,
-            self.current_compile_result,
+        status_dct["compile_lints_success"] = check(
+            kind="compile",
+            filter_keys=filter_keys,
+            initial_result=self.current_compile_result,
+            res_common=res_compile,
+            err=err,
         )
 
-        res_clippy, err = self.clippy.run_clippy(fix=True)
-        check_and_update(
-            status_dct,
-            res_clippy,
-            err,
-            "clippy",
-            "clippy_lints_success",
-            filter_keys,
-            self.current_clippy_result,
+        res_clippy, err = self.clippy.run_clippy(fix=use_clippy_fix)
+        status_dct["clippy_lints_success"] = check(
+            kind="clippy",
+            filter_keys=filter_keys,
+            initial_result=self.current_clippy_result,
+            res_common=res_clippy,
+            err=err,
         )
 
         res_tests, err = self.tests.run_tests()
-        check_and_update(
-            status_dct,
-            res_tests,
-            err,
-            "tests",
-            "tests_success",
-            [],
-            self.current_tests_result,
+        status_dct["tests_success"] = check(
+            kind="tests",
+            filter_keys=[],
+            initial_result=self.current_tests_result,
+            res_common=res_tests,
+            err=err,
         )
 
         success = all(status_dct[val] for val in success_statuses)
@@ -304,6 +297,42 @@ class Translate:
 
         logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
         return status_dct, res_compile, res_clippy, res_tests
+
+    def _post_check_and_update(
+        self,
+        target_items: set[CargoResultItemLint],
+        status_json: Path,
+        filter_keys: list[str],
+        use_clippy_fix: bool,
+    ):
+        status_dct, res_compile, res_clippy, res_tests = self._status_check(
+            status_json=status_json,
+            filter_keys=filter_keys,
+            use_clippy_fix=use_clippy_fix,
+        )
+
+        if not status_dct["success"]:
+            self.unsolved_items.update(target_items)
+        else:
+            new_result_data = set(res_compile.res_data_lint).union(
+                res_clippy.res_data_lint
+            )
+
+            solved = target_items - new_result_data
+            self.solved_items.update(solved)
+
+            unsolved = target_items.intersection(new_result_data)
+            self.unsolved_items.update(unsolved)
+
+            self.current_compile_result = res_compile
+            self.compile_queue = res_compile.to_queue()
+
+            self.current_clippy_result = res_clippy
+            self.clippy_queue = res_clippy.to_queue()
+
+            self.current_tests_result = res_tests
+
+            logger.info(f"Ending processing using filter keys: {filter_keys}\n")
 
     def _process_item(
         self,
@@ -359,33 +388,30 @@ class Translate:
                 logger.info(f"LLM response stored in {llm_out}")
 
             status_json = self.status_logs_dir / f"status-{proc_id}.json"
-            status_dct, res_compile, res_clippy, res_tests = self._status_check(
+            self._post_check_and_update(
+                target_items=target_items,
                 status_json=status_json,
                 filter_keys=filter_keys,
+                use_clippy_fix=False,
             )
 
-            if not status_dct["success"]:
-                self.unsolved_items.update(target_items)
-            else:
-                new_result_data = set(res_compile.res_data_lint).union(
-                    res_clippy.res_data_lint
-                )
+    def _process_machine_applicable_items(self, source_result: CargoResult):
+        self.mappl_clippy_calls += 1
+        logger.info(f"#{self.mappl_clippy_calls} Processing machine_applicable items")
 
-                solved = target_items - new_result_data
-                self.solved_items.update(solved)
+        filter_keys = ["machine_applicable"]
+        filtered_source_result = source_result.filter(filter_keys)
+        target_items = set(filtered_source_result.res_data_lint)
 
-                unsolved = target_items.intersection(new_result_data)
-                self.unsolved_items.update(unsolved)
-
-                self.current_compile_result = res_compile
-                self.compile_queue = res_compile.to_queue()
-
-                self.current_clippy_result = res_clippy
-                self.clippy_queue = res_clippy.to_queue()
-
-                self.current_tests_result = res_tests
-
-            logger.info(f"Ending processing using filter keys: {filter_keys}\n")
+        status_json = (
+            self.status_logs_dir / f"status-mappl-{self.mappl_clippy_calls}.json"
+        )
+        self._post_check_and_update(
+            target_items=target_items,
+            status_json=status_json,
+            filter_keys=filter_keys,
+            use_clippy_fix=True,
+        )
 
     def _format_items(self, items: set[CargoResultItemLint]) -> str:
         return CargoResult.from_merged(list(items)).format_readable("count")
@@ -398,12 +424,12 @@ class Translate:
         logger.info(f"Starting {self.project_id}")
 
         while not self.compile_queue.empty() or not self.clippy_queue.empty():
-            if not self.clippy_queue.empty():
-                item = self.clippy_queue.get()
-                source_result = self.current_clippy_result
-            else:
+            if not self.compile_queue.empty():
                 item = self.compile_queue.get()
                 source_result = self.current_compile_result
+            else:
+                item = self.clippy_queue.get()
+                source_result = self.current_clippy_result
 
             if not isinstance(item, CargoResultItemLint):
                 logger.warning(f"Provided non CargoResultItemLint item: {item}")
@@ -417,7 +443,10 @@ class Translate:
                 logger.info(f"Item already solved or unsolved: {item}")
                 continue
 
-            self._process_item(item, source_result)
+            if item.machine_applicable:
+                self._process_machine_applicable_items(source_result)
+            else:
+                self._process_item(item, source_result)
 
             logger.info(
                 f"Solved items ({len(self.solved_items)}):\n"
@@ -514,7 +543,7 @@ def get_parser() -> ArgumentParser:
         type=str,
         nargs="*",
         choices=get_args(FILTER_KEY_OPT),
-        default=list(get_args(FILTER_KEY_OPT)),
+        default=["tool", "group", "lint", "filename"],
         help="select and combine filter key options",
     )
 
