@@ -20,7 +20,7 @@ def print_exit_on_error(res: ToolResult, error: str):
 
 
 FORMAT = Literal["base", "count", "file_base", "file_count"]
-FILTER_KEY_OPT = Literal["tool", "group", "lint", "filename"]
+FILTER_KEY_OPT = Literal["tool", "group", "lint", "filename", "machine_applicable"]
 
 
 class ToolResult(BaseModel):
@@ -50,6 +50,12 @@ class CargoResultItem(BaseModel):
 class CargoResultItemLint(CargoResultItem):
     filename: str
     rendered: str
+    machine_applicable: bool
+
+    def __str__(self) -> str:
+        tag_brackets = "".join([f"[{p}]" for p in self.tag.split("::")])
+        mappl_bracket = "[machine_applicable]" if self.machine_applicable else ""
+        return f"{mappl_bracket}[{self.filename}]{tag_brackets}\n{self.rendered}"
 
 
 class CargoResultItemCCC(CargoResultItem):
@@ -114,6 +120,9 @@ class CargoResult(ToolResult):
         # be strict and disallow everything
         return not found_res_count_dct
 
+    def has_machine_applicable_lint(self) -> bool:
+        return any(item.machine_applicable for item in self.res_data_lint)
+
     @staticmethod
     def filter_keys_from_opts(
         item: CargoResultItemLint,
@@ -122,6 +131,7 @@ class CargoResult(ToolResult):
         tag_parts = item.tag.split("::")
         assert len(tag_parts) == 3
         filename = item.filename
+        mappl = item.machine_applicable
 
         opt2part = {
             "tool": tag_parts[0],
@@ -129,6 +139,9 @@ class CargoResult(ToolResult):
             "lint": tag_parts[2],
             "filename": filename,
         }
+
+        if mappl:
+            opt2part["machine_applicable"] = "machine_applicable"
 
         return [opt2part[opt] for opt in opts]
 
@@ -152,7 +165,10 @@ class CargoResult(ToolResult):
 
                 tag_parts = item.tag.split("::")
                 filename = item.filename
-                searchable = set(tag_parts + [filename])
+
+                searchable = {*tag_parts, filename}
+                if item.machine_applicable:
+                    searchable.add("machine_applicable")
 
                 if all(k in searchable for k in keys):
                     filtered_items.append(item)
@@ -191,7 +207,7 @@ class CargoResult(ToolResult):
 
     def sort_by_file(self) -> CargoResult:
         """Sorts in-place the underlying lint results"""
-        self.res_data_lint = sorted(self.res_data_lint, key=lambda x: x.filename)
+        self.res_data_lint.sort(key=lambda x: x.filename)
         return self
 
     def format_raw(self) -> str:
@@ -212,9 +228,7 @@ class CargoResult(ToolResult):
 
             res = ""
             for idx, item in enumerate(ret_items, 1):
-                tag_brackets = "".join([f"[{p}]" for p in item.tag.split("::")])
-                header = f"[{item.filename}]{tag_brackets}"
-                res += f"{idx}) {header}\n{item.rendered}\n\n"
+                res += f"{idx}) {item}\n\n"
 
             return res
 

@@ -169,9 +169,15 @@ def make_tests_dct():
 
 class TestModels:
     def test_hashable_CargoResultItemLint(self):
-        c1 = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
-        c1_other = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
-        c2 = CargoResultItemLint(tag="tag2", filename="f2", rendered="r2")
+        c1 = CargoResultItemLint(
+            tag="tag1", filename="f1", rendered="r1", machine_applicable=False
+        )
+        c1_other = CargoResultItemLint(
+            tag="tag1", filename="f1", rendered="r1", machine_applicable=False
+        )
+        c2 = CargoResultItemLint(
+            tag="tag2", filename="f2", rendered="r2", machine_applicable=False
+        )
 
         assert hash(c1) == hash(c1_other)
         assert hash(c1) != hash(c2)
@@ -179,9 +185,15 @@ class TestModels:
     def test_set_of_CargoResultItemLint(self):
         item_set: set[CargoResultItemLint] = set()
 
-        c1 = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
-        c1_other = CargoResultItemLint(tag="tag1", filename="f1", rendered="r1")
-        c2 = CargoResultItemLint(tag="tag2", filename="f2", rendered="r2")
+        c1 = CargoResultItemLint(
+            tag="tag1", filename="f1", rendered="r1", machine_applicable=False
+        )
+        c1_other = CargoResultItemLint(
+            tag="tag1", filename="f1", rendered="r1", machine_applicable=False
+        )
+        c2 = CargoResultItemLint(
+            tag="tag2", filename="f2", rendered="r2", machine_applicable=False
+        )
 
         item_set.add(c1)
         item_set.add(c2)

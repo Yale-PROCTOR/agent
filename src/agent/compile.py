@@ -50,6 +50,10 @@ class Compile:
             if not line.startswith("{"):
                 continue
 
+            machine_applicable = (
+                '"suggestion_applicability":"MachineApplicable"' in line
+            )
+
             dct = json.loads(line)
 
             if dct["reason"] != "compiler-message":
@@ -87,6 +91,7 @@ class Compile:
                 tag=tag,
                 filename=filename,
                 rendered=processed_rendered,
+                machine_applicable=machine_applicable,
             )
 
             if item not in seen_items:

@@ -55,6 +55,7 @@ def get_parsed_row():
             tag=tag,
             filename=filename,
             rendered=f"--> {filename}:17:42\ncontent",
+            machine_applicable=False,
         )
 
     return _get_parsed_row
@@ -69,6 +70,7 @@ def make_rustc_warning(
         tag=f"rustc::warning::warning_{warning_idx}",
         filename=f"file_{file_idx}",
         rendered=rendered,
+        machine_applicable=False,
     )
 
 
@@ -81,6 +83,7 @@ def make_rustc_error(
         tag=f"rustc::error::error_{error_idx}",
         filename=f"file_{file_idx}",
         rendered=rendered,
+        machine_applicable=False,
     )
 
 
@@ -94,4 +97,5 @@ def make_clippy_lint(
         tag=f"clippy::group_{group_idx}::lint_g{group_idx}_{lint_idx}",
         filename=f"file_{file_idx}",
         rendered=rendered,
+        machine_applicable=False,
     )

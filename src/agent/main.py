@@ -50,7 +50,7 @@ class Apptainer:
     ]
 
     def __init__(self):
-        self.instance_name = f"agent_{int(time.time())}"
+        self.instance_name = f"agent_{time.time_ns()}"
 
     def start(self, common_bench_dir: Path):
         bind_args = []
@@ -143,7 +143,7 @@ class InferenceEngine:
 
         log_dir = Path(f"{name}_logs")
         log_dir.mkdir(exist_ok=True)
-        log_path = log_dir / f"{name}_{int(time.time())}.log"
+        log_path = log_dir / f"{name}_{time.time_ns()}.log"
         log_fp = log_path.open("w")
 
         if port is None:
