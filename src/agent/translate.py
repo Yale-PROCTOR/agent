@@ -306,18 +306,19 @@ class Translate:
         status_json: Path,
         filter_keys: list[str],
         use_clippy_fix: bool,
-    ):
+    ) -> bool:
         status_dct, res_compile, res_clippy, res_tests = self._status_check(
             status_json=status_json,
             filter_keys=filter_keys,
             use_clippy_fix=use_clippy_fix,
         )
 
+        success = status_dct["success"]
         new_result_data = set(res_compile.res_data_lint).union(res_clippy.res_data_lint)
 
         solved = set()
         unsolved = target_items
-        if status_dct["success"]:
+        if success:
             solved = target_items - new_result_data
             unsolved = target_items.intersection(new_result_data)
 
@@ -340,12 +341,13 @@ class Translate:
             self.current_tests_result = res_tests
 
         logger.info(f"Ending processing using filter keys: {filter_keys}\n")
+        return success
 
     def _process_item(
         self,
         item: CargoResultItemLint,
         source_result: CargoResult,
-    ):
+    ) -> bool:
         # the item is treated as a sample for its filter_keys
         filter_keys = CargoResult.filter_keys_from_opts(item, self.filter_key_opts)
         proc_id = "-".join(filter_keys).replace("/", ".")
@@ -368,6 +370,7 @@ class Translate:
 
         st = time()
         response_str = "No response"
+        success = False
         try:
             response_str = self.agent.query(
                 prompt=prompt,
@@ -395,14 +398,16 @@ class Translate:
                 logger.info(f"LLM response stored in {llm_out}")
 
             status_json = self.status_logs_dir / f"status-{proc_id}.json"
-            self._post_check_and_update(
+            success = self._post_check_and_update(
                 target_items=target_items,
                 status_json=status_json,
                 filter_keys=filter_keys,
                 use_clippy_fix=False,
             )
 
-    def _process_machine_applicable_items(self, source_result: CargoResult):
+        return success
+
+    def _process_machine_applicable_items(self, source_result: CargoResult) -> bool:
         self.mappl_clippy_calls += 1
         logger.info(f"#{self.mappl_clippy_calls} Processing machine_applicable items")
 
@@ -413,7 +418,7 @@ class Translate:
         status_json = (
             self.status_logs_dir / f"status-mappl-{self.mappl_clippy_calls}.json"
         )
-        self._post_check_and_update(
+        return self._post_check_and_update(
             target_items=target_items,
             status_json=status_json,
             filter_keys=filter_keys,
@@ -446,9 +451,11 @@ class Translate:
         while not self.compile_queue.empty() or not self.clippy_queue.empty():
             if not self.compile_queue.empty():
                 item = self.compile_queue.get()
+                source_queue = self.compile_queue
                 source_result = self.current_compile_result
             else:
                 item = self.clippy_queue.get()
+                source_queue = self.clippy_queue
                 source_result = self.current_clippy_result
 
             if not isinstance(item, CargoResultItemLint):
@@ -468,9 +475,12 @@ class Translate:
                     continue
 
             if item.machine_applicable and item not in self.processed_items:
-                self._process_machine_applicable_items(source_result)
+                success = self._process_machine_applicable_items(source_result)
             else:
-                self._process_item(item, source_result)
+                success = self._process_item(item, source_result)
+
+            if not success:
+                source_queue.put(item)
 
             self._log_processed_items()
 
