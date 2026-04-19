@@ -89,7 +89,7 @@ class Translate:
 
         chdir(self.project_dir)
 
-        self.current_compile_result, err = self.compile.run_compile()
+        self.current_compile_result, err = self.compile.run_compile(fix=True)
         if err:
             logger.warning(f"Error during initial compile: {err}")
 
@@ -222,7 +222,7 @@ class Translate:
         self,
         status_json: Path,
         filter_keys: list[str],
-        use_clippy_fix: bool,
+        use_fix: bool,
     ) -> tuple[dict, CargoResult, CargoResult, TestsResult]:
         def check(
             kind: str,
@@ -258,7 +258,7 @@ class Translate:
             "success": False,
         }
 
-        res_compile, err = self.compile.run_compile()
+        res_compile, err = self.compile.run_compile(fix=use_fix)
         status_dct["compile_lints_success"] = check(
             kind="compile",
             filter_keys=filter_keys,
@@ -267,7 +267,7 @@ class Translate:
             err=err,
         )
 
-        res_clippy, err = self.clippy.run_clippy(fix=use_clippy_fix)
+        res_clippy, err = self.clippy.run_clippy(fix=use_fix)
         status_dct["clippy_lints_success"] = check(
             kind="clippy",
             filter_keys=filter_keys,
@@ -305,12 +305,12 @@ class Translate:
         target_items: set[CargoResultItemLint],
         status_json: Path,
         filter_keys: list[str],
-        use_clippy_fix: bool,
-    ) -> bool:
+        use_fix: bool,
+    ):
         status_dct, res_compile, res_clippy, res_tests = self._status_check(
             status_json=status_json,
             filter_keys=filter_keys,
-            use_clippy_fix=use_clippy_fix,
+            use_fix=use_fix,
         )
 
         success = status_dct["success"]
@@ -402,7 +402,7 @@ class Translate:
                 target_items=target_items,
                 status_json=status_json,
                 filter_keys=filter_keys,
-                use_clippy_fix=False,
+                use_fix=False,
             )
 
         return success
@@ -422,7 +422,7 @@ class Translate:
             target_items=target_items,
             status_json=status_json,
             filter_keys=filter_keys,
-            use_clippy_fix=True,
+            use_fix=True,
         )
 
     def _log_processed_items(self):

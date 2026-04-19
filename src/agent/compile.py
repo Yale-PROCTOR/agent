@@ -104,32 +104,61 @@ class Compile:
         self,
         release: bool | None = None,
         timeout: float | None = None,
+        fix: bool = False,
         dump_cargo_logs: Path | None = None,
     ) -> tuple[CargoResult, str]:
         """
         Runs cargo build in the current directory, which needs to be a Rust project.
 
-        Returns a tuple of a dictionary and an error message.
-        The dictionary is of the format:
-        [
-            {"tag": "rustc::level::code", "filename": filename, "rendered": rendered},
-            ...
-        ]
+        Note that enabling `fix` results in
+          first running `cargo fix` and then `cargo build`.
+
+        Returns a tuple of a CargoResult and an error message.
         """
         release = release or self.release
         timeout = timeout or self.timeout
 
-        args = [
-            "cargo",
-            "build",
+        params_commmon = [
+            "--workspace",
+            "--all-targets",
             "--message-format",
             "json",
-            *(["--release"] if release else []),
+        ]
+        if release:
+            params_commmon.append("--release")
+
+        args_fix = [
+            "cargo",
+            "fix",
+            "--allow-no-vcs",
+            "--allow-dirty",
+            *params_commmon,
+        ]
+
+        args_build = [
+            "cargo",
+            "build",
+            *params_commmon,
         ]
 
         try:
+            if fix:
+                logger.info("Using cargo fix")
+
+                res_fix = subprocess.run(
+                    args_fix,
+                    timeout=timeout,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                if dump_cargo_logs:
+                    logger.info(f"Dumping cargo fix logs to {dump_cargo_logs}")
+                    with dump_cargo_logs.open("a") as fp:
+                        fp.write(res_fix.stdout)
+
             res = subprocess.run(
-                args,
+                args_build,
                 timeout=timeout,
                 check=True,
                 capture_output=True,
@@ -368,6 +397,12 @@ def get_parser():
     )
 
     parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="use cargo fix",
+    )
+
+    parser.add_argument(
         "--cargo_debug",
         action="store_true",
         help="use --debug flag instead of --release",
@@ -448,7 +483,10 @@ def main():
 
     chdir(args.project_dir)
 
-    res_common, err = compile.run_compile(dump_cargo_logs=dump_cargo_logs)
+    res_common, err = compile.run_compile(
+        fix=args.fix,
+        dump_cargo_logs=dump_cargo_logs,
+    )
     print_exit_on_error(res_common, err)
 
     if args.filter_keys:
