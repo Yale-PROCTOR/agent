@@ -1,5 +1,6 @@
 import json
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
+from math import inf
 from os import chdir, environ
 from pathlib import Path
 from queue import Queue
@@ -43,6 +44,7 @@ class Translate:
         lint_to_group_dct: dict,
         release: bool,
         disable_tests: bool,
+        max_attempts: int,
     ):
         self.project_id = project_dir.as_posix()
         self.project_dir = project_dir.resolve()
@@ -56,6 +58,7 @@ class Translate:
         self.lint_to_group_dct = lint_to_group_dct
         self.release = release
         self.disable_tests = disable_tests
+        self.max_attempts = max_attempts
         self.mappl_clippy_calls = 0
 
         self.llm_file_log_dir = res_dir / "llm_response_logs"
@@ -73,8 +76,7 @@ class Translate:
         self.compile_queue: Queue[CargoResultItemLint] = Queue()
         self.clippy_queue: Queue[CargoResultItemLint] = Queue()
 
-        self.solved_items: set[CargoResultItemLint] = set()
-        self.unsolved_items: set[CargoResultItemLint] = set()
+        self.processed_items: dict[CargoResultItemLint, dict] = {}
 
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
@@ -304,26 +306,32 @@ class Translate:
         status_json: Path,
         filter_keys: list[str],
         use_clippy_fix: bool,
-    ):
+    ) -> bool:
         status_dct, res_compile, res_clippy, res_tests = self._status_check(
             status_json=status_json,
             filter_keys=filter_keys,
             use_clippy_fix=use_clippy_fix,
         )
 
-        if not status_dct["success"]:
-            self.unsolved_items.update(target_items)
-        else:
-            new_result_data = set(res_compile.res_data_lint).union(
-                res_clippy.res_data_lint
-            )
+        success = status_dct["success"]
+        new_result_data = set(res_compile.res_data_lint).union(res_clippy.res_data_lint)
 
+        solved = set()
+        unsolved = target_items
+        if success:
             solved = target_items - new_result_data
-            self.solved_items.update(solved)
-
             unsolved = target_items.intersection(new_result_data)
-            self.unsolved_items.update(unsolved)
 
+        for item in solved:
+            self.processed_items.setdefault(item, {"attempts": 0, "solved": False})
+            self.processed_items[item]["attempts"] += 1
+            self.processed_items[item]["solved"] = True
+
+        for item in unsolved:
+            self.processed_items.setdefault(item, {"attempts": 0, "solved": False})
+            self.processed_items[item]["attempts"] += 1
+
+        if status_dct["success"]:
             self.current_compile_result = res_compile
             self.compile_queue = res_compile.to_queue()
 
@@ -332,13 +340,14 @@ class Translate:
 
             self.current_tests_result = res_tests
 
-            logger.info(f"Ending processing using filter keys: {filter_keys}\n")
+        logger.info(f"Ending processing using filter keys: {filter_keys}\n")
+        return success
 
     def _process_item(
         self,
         item: CargoResultItemLint,
         source_result: CargoResult,
-    ):
+    ) -> bool:
         # the item is treated as a sample for its filter_keys
         filter_keys = CargoResult.filter_keys_from_opts(item, self.filter_key_opts)
         proc_id = "-".join(filter_keys).replace("/", ".")
@@ -361,6 +370,7 @@ class Translate:
 
         st = time()
         response_str = "No response"
+        success = False
         try:
             response_str = self.agent.query(
                 prompt=prompt,
@@ -388,14 +398,16 @@ class Translate:
                 logger.info(f"LLM response stored in {llm_out}")
 
             status_json = self.status_logs_dir / f"status-{proc_id}.json"
-            self._post_check_and_update(
+            success = self._post_check_and_update(
                 target_items=target_items,
                 status_json=status_json,
                 filter_keys=filter_keys,
                 use_clippy_fix=False,
             )
 
-    def _process_machine_applicable_items(self, source_result: CargoResult):
+        return success
+
+    def _process_machine_applicable_items(self, source_result: CargoResult) -> bool:
         self.mappl_clippy_calls += 1
         logger.info(f"#{self.mappl_clippy_calls} Processing machine_applicable items")
 
@@ -406,15 +418,28 @@ class Translate:
         status_json = (
             self.status_logs_dir / f"status-mappl-{self.mappl_clippy_calls}.json"
         )
-        self._post_check_and_update(
+        return self._post_check_and_update(
             target_items=target_items,
             status_json=status_json,
             filter_keys=filter_keys,
             use_clippy_fix=True,
         )
 
-    def _format_items(self, items: set[CargoResultItemLint]) -> str:
-        return CargoResult.from_merged(list(items)).format_readable("count")
+    def _log_processed_items(self):
+        solved = []
+        unsolved = []
+
+        for item, info_dct in self.processed_items.items():
+            if info_dct.get("solved", False):
+                solved.append(item)
+            else:
+                unsolved.append(item)
+
+        solved_str = CargoResult.from_merged(solved).format_readable("count")
+        unsolved_str = CargoResult.from_merged(unsolved).format_readable("count")
+
+        logger.info(f"Solved items ({len(solved)}):\n{solved_str}")
+        logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
 
     def run(self):
         proceed = self._setup()
@@ -426,9 +451,11 @@ class Translate:
         while not self.compile_queue.empty() or not self.clippy_queue.empty():
             if not self.compile_queue.empty():
                 item = self.compile_queue.get()
+                source_queue = self.compile_queue
                 source_result = self.current_compile_result
             else:
                 item = self.clippy_queue.get()
+                source_queue = self.clippy_queue
                 source_result = self.current_clippy_result
 
             if not isinstance(item, CargoResultItemLint):
@@ -439,23 +466,23 @@ class Translate:
                 logger.info("Empty source result or items")
                 continue
 
-            if item in self.solved_items or item in self.unsolved_items:
-                logger.info(f"Item already solved or unsolved: {item}")
-                continue
+            if item in self.processed_items:
+                info_dct = self.processed_items[item]
+                if info_dct.get("attempts", inf) > self.max_attempts:
+                    logger.warning(
+                        f"Item exceeded {self.max_attempts} max_attempts: {item}"
+                    )
+                    continue
 
-            if item.machine_applicable:
-                self._process_machine_applicable_items(source_result)
+            if item.machine_applicable and item not in self.processed_items:
+                success = self._process_machine_applicable_items(source_result)
             else:
-                self._process_item(item, source_result)
+                success = self._process_item(item, source_result)
 
-            logger.info(
-                f"Solved items ({len(self.solved_items)}):\n"
-                f"{self._format_items(self.solved_items)}"
-            )
-            logger.info(
-                f"Unsolved items ({len(self.unsolved_items)}):\n"
-                f"{self._format_items(self.unsolved_items)}"
-            )
+            if not success:
+                source_queue.put(item)
+
+            self._log_processed_items()
 
 
 def get_parser() -> ArgumentParser:
@@ -566,6 +593,13 @@ def get_parser() -> ArgumentParser:
         help="disable tests if they are unavailable",
     )
 
+    parser.add_argument(
+        "--max_attempts",
+        type=int,
+        default=5,
+        help="maximum times to attempt a failed item",
+    )
+
     return parser
 
 
@@ -630,6 +664,7 @@ def main(args: Namespace | None = None):
         lint_to_group_dct=lint_to_group_dct,
         release=release,
         disable_tests=args.disable_tests,
+        max_attempts=args.max_attempts,
     ).run()
 
     logger.info(f"Total time: {time() - st:.2f}s")
