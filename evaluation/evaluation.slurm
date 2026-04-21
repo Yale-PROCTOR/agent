@@ -15,11 +15,19 @@ bench_dir="$(realpath Test-Corpus/Public-Tests)"
 common_dir="${bench_dir}"
 translation_dir="translated_c2rust_crat_cfix"
 
+# all projects bundles
 mapfile -d '' project_dirs < <(find "${bench_dir}" -mindepth 3 -maxdepth 3 -type d -name "${translation_dir}" -print0)
+
+# single project bundle
+# mapfile -d '' project_dirs < <(find "${bench_dir}/B01_organic" -mindepth 2 -maxdepth 2 -type d -name "${translation_dir}" -print0)⏎
+# mapfile -d '' project_dirs < <(find "${bench_dir}/B01_synthetic" -mindepth 2 -maxdepth 2 -type d -name "${translation_dir}" -print0)⏎
+# mapfile -d '' project_dirs < <(find "${bench_dir}/P00_perlin_noise" -mindepth 2 -maxdepth 2 -type d -name "${translation_dir}" -print0)⏎
+# mapfile -d '' project_dirs < <(find "${bench_dir}/P01_sphincs_plus" -mindepth 2 -maxdepth 2 -type d -name "${translation_dir}" -print0)⏎
+# mapfile -d '' project_dirs < <(find "${bench_dir}/B02_organic" -mindepth 2 -maxdepth 2 -type d -name "${translation_dir}" -print0)⏎
 
 postfix=""
 agent_host="local_openai"
-model_id="Qwen/Qwen3-Coder-30B-A3B-Instruct"
+model_id="Qwen/Qwen3.6-35B-A3B"
 tool_call_parser="qwen3_coder"
 max_model_len="262144"
 gpu_mem_util="0.9"
