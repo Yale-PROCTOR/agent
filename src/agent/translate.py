@@ -176,8 +176,19 @@ class Translate:
 
             self.current_tests_result = res_tests
 
+            previous_generation = self.generation
             self.generation += 1
+            logger.info(
+                "Generation advanced after successful integration: "
+                f"{previous_generation} -> {self.generation}"
+            )
             self._enqueue_generation_tasks()
+            logger.info(
+                "Refreshed state and enqueued tasks for generation "
+                f"{self.generation} "
+                f"(compile_lints={len(self.current_compile_result.res_data_lint)}, "
+                f"clippy_lints={len(self.current_clippy_result.res_data_lint)})"
+            )
 
         finally:
             chdir(previous_cwd)
@@ -239,6 +250,20 @@ class Translate:
 
     def _next_task(self) -> TranslateTask | None:
         return self.scheduler.next_task(self.generation)
+
+    def _log_scheduler_invariants(self):
+        violations = self.scheduler.invariant_violations()
+        if not violations:
+            return
+
+        self.scheduler.inc_metric("invariant_violations", len(violations))
+        for violation in violations:
+            logger.debug(f"Task scheduler invariant violation: {violation}")
+
+    def _log_task_pool_metrics(self):
+        logger.info(
+            "Task pool metrics:\n{json.dumps(self.task_pool_metrics, indent=2)}"
+        )
 
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
@@ -656,21 +681,35 @@ class Translate:
     def run(self):
         proceed = self._setup()
         if not proceed:
+            self._log_task_pool_metrics()
             return
 
-        logger.info(f"Starting {self.project_id}")
+        logger.info(
+            f"Starting {self.project_id} "
+            f"(generation={self.generation}, max_attempts={self.max_attempts})"
+        )
 
         while True:
+            self._log_scheduler_invariants()
             task = self._next_task()
             if task is None:
                 break
 
             key = task.key
+            logger.info(
+                "Dispatch candidate: "
+                f"source={task.source} mode={task.mode} "
+                f"group={task.group_signature} gen={task.generation} "
+                f"attempt={task.attempt}"
+            )
             if not self._is_task_eligible(task):
+                logger.info(f"Task skipped as ineligible: key={key}")
                 self.scheduler.clear_key_state(key)
                 continue
 
             if not self._acquire_group(key):
+                msg = f"Task deferred due to in-flight group collision: key={key}"
+                logger.info(msg)
                 self.scheduler.mark_collision(key, task.item)
                 continue
 
@@ -698,8 +737,18 @@ class Translate:
                             "attempt": attempt + 1,
                         }
                     )
+                    logger.info(
+                        "Retrying task: "
+                        f"key={key} scheduler_attempt={attempt} "
+                        f"next_task_attempt={retry_task.attempt}"
+                    )
                     self._enqueue_task(retry_task)
                 else:
+                    logger.info(
+                        "Task reached terminal retry boundary: "
+                        f"key={key} scheduler_attempt={attempt} "
+                        f"max_attempts={self.max_attempts}"
+                    )
                     self.scheduler.clear_key_state(key)
                     self.scheduler.inc_metric("terminal_failure")
             else:
@@ -707,6 +756,8 @@ class Translate:
                 self.scheduler.inc_metric("success")
 
             self._log_processed_items()
+
+        self._log_task_pool_metrics()
 
 
 def get_parser() -> ArgumentParser:

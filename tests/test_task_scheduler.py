@@ -45,3 +45,14 @@ def test_scheduler_next_task_drops_stale():
     task = scheduler.next_task(generation=1)
     assert task is None
     assert scheduler.metrics["stale_dropped"] == 1
+
+
+def test_scheduler_invariant_violations_detect_overlap():
+    scheduler = TaskScheduler()
+    key = ("agent", "clippy-style-needless_return-src.lib.rs", 0)
+    scheduler.queued_groups.add(key)
+    scheduler.in_flight_groups.add(key)
+
+    violations = scheduler.invariant_violations()
+    assert len(violations) == 1
+    assert "queued_groups" in violations[0]

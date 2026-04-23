@@ -139,3 +139,70 @@ def test_task_pool_metrics_record_terminal_failure(tmp_path: Path):
 
     assert translate.task_pool_metrics["retryable_failure"] >= 1
     assert translate.task_pool_metrics["terminal_failure"] >= 1
+
+
+def test_task_pool_auto_mappl_runs_once_per_generation(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    mappl_item = CargoResultItemLint(
+        tag="clippy::style::needless_return",
+        filename="src/lib.rs",
+        rendered="--> src/lib.rs:1:1\nwarning",
+        machine_applicable=True,
+    )
+
+    translate.current_compile_result = CargoResult(res_data_lint=[])
+    translate.current_clippy_result = CargoResult(res_data_lint=[mappl_item])
+
+    translate._enqueue_generation_tasks()
+    first_pass_modes: list[str] = []
+    while True:
+        task = translate._next_task()
+        if task is None:
+            break
+        first_pass_modes.append(task.mode)
+        translate.scheduler.clear_key_state(task.key)
+
+    assert first_pass_modes.count("auto_mappl") == 1
+    assert first_pass_modes.count("agent") == 1
+
+    translate._enqueue_generation_tasks()
+    second_pass_modes: list[str] = []
+    while True:
+        task = translate._next_task()
+        if task is None:
+            break
+        second_pass_modes.append(task.mode)
+        translate.scheduler.clear_key_state(task.key)
+
+    assert second_pass_modes.count("auto_mappl") == 0
+    assert second_pass_modes.count("agent") == 1
+
+
+def test_task_pool_attempt_equal_max_attempts_becomes_terminal(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    item = make_item()
+    task = make_task(item)
+
+    translate.current_compile_result = CargoResult(res_data_lint=[item])
+    translate.current_clippy_result = CargoResult(res_data_lint=[])
+    translate._enqueue_task(task)
+
+    translate._setup = lambda: True  # type: ignore[method-assign]
+    translate._log_processed_items = lambda: None  # type: ignore[method-assign]
+
+    call_count = {"value": 0}
+
+    def _always_fail(_task: TranslateTask, _source_result: CargoResult) -> bool:
+        call_count["value"] += 1
+        return False
+
+    translate._process_item_in_worktree = _always_fail  # type: ignore[method-assign]
+    translate._process_machine_applicable_items_in_worktree = lambda _task: True  # type: ignore[method-assign]
+
+    translate.max_attempts = 2
+    translate.run()
+
+    assert call_count["value"] == 2
+    assert translate.task_pool_metrics["retryable_failure"] == 2
+    assert translate.task_pool_metrics["terminal_failure"] == 1
+    assert translate.task_queue.empty()

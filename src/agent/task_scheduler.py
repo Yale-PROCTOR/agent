@@ -23,6 +23,7 @@ class TaskScheduler:
             "stale_dropped": 0,
             "inflight_collisions": 0,
             "auto_mappl_runs": 0,
+            "invariant_violations": 0,
         }
 
     def inc_metric(self, key: str, amount: int = 1):
@@ -81,3 +82,13 @@ class TaskScheduler:
 
     def mark_auto_attempted(self, generation: int):
         self.auto_attempted_generations.add(generation)
+
+    def invariant_violations(self) -> list[str]:
+        violations: list[str] = []
+        overlap = self.queued_groups.intersection(self.in_flight_groups)
+        if overlap:
+            violations.append(
+                "keys present in both queued_groups and in_flight_groups: "
+                f"{sorted(overlap)}"
+            )
+        return violations
