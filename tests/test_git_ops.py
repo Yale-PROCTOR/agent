@@ -346,3 +346,61 @@ def test_GitCommitExecutor(tmpdir):
     obs = executor(GitCommitAction(message="nothing"))
     assert not obs.is_error
     assert obs.message == "Nothing to commit"
+
+
+def ensure_main_branch(git: Git):
+    try:
+        branch_name = git.repo.active_branch.name
+    except Exception:
+        branch_name = ""
+
+    if branch_name != "main":
+        git.repo.git.branch(["-M", "main"])
+
+
+def test_Git_worktree_add_and_remove(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+    ensure_main_branch(git)
+
+    worktree_path = Path(tmpdir) / "wt-feature"
+    branch = "feature-wt"
+
+    msg = git.git_worktree_add(branch, worktree_path)
+    assert msg == f"Worktree created: branch={branch}, path={worktree_path}"
+    assert worktree_path.exists()
+
+    msg = git.git_worktree_remove(worktree_path)
+    assert msg == f"Worktree removed: {worktree_path}"
+    assert not worktree_path.exists()
+
+    msg = git.git_branch_delete(branch)
+    assert msg == f"Branch deleted: {branch}"
+    assert branch not in [head.name for head in git.repo.heads]
+
+
+def test_Git_rebase_and_merge_ff(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+    ensure_main_branch(git)
+
+    worktree_path = Path(tmpdir) / "wt-rebase"
+    branch = "feature-rebase"
+    git.git_worktree_add(branch, worktree_path)
+
+    worktree_git = Git(worktree_path)
+    work_file = worktree_path / "feature.txt"
+    work_file.write_text("feature content")
+    worktree_git.git_add([work_file.as_posix()])
+    worktree_git.git_commit("feature commit")
+
+    msg = git.git_rebase_worktree_onto_main(worktree_path, branch)
+    assert msg == f"Worktree rebased onto main: branch={branch}, path={worktree_path}"
+
+    msg = git.git_merge_branch_to_main_ff(branch)
+    assert msg == f"Branch merged fast-forward into main: {branch}"
+
+    assert (Path(tmpdir) / "feature.txt").exists()
+
+    git.git_worktree_remove(worktree_path)
+    git.git_branch_delete(branch)

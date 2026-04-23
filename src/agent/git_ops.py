@@ -75,6 +75,49 @@ class Git:
             return f"Staged files committed with hash: {commit.hexsha[:7]}"
         return "Nothing to commit"
 
+    def _try_get_active_branch_name(self) -> str | None:
+        try:
+            return self.repo.active_branch.name
+        except Exception:
+            return None
+
+    def git_worktree_add(self, branch: str, path: Path) -> str:
+        self.repo.git.worktree(["add", "-b", branch, path.as_posix(), "main"])
+        return f"Worktree created: branch={branch}, path={path}"
+
+    def git_worktree_remove(self, path: Path) -> str:
+        self.repo.git.worktree(["remove", "--force", path.as_posix()])
+        return f"Worktree removed: {path}"
+
+    def git_branch_delete(self, branch: str) -> str:
+        self.repo.git.branch(["-D", branch])
+        return f"Branch deleted: {branch}"
+
+    def git_rebase_worktree_onto_main(self, worktree_path: Path, branch: str) -> str:
+        worktree_repo = Repo(worktree_path)
+        worktree_repo.git.rebase(["main"])
+        return f"Worktree rebased onto main: branch={branch}, path={worktree_path}"
+
+    def git_rebase_branch_onto_main(self, branch: str) -> str:
+        previous_branch = self._try_get_active_branch_name()
+        try:
+            self.repo.git.checkout([branch])
+            self.repo.git.rebase(["main"])
+            return f"Branch rebased: {branch} onto main"
+        finally:
+            if previous_branch and previous_branch != branch:
+                self.repo.git.checkout([previous_branch])
+
+    def git_merge_branch_to_main_ff(self, branch: str) -> str:
+        previous_branch = self._try_get_active_branch_name()
+        try:
+            self.repo.git.checkout(["main"])
+            self.repo.git.merge(["--ff-only", branch])
+            return f"Branch merged fast-forward into main: {branch}"
+        finally:
+            if previous_branch and previous_branch != "main":
+                self.repo.git.checkout([previous_branch])
+
 
 class GitAction(Action):
     """Base action class"""

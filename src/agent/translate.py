@@ -1,10 +1,14 @@
 import json
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
+from collections.abc import Callable
+from contextlib import contextmanager
 from math import inf
 from os import chdir, environ
 from pathlib import Path
 from queue import Queue
-from time import time
+from tempfile import gettempdir
+from threading import Lock
+from time import time, time_ns
 from typing import get_args
 
 from agent.base_agent import BaseAgent
@@ -68,6 +72,8 @@ class Translate:
         self.clippy: Clippy = Clippy(lint_to_group_dct, tool_timeout)
         self.tests: Tests = Tests(tool_timeout, disable_tests)
         self.git: Git
+        self.main_git: Git
+        self.merge_lock = Lock()
 
         self.current_compile_result: CargoResult
         self.current_clippy_result: CargoResult
@@ -77,6 +83,173 @@ class Translate:
         self.clippy_queue: Queue[CargoResultItemLint] = Queue()
 
         self.processed_items: dict[CargoResultItemLint, dict] = {}
+        self.in_flight_groups: set[str] = set()
+        self.in_flight_groups_lock = Lock()
+        self.last_task_result: dict[str, str | bool] = {}
+
+    @staticmethod
+    def _group_signature(filter_keys: list[str]) -> str:
+        normalized = [
+            key.strip().replace("/", ".") for key in filter_keys if key.strip()
+        ]
+        if not normalized:
+            return "all"
+        return "-".join(normalized)
+
+    def _next_attempt(self, item: CargoResultItemLint) -> int:
+        info = self.processed_items.get(item, {})
+        return int(info.get("attempts", 0)) + 1
+
+    def _build_proc_id(self, filter_keys: list[str], item: CargoResultItemLint) -> str:
+        signature = self._group_signature(filter_keys)
+        attempt = self._next_attempt(item)
+        return f"{signature}-a{attempt}"
+
+    @staticmethod
+    def _safe_ref_part(raw: str) -> str:
+        raw = raw.replace("/", ".")
+        allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+        safe = "".join(ch if ch in allowed else "-" for ch in raw)
+        safe = safe.strip("-.")
+        return safe or "task"
+
+    def _build_branch_name(self, proc_id: str) -> str:
+        return f"orch-{self._safe_ref_part(proc_id)}"
+
+    def _build_worktree_path(self, proc_id: str) -> Path:
+        safe = self._safe_ref_part(proc_id)
+        return Path(gettempdir()) / f"agent-{safe}-{time_ns()}"
+
+    @contextmanager
+    def _worktree_scope(self, worktree_path: Path):
+        previous_cwd = Path.cwd()
+        previous_project_dir = self.project_dir
+        previous_project_id = self.project_id
+        previous_git = self.git
+        try:
+            chdir(worktree_path)
+            self.project_dir = worktree_path.resolve()
+            self.project_id = self.project_dir.as_posix()
+            self.git = Git(self.project_dir)
+            yield
+        finally:
+            chdir(previous_cwd)
+            self.project_dir = previous_project_dir
+            self.project_id = previous_project_id
+            self.git = previous_git
+
+    def _integrate_branch(self, branch: str, worktree_path: Path):
+        with self.merge_lock:
+            self.main_git.git_rebase_worktree_onto_main(worktree_path, branch)
+            self.main_git.git_merge_branch_to_main_ff(branch)
+
+    def _cleanup_worktree(self, branch: str, worktree_path: Path):
+        errors = []
+        try:
+            self.main_git.git_worktree_remove(worktree_path)
+        except Exception as e:
+            errors.append(e)
+
+        try:
+            self.main_git.git_branch_delete(branch)
+        except Exception as e:
+            errors.append(e)
+
+        if errors:
+            logger.warning(f"Cleanup encountered errors for {branch}: {errors}")
+
+    def _refresh_state_from_main(self):
+        previous_cwd = Path.cwd()
+        try:
+            chdir(self.project_dir)
+
+            res_compile, err = self.compile.run_compile(fix=False)
+            if err:
+                logger.warning(f"Error refreshing compile state: {err}")
+
+            res_clippy, err = self.clippy.run_clippy(fix=False)
+            if err:
+                logger.warning(f"Error refreshing clippy state: {err}")
+
+            res_tests, err = self.tests.run_tests()
+            if err:
+                logger.warning(f"Error refreshing tests state: {err}")
+
+            self.current_compile_result = res_compile
+            self.compile_queue = res_compile.to_queue()
+
+            self.current_clippy_result = res_clippy
+            self.clippy_queue = res_clippy.to_queue()
+
+            self.current_tests_result = res_tests
+
+        finally:
+            chdir(previous_cwd)
+
+    def _run_task_in_worktree(
+        self,
+        proc_id: str,
+        task_fn: Callable[[], bool],
+    ) -> bool:
+        branch = self._build_branch_name(proc_id)
+        worktree_path = self._build_worktree_path(proc_id)
+        created = False
+
+        def set_task_result(success: bool, reason: str):
+            self.last_task_result = {
+                "proc_id": proc_id,
+                "branch": branch,
+                "success": success,
+                "reason": reason,
+            }
+
+        try:
+            self.main_git.git_worktree_add(branch, worktree_path)
+            created = True
+
+        except Exception as e:
+            set_task_result(False, "worktree_create_failed")
+            logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
+            return False
+
+        try:
+            with self._worktree_scope(worktree_path):
+                try:
+                    success = task_fn()
+                except Exception as e:
+                    set_task_result(False, "task_exception")
+                    logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
+                    return False
+
+            if not success:
+                set_task_result(False, "task_failed")
+                return False
+
+            try:
+                self._integrate_branch(branch, worktree_path)
+                self._refresh_state_from_main()
+            except Exception as e:
+                set_task_result(False, "integrate_failed")
+                logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
+                return False
+
+            set_task_result(True, "success")
+            return True
+
+        finally:
+            if created:
+                self._cleanup_worktree(branch, worktree_path)
+
+    def _acquire_group(self, group_signature: str) -> bool:
+        with self.in_flight_groups_lock:
+            if group_signature in self.in_flight_groups:
+                return False
+            self.in_flight_groups.add(group_signature)
+            return True
+
+    def _release_group(self, group_signature: str):
+        with self.in_flight_groups_lock:
+            self.in_flight_groups.discard(group_signature)
 
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
@@ -128,6 +301,7 @@ class Translate:
 
         # create the git repo now after possible automatic fixes
         self.git = Git(self.project_dir)
+        self.main_git = self.git
 
         return True
 
@@ -350,7 +524,7 @@ class Translate:
     ) -> bool:
         # the item is treated as a sample for its filter_keys
         filter_keys = CargoResult.filter_keys_from_opts(item, self.filter_key_opts)
-        proc_id = "-".join(filter_keys).replace("/", ".")
+        proc_id = self._build_proc_id(filter_keys, item)
 
         filtered_source_result = source_result.filter(filter_keys)
         target_items = set(filtered_source_result.res_data_lint)
@@ -425,6 +599,30 @@ class Translate:
             use_fix=True,
         )
 
+    def _process_item_in_worktree(
+        self,
+        item: CargoResultItemLint,
+        source_result: CargoResult,
+        filter_keys: list[str],
+    ) -> bool:
+        proc_id = self._build_proc_id(filter_keys, item)
+        return self._run_task_in_worktree(
+            proc_id,
+            lambda: self._process_item(item, source_result),
+        )
+
+    def _process_machine_applicable_items_in_worktree(
+        self,
+        item: CargoResultItemLint,
+        source_result: CargoResult,
+    ) -> bool:
+        filter_keys = ["machine_applicable"]
+        proc_id = self._build_proc_id(filter_keys, item)
+        return self._run_task_in_worktree(
+            proc_id,
+            lambda: self._process_machine_applicable_items(source_result),
+        )
+
     def _log_processed_items(self):
         solved = []
         unsolved = []
@@ -475,11 +673,36 @@ class Translate:
                     continue
 
             if item.machine_applicable and item not in self.processed_items:
-                success = self._process_machine_applicable_items(source_result)
+                filter_keys = ["machine_applicable"]
             else:
-                success = self._process_item(item, source_result)
+                filter_keys = CargoResult.filter_keys_from_opts(
+                    item,
+                    self.filter_key_opts,
+                )
+
+            group_signature = self._group_signature(filter_keys)
+            if not self._acquire_group(group_signature):
+                logger.info(f"Group is already in flight, skipping item: {item}")
+                continue
+
+            try:
+                if item.machine_applicable and item not in self.processed_items:
+                    success = self._process_machine_applicable_items_in_worktree(
+                        item,
+                        source_result,
+                    )
+                else:
+                    success = self._process_item_in_worktree(
+                        item,
+                        source_result,
+                        filter_keys,
+                    )
+            finally:
+                self._release_group(group_signature)
 
             if not success:
+                if self.last_task_result:
+                    logger.info(f"Task failure detail: {self.last_task_result}")
                 source_queue.put(item)
 
             self._log_processed_items()
