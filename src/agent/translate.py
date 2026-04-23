@@ -1,12 +1,16 @@
 import json
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
+from collections.abc import Callable
 from contextlib import contextmanager
 from math import inf
 from os import chdir, environ
 from pathlib import Path
 from threading import Lock
 from time import time
-from typing import cast, get_args
+from typing import ClassVar, cast, get_args
+
+from pydantic import BaseModel as PydanticBaseModel
+from pydantic import ConfigDict
 
 from agent.base_agent import BaseAgent
 from agent.clippy import CLIPPY_TOOLS, Clippy
@@ -37,7 +41,16 @@ from agent.worktree import (
 )
 
 logger = getLogger(__name__)
-REQUIRED_SOURCES: tuple[SOURCE_NAME, SOURCE_NAME] = ("compile", "clippy")
+
+
+class SourceDescriptor(PydanticBaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", frozen=True, arbitrary_types_allowed=True
+    )
+
+    name: SOURCE_NAME
+    refresh_fn: Callable[[bool], tuple[CargoResult, str]]
+    enqueue_modes: tuple[TASK_MODE, ...]
 
 
 class Translate:
@@ -82,6 +95,18 @@ class Translate:
         self.merge_lock = Lock()
 
         self.current_results: dict[SOURCE_NAME, CargoResult] = {}
+        self.source_descriptors: dict[SOURCE_NAME, SourceDescriptor] = {
+            "compile": SourceDescriptor(
+                name="compile",
+                refresh_fn=lambda fix: self.compile.run_compile(fix=fix),
+                enqueue_modes=("auto_mappl", "agent"),
+            ),
+            "clippy": SourceDescriptor(
+                name="clippy",
+                refresh_fn=lambda fix: self.clippy.run_clippy(fix=fix),
+                enqueue_modes=("auto_mappl", "agent"),
+            ),
+        }
         self.current_tests_result: TestsResult
 
         self.scheduler = TaskScheduler()
@@ -117,7 +142,7 @@ class Translate:
         return self.scheduler.auto_attempted_generations
 
     def get_current_result(self, source: SOURCE_NAME | str) -> CargoResult | None:
-        if source not in REQUIRED_SOURCES:
+        if source not in self.source_descriptors:
             return None
         return self.current_results.get(cast(SOURCE_NAME, source))
 
@@ -126,7 +151,9 @@ class Translate:
 
     def _missing_required_sources(self) -> list[SOURCE_NAME]:
         return [
-            source for source in REQUIRED_SOURCES if source not in self.current_results
+            source
+            for source in self.source_descriptors
+            if source not in self.current_results
         ]
 
     def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
@@ -171,20 +198,19 @@ class Translate:
         try:
             chdir(self.project_dir)
 
-            res_compile, err = self.compile.run_compile(fix=False)
-            if err:
-                logger.warning(f"Error refreshing compile state: {err}")
-
-            res_clippy, err = self.clippy.run_clippy(fix=False)
-            if err:
-                logger.warning(f"Error refreshing clippy state: {err}")
+            refreshed_results: dict[SOURCE_NAME, CargoResult] = {}
+            for source, descriptor in self.source_descriptors.items():
+                result, err = descriptor.refresh_fn(False)
+                if err:
+                    logger.warning(f"Error refreshing {source} state: {err}")
+                refreshed_results[source] = result
 
             res_tests, err = self.tests.run_tests()
             if err:
                 logger.warning(f"Error refreshing tests state: {err}")
 
-            self.set_current_result("compile", res_compile)
-            self.set_current_result("clippy", res_clippy)
+            for source, result in refreshed_results.items():
+                self.set_current_result(source, result)
 
             self.current_tests_result = res_tests
 
@@ -198,8 +224,8 @@ class Translate:
             logger.info(
                 "Refreshed state and enqueued tasks for generation "
                 f"{self.generation} "
-                f"(compile_lints={len(res_compile.res_data_lint)}, "
-                f"clippy_lints={len(res_clippy.res_data_lint)})"
+                f"(compile_lints={len(refreshed_results['compile'].res_data_lint)}, "
+                f"clippy_lints={len(refreshed_results['clippy'].res_data_lint)})"
             )
 
         finally:
@@ -249,27 +275,25 @@ class Translate:
             )
             return
 
-        current_clippy_result = self.current_results["clippy"]
-        current_compile_result = self.current_results["compile"]
-
         if not self.scheduler.is_auto_attempted(self.generation):
-            self._enqueue_tasks_from_result(
-                source="clippy",
-                source_result=current_clippy_result,
-                mode="auto_mappl",
-            )
+            for source, descriptor in self.source_descriptors.items():
+                if "auto_mappl" not in descriptor.enqueue_modes:
+                    continue
+                self._enqueue_tasks_from_result(
+                    source=source,
+                    source_result=self.current_results[source],
+                    mode="auto_mappl",
+                )
             self.scheduler.mark_auto_attempted(self.generation)
 
-        self._enqueue_tasks_from_result(
-            source="compile",
-            source_result=current_compile_result,
-            mode="agent",
-        )
-        self._enqueue_tasks_from_result(
-            source="clippy",
-            source_result=current_clippy_result,
-            mode="agent",
-        )
+        for source, descriptor in self.source_descriptors.items():
+            if "agent" not in descriptor.enqueue_modes:
+                continue
+            self._enqueue_tasks_from_result(
+                source=source,
+                source_result=self.current_results[source],
+                mode="agent",
+            )
 
     def _next_task(self) -> TranslateTask | None:
         return self.scheduler.next_task(self.generation)
@@ -646,15 +670,18 @@ class Translate:
     def _process_machine_applicable_items_in_worktree(
         self, task: TranslateTask
     ) -> bool:
-        clippy_result = self.get_current_result("clippy")
-        if clippy_result is None:
-            logger.warning("Missing current clippy result for machine-applicable task")
+        source_result = self._get_source_result(task.source)
+        if source_result is None:
+            logger.warning(
+                "Missing current source result for machine-applicable task: "
+                f"source={task.source}"
+            )
             return False
 
         proc_id = self._build_proc_id(task.filter_keys, task.item)
         return self._run_task_in_worktree(
             proc_id,
-            lambda: self._process_machine_applicable_items(clippy_result),
+            lambda: self._process_machine_applicable_items(source_result),
         )
 
     def _log_processed_items(self):
@@ -674,6 +701,10 @@ class Translate:
         logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
 
     def _get_source_result(self, source: str) -> CargoResult | None:
+        if source not in self.source_descriptors:
+            logger.warning(f"Task source is not configured in descriptors: {source}")
+            return None
+
         source_result = self.get_current_result(source)
         if source_result is None:
             logger.warning(f"Unknown or unavailable task source: {source}")

@@ -8,7 +8,7 @@ from agent.base_agent import AgentResponse, BaseAgent
 from agent.representation import CargoResult, CargoResultItemLint, TestsResult
 from agent.task_identity import build_group_signature
 from agent.task_pool import SOURCE_NAME, TranslateTask
-from agent.translate import Translate
+from agent.translate import SourceDescriptor, Translate
 from agent.worktree import build_branch_name, build_worktree_path
 
 
@@ -159,6 +159,147 @@ def test_Translate_dispatch_task_fails_for_missing_source(tmp_path: Path):
     translate = make_translate(tmp_path)
     item = make_item()
     task = make_task(item, source="compile")
+
+    assert translate._dispatch_task(task) is False
+
+
+def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    compile_item = CargoResultItemLint(
+        tag="rustc::warning::unused_mut",
+        filename="src/main.rs",
+        rendered="--> src/main.rs:1:1\nwarning",
+        machine_applicable=True,
+    )
+    clippy_item = make_machine_applicable_item("src/lib.rs")
+
+    translate.set_current_result("compile", CargoResult(res_data_lint=[compile_item]))
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[clippy_item]))
+
+    translate._enqueue_generation_tasks()
+
+    first_pass = []
+    while True:
+        task = translate._next_task()
+        if task is None:
+            break
+        first_pass.append((task.source, task.mode))
+        translate.scheduler.clear_key_state(task.key)
+
+    assert first_pass.count(("compile", "agent")) == 1
+    assert first_pass.count(("compile", "auto_mappl")) == 1
+    assert first_pass.count(("clippy", "agent")) == 1
+    assert first_pass.count(("clippy", "auto_mappl")) == 0
+    assert len([pair for pair in first_pass if pair[1] == "auto_mappl"]) == 1
+
+    translate._enqueue_generation_tasks()
+    second_pass = []
+    while True:
+        task = translate._next_task()
+        if task is None:
+            break
+        second_pass.append((task.source, task.mode))
+        translate.scheduler.clear_key_state(task.key)
+
+    assert second_pass.count(("compile", "agent")) == 1
+    assert second_pass.count(("compile", "auto_mappl")) == 0
+    assert second_pass.count(("clippy", "agent")) == 1
+    assert second_pass.count(("clippy", "auto_mappl")) == 0
+
+
+def test_Translate_enqueue_generation_allows_compile_auto_mappl_only(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    compile_item = CargoResultItemLint(
+        tag="rustc::warning::unused_mut",
+        filename="src/main.rs",
+        rendered="--> src/main.rs:1:1\nwarning",
+        machine_applicable=True,
+    )
+
+    translate.set_current_result("compile", CargoResult(res_data_lint=[compile_item]))
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[]))
+
+    translate._enqueue_generation_tasks()
+
+    tasks = []
+    while True:
+        task = translate._next_task()
+        if task is None:
+            break
+        tasks.append((task.source, task.mode))
+        translate.scheduler.clear_key_state(task.key)
+
+    assert ("compile", "auto_mappl") in tasks
+
+
+def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Path):
+    translate = make_translate(tmp_path)
+
+    compile_item = CargoResultItemLint(
+        tag="rustc::warning::unused_mut",
+        filename="src/main.rs",
+        rendered="--> src/main.rs:1:1\nwarning",
+        machine_applicable=False,
+    )
+    clippy_item = CargoResultItemLint(
+        tag="clippy::style::needless_return",
+        filename="src/lib.rs",
+        rendered="--> src/lib.rs:1:1\nwarning",
+        machine_applicable=False,
+    )
+    calls = {"compile": 0, "clippy": 0}
+
+    def _compile_refresh(_fix: bool):
+        calls["compile"] += 1
+        return CargoResult(res_data_lint=[compile_item]), ""
+
+    def _clippy_refresh(_fix: bool):
+        calls["clippy"] += 1
+        return CargoResult(res_data_lint=[clippy_item]), ""
+
+    translate.source_descriptors = {
+        "compile": SourceDescriptor(
+            name="compile",
+            refresh_fn=_compile_refresh,
+            enqueue_modes=("agent",),
+        ),
+        "clippy": SourceDescriptor(
+            name="clippy",
+            refresh_fn=_clippy_refresh,
+            enqueue_modes=("auto_mappl", "agent"),
+        ),
+    }
+
+    class DummyTests:
+        def run_tests(self):
+            return TestsResult(), ""
+
+    translate.tests = DummyTests()  # type: ignore[assignment]
+
+    translate._refresh_state_from_main()
+
+    assert calls == {"compile": 1, "clippy": 1}
+    compile_result = translate.get_current_result("compile")
+    clippy_result = translate.get_current_result("clippy")
+    assert compile_result is not None
+    assert clippy_result is not None
+    assert compile_result.res_data_lint == [compile_item]
+    assert clippy_result.res_data_lint == [clippy_item]
+
+
+def test_Translate_dispatch_task_fails_for_source_not_in_descriptors(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    item = make_item()
+    task = make_task(item, source="clippy")
+
+    translate.source_descriptors = {
+        "compile": SourceDescriptor(
+            name="compile",
+            refresh_fn=lambda _fix: (CargoResult(res_data_lint=[]), ""),
+            enqueue_modes=("agent",),
+        )
+    }
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[item]))
 
     assert translate._dispatch_task(task) is False
 
