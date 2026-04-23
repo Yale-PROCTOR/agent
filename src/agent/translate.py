@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from math import inf
 from os import chdir, environ
 from pathlib import Path
-from queue import Queue
 from threading import Lock
 from time import time
 from typing import get_args
@@ -26,14 +25,15 @@ from agent.representation import (
     TestsResult,
     ToolResult,
 )
+from agent.task_builder import build_tasks_from_result
 from agent.task_identity import build_group_signature, build_proc_id
+from agent.task_pool import TASK_MODE, TranslateTask
+from agent.task_scheduler import TaskScheduler
 from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
 from agent.worktree import (
     TaskOutcome,
     WorktreeTaskRunner,
-    build_branch_name,
-    build_worktree_path,
 )
 
 logger = getLogger(__name__)
@@ -84,14 +84,37 @@ class Translate:
         self.current_clippy_result: CargoResult
         self.current_tests_result: TestsResult
 
-        self.compile_queue: Queue[CargoResultItemLint] = Queue()
-        self.clippy_queue: Queue[CargoResultItemLint] = Queue()
+        self.scheduler = TaskScheduler()
+        self.generation = 0
+        self.task_pool_metrics = self.scheduler.metrics
 
         self.processed_items: dict[CargoResultItemLint, dict] = {}
-        self.in_flight_groups: set[str] = set()
-        self.in_flight_groups_lock = Lock()
         self.last_task_result: TaskOutcome | None = None
         self.worktree_runner: WorktreeTaskRunner | None = None
+
+    @property
+    def task_queue(self):
+        return self.scheduler.task_queue
+
+    @property
+    def queued_groups(self):
+        return self.scheduler.queued_groups
+
+    @property
+    def in_flight_groups(self):
+        return self.scheduler.in_flight_groups
+
+    @property
+    def group_pending_items(self):
+        return self.scheduler.group_pending_items
+
+    @property
+    def group_attempts(self):
+        return self.scheduler.group_attempts
+
+    @property
+    def auto_attempted_generations(self):
+        return self.scheduler.auto_attempted_generations
 
     def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
         if self.worktree_runner is None:
@@ -103,24 +126,14 @@ class Translate:
             )
         return self.worktree_runner
 
-    @staticmethod
-    def _group_signature(filter_keys: list[str]) -> str:
-        return build_group_signature(filter_keys)
-
     def _next_attempt(self, item: CargoResultItemLint) -> int:
         info = self.processed_items.get(item, {})
         return int(info.get("attempts", 0)) + 1
 
     def _build_proc_id(self, filter_keys: list[str], item: CargoResultItemLint) -> str:
-        signature = self._group_signature(filter_keys)
+        signature = build_group_signature(filter_keys)
         attempt = self._next_attempt(item)
         return build_proc_id(signature, attempt)
-
-    def _build_branch_name(self, proc_id: str) -> str:
-        return build_branch_name(proc_id)
-
-    def _build_worktree_path(self, proc_id: str) -> Path:
-        return build_worktree_path(proc_id)
 
     @contextmanager
     def _worktree_scope(self, worktree_path: Path):
@@ -158,21 +171,16 @@ class Translate:
                 logger.warning(f"Error refreshing tests state: {err}")
 
             self.current_compile_result = res_compile
-            self.compile_queue = res_compile.to_queue()
 
             self.current_clippy_result = res_clippy
-            self.clippy_queue = res_clippy.to_queue()
 
             self.current_tests_result = res_tests
 
+            self.generation += 1
+            self._enqueue_generation_tasks()
+
         finally:
             chdir(previous_cwd)
-
-    def _integrate_branch(self, branch: str, worktree_path: Path):
-        self._ensure_worktree_runner().integrate_branch(branch, worktree_path)
-
-    def _cleanup_worktree(self, branch: str, worktree_path: Path):
-        self._ensure_worktree_runner().cleanup_worktree(branch, worktree_path)
 
     def _run_task_in_worktree(self, proc_id: str, task_fn) -> bool:
         outcome = self._ensure_worktree_runner().run_task(
@@ -183,16 +191,54 @@ class Translate:
         self.last_task_result = outcome
         return outcome.success
 
-    def _acquire_group(self, group_signature: str) -> bool:
-        with self.in_flight_groups_lock:
-            if group_signature in self.in_flight_groups:
-                return False
-            self.in_flight_groups.add(group_signature)
-            return True
+    def _acquire_group(self, key: tuple[TASK_MODE, str, int]) -> bool:
+        return self.scheduler.acquire_group(key)
 
-    def _release_group(self, group_signature: str):
-        with self.in_flight_groups_lock:
-            self.in_flight_groups.discard(group_signature)
+    def _release_group(self, key: tuple[TASK_MODE, str, int]):
+        self.scheduler.release_group(key)
+
+    def _enqueue_task(self, task: TranslateTask):
+        self.scheduler.enqueue_task(task)
+
+    def _enqueue_tasks_from_result(
+        self,
+        source: str,
+        source_result: CargoResult,
+        mode: TASK_MODE,
+    ):
+        tasks = build_tasks_from_result(
+            source=source,
+            source_result=source_result,
+            mode=mode,
+            generation=self.generation,
+            filter_key_opts=self.filter_key_opts,
+            group_attempts=self.scheduler.group_attempts,
+        )
+        for task in tasks:
+            self._enqueue_task(task)
+
+    def _enqueue_generation_tasks(self):
+        if not self.scheduler.is_auto_attempted(self.generation):
+            self._enqueue_tasks_from_result(
+                source="clippy",
+                source_result=self.current_clippy_result,
+                mode="auto_mappl",
+            )
+            self.scheduler.mark_auto_attempted(self.generation)
+
+        self._enqueue_tasks_from_result(
+            source="compile",
+            source_result=self.current_compile_result,
+            mode="agent",
+        )
+        self._enqueue_tasks_from_result(
+            source="clippy",
+            source_result=self.current_clippy_result,
+            mode="agent",
+        )
+
+    def _next_task(self) -> TranslateTask | None:
+        return self.scheduler.next_task(self.generation)
 
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
@@ -239,8 +285,7 @@ class Translate:
             "Initial tests result:\n" + self.current_tests_result.format_readable()
         )
 
-        self.compile_queue = self.current_compile_result.to_queue()
-        self.clippy_queue = self.current_clippy_result.to_queue()
+        self._enqueue_generation_tasks()
 
         # create the git repo now after possible automatic fixes
         self.git = Git(self.project_dir)
@@ -451,10 +496,8 @@ class Translate:
 
         if status_dct["success"]:
             self.current_compile_result = res_compile
-            self.compile_queue = res_compile.to_queue()
 
             self.current_clippy_result = res_clippy
-            self.clippy_queue = res_clippy.to_queue()
 
             self.current_tests_result = res_tests
 
@@ -544,27 +587,21 @@ class Translate:
         )
 
     def _process_item_in_worktree(
-        self,
-        item: CargoResultItemLint,
-        source_result: CargoResult,
-        filter_keys: list[str],
+        self, task: TranslateTask, source_result: CargoResult
     ) -> bool:
-        proc_id = self._build_proc_id(filter_keys, item)
+        proc_id = self._build_proc_id(task.filter_keys, task.item)
         return self._run_task_in_worktree(
             proc_id,
-            lambda: self._process_item(item, source_result),
+            lambda: self._process_item(task.item, source_result),
         )
 
     def _process_machine_applicable_items_in_worktree(
-        self,
-        item: CargoResultItemLint,
-        source_result: CargoResult,
+        self, task: TranslateTask
     ) -> bool:
-        filter_keys = ["machine_applicable"]
-        proc_id = self._build_proc_id(filter_keys, item)
+        proc_id = self._build_proc_id(task.filter_keys, task.item)
         return self._run_task_in_worktree(
             proc_id,
-            lambda: self._process_machine_applicable_items(source_result),
+            lambda: self._process_machine_applicable_items(self.current_clippy_result),
         )
 
     def _log_processed_items(self):
@@ -583,65 +620,38 @@ class Translate:
         logger.info(f"Solved items ({len(solved)}):\n{solved_str}")
         logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
 
-    def _next_item_from_queues(
-        self,
-    ) -> tuple[CargoResultItemLint | object, Queue[CargoResultItemLint], CargoResult]:
-        if not self.compile_queue.empty():
-            item = self.compile_queue.get()
-            return item, self.compile_queue, self.current_compile_result
+    def _get_source_result(self, source: str) -> CargoResult | None:
+        if source == "compile":
+            return self.current_compile_result
+        if source == "clippy":
+            return self.current_clippy_result
+        logger.warning(f"Unknown task source: {source}")
+        return None
 
-        item = self.clippy_queue.get()
-        return item, self.clippy_queue, self.current_clippy_result
-
-    def _is_item_eligible(
-        self,
-        item: object,
-        source_result: CargoResult,
-    ) -> bool:
-        if not isinstance(item, CargoResultItemLint):
-            logger.warning(f"Provided non CargoResultItemLint item: {item}")
-            return False
-
+    def _is_task_eligible(self, task: TranslateTask) -> bool:
+        source_result = self._get_source_result(task.source)
         if not source_result or not source_result.res_data_lint:
-            logger.info("Empty source result or items")
+            logger.info("Empty source result or items for task")
             return False
 
-        if item in self.processed_items:
-            info_dct = self.processed_items[item]
+        if task.item in self.processed_items:
+            info_dct = self.processed_items[task.item]
             if info_dct.get("attempts", inf) > self.max_attempts:
                 logger.warning(
-                    f"Item exceeded {self.max_attempts} max_attempts: {item}"
+                    f"Item exceeded {self.max_attempts} max_attempts: {task.item}"
                 )
                 return False
 
         return True
 
-    def _get_filter_keys_for_item(self, item: CargoResultItemLint) -> list[str]:
-        if item.machine_applicable and item not in self.processed_items:
-            return ["machine_applicable"]
+    def _dispatch_task(self, task: TranslateTask) -> bool:
+        source_result = self._get_source_result(task.source)
+        if source_result is None:
+            return False
 
-        return CargoResult.filter_keys_from_opts(
-            item,
-            self.filter_key_opts,
-        )
-
-    def _dispatch_item(
-        self,
-        item: CargoResultItemLint,
-        source_result: CargoResult,
-        filter_keys: list[str],
-    ) -> bool:
-        if item.machine_applicable and item not in self.processed_items:
-            return self._process_machine_applicable_items_in_worktree(
-                item,
-                source_result,
-            )
-
-        return self._process_item_in_worktree(
-            item,
-            source_result,
-            filter_keys,
-        )
+        if task.mode == "auto_mappl":
+            return self._process_machine_applicable_items_in_worktree(task)
+        return self._process_item_in_worktree(task, source_result)
 
     def run(self):
         proceed = self._setup()
@@ -650,29 +660,51 @@ class Translate:
 
         logger.info(f"Starting {self.project_id}")
 
-        while not self.compile_queue.empty() or not self.clippy_queue.empty():
-            item, source_queue, source_result = self._next_item_from_queues()
+        while True:
+            task = self._next_task()
+            if task is None:
+                break
 
-            if not self._is_item_eligible(item, source_result):
+            key = task.key
+            if not self._is_task_eligible(task):
+                self.scheduler.clear_key_state(key)
                 continue
 
-            assert isinstance(item, CargoResultItemLint)
-            filter_keys = self._get_filter_keys_for_item(item)
-
-            group_signature = self._group_signature(filter_keys)
-            if not self._acquire_group(group_signature):
-                logger.info(f"Group is already in flight, skipping item: {item}")
+            if not self._acquire_group(key):
+                self.scheduler.mark_collision(key, task.item)
                 continue
 
             try:
-                success = self._dispatch_item(item, source_result, filter_keys)
+                self.scheduler.inc_metric("dispatched")
+                if task.mode == "auto_mappl":
+                    self.scheduler.inc_metric("auto_mappl_runs")
+                success = self._dispatch_task(task)
             finally:
-                self._release_group(group_signature)
+                self._release_group(key)
 
             if not success:
+                attempt = self.scheduler.bump_attempt(key)
+                self.scheduler.inc_metric("retryable_failure")
                 if self.last_task_result:
                     logger.info(f"Task failure detail: {self.last_task_result}")
-                source_queue.put(item)
+
+                if task.mode == "auto_mappl":
+                    # only once per generation for machine applicable auto path
+                    self.scheduler.clear_key_state(key)
+                    self.scheduler.inc_metric("terminal_failure")
+                elif attempt < self.max_attempts:
+                    retry_task = task.model_copy(
+                        update={
+                            "attempt": attempt + 1,
+                        }
+                    )
+                    self._enqueue_task(retry_task)
+                else:
+                    self.scheduler.clear_key_state(key)
+                    self.scheduler.inc_metric("terminal_failure")
+            else:
+                self.scheduler.clear_key_state(key)
+                self.scheduler.inc_metric("success")
 
             self._log_processed_items()
 

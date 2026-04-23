@@ -6,7 +6,10 @@ from types import SimpleNamespace
 
 from agent.base_agent import AgentResponse, BaseAgent
 from agent.representation import CargoResult, CargoResultItemLint, TestsResult
+from agent.task_identity import build_group_signature
+from agent.task_pool import TranslateTask
 from agent.translate import Translate
+from agent.worktree import build_branch_name, build_worktree_path
 
 
 class DummyAgent(BaseAgent):
@@ -64,17 +67,55 @@ def make_machine_applicable_item(filename: str = "src/lib.rs") -> CargoResultIte
     )
 
 
+def make_task(
+    item: CargoResultItemLint,
+    *,
+    mode: str = "agent",
+    source: str = "compile",
+    filter_keys: list[str] | None = None,
+    group_signature: str | None = None,
+    generation: int = 0,
+    attempt: int = 1,
+) -> TranslateTask:
+    if filter_keys is None:
+        filter_keys = (
+            ["machine_applicable"]
+            if mode == "auto_mappl"
+            else [
+                "clippy",
+                "style",
+                "needless_return",
+                item.filename,
+            ]
+        )
+
+    if group_signature is None:
+        group_signature = (
+            "machine_applicable"
+            if mode == "auto_mappl"
+            else (f"clippy-style-needless_return-{item.filename.replace('/', '.')}")
+        )
+
+    return TranslateTask(
+        source=source,
+        mode=mode,  # type: ignore[arg-type]
+        item=item,
+        filter_keys=filter_keys,
+        group_signature=group_signature,
+        attempt=attempt,
+        generation=generation,
+    )
+
+
 def test_Translate_group_signature_normalizes_and_joins(tmp_path: Path):
-    translate = make_translate(tmp_path)
-    signature = translate._group_signature(
+    signature = build_group_signature(
         ["clippy", "style", "needless_return", "src/lib.rs"]
     )
     assert signature == "clippy-style-needless_return-src.lib.rs"
 
 
 def test_Translate_group_signature_empty_keys(tmp_path: Path):
-    translate = make_translate(tmp_path)
-    signature = translate._group_signature(["", "   "])
+    signature = build_group_signature(["", "   "])
     assert signature == "all"
 
 
@@ -93,25 +134,23 @@ def test_Translate_build_proc_id_includes_attempt(tmp_path: Path):
 
 def test_Translate_acquire_release_group(tmp_path: Path):
     translate = make_translate(tmp_path)
-    signature = "clippy-style-needless_return-src.lib.rs"
+    key = ("agent", "clippy-style-needless_return-src.lib.rs", 0)
 
-    assert translate._acquire_group(signature)
-    assert not translate._acquire_group(signature)
+    assert translate._acquire_group(key)
+    assert not translate._acquire_group(key)
 
-    translate._release_group(signature)
-    assert translate._acquire_group(signature)
+    translate._release_group(key)
+    assert translate._acquire_group(key)
 
 
 def test_Translate_build_branch_name_sanitizes(tmp_path: Path):
-    translate = make_translate(tmp_path)
     proc_id = "clippy-style-lint(src/lib.rs)-a2"
     expected = "orch-clippy-style-lint-src.lib.rs--a2"
-    assert translate._build_branch_name(proc_id) == expected
+    assert build_branch_name(proc_id) == expected
 
 
 def test_Translate_build_worktree_path_uses_temp_dir(tmp_path: Path):
-    translate = make_translate(tmp_path)
-    path = translate._build_worktree_path("clippy-style-lint-a1")
+    path = build_worktree_path("clippy-style-lint-a1")
     assert str(path).startswith(gettempdir())
     assert "agent-clippy-style-lint-a1-" in path.name
 
@@ -323,11 +362,13 @@ def test_Translate_run_skips_in_flight_item_without_requeue(tmp_path: Path):
     translate = make_translate(tmp_path)
     item = make_item()
 
-    translate.compile_queue.put(item)
+    task = make_task(item)
+    translate._enqueue_task(task)
     translate.current_compile_result = CargoResult(res_data_lint=[item])
+    translate.current_clippy_result = CargoResult(res_data_lint=[])
 
     translate._setup = lambda: True  # type: ignore[method-assign]
-    translate._acquire_group = lambda _sig: False  # type: ignore[method-assign]
+    translate._acquire_group = lambda _key: False  # type: ignore[method-assign]
     translate._log_processed_items = lambda: None  # type: ignore[method-assign]
 
     def _unexpected(*_args, **_kwargs):
@@ -337,15 +378,16 @@ def test_Translate_run_skips_in_flight_item_without_requeue(tmp_path: Path):
     translate._process_machine_applicable_items_in_worktree = _unexpected  # type: ignore[method-assign]
 
     translate.run()
-    assert translate.compile_queue.empty()
+    assert translate.task_queue.empty()
 
 
 def test_Translate_run_requeues_item_on_worktree_failure(tmp_path: Path):
     translate = make_translate(tmp_path)
     item = make_item()
 
-    translate.compile_queue.put(item)
+    translate._enqueue_task(make_task(item))
     translate.current_compile_result = CargoResult(res_data_lint=[item])
+    translate.current_clippy_result = CargoResult(res_data_lint=[])
 
     translate._setup = lambda: True  # type: ignore[method-assign]
     translate._log_processed_items = lambda: None  # type: ignore[method-assign]
@@ -353,9 +395,8 @@ def test_Translate_run_requeues_item_on_worktree_failure(tmp_path: Path):
     call_count = {"value": 0}
 
     def _fail_once_and_mark_exhausted(
-        _item: CargoResultItemLint,
+        _task: TranslateTask,
         _source_result: CargoResult,
-        _filter_keys: list[str],
     ) -> bool:
         call_count["value"] += 1
         if call_count["value"] == 1:
@@ -367,19 +408,20 @@ def test_Translate_run_requeues_item_on_worktree_failure(tmp_path: Path):
         return True
 
     translate._process_item_in_worktree = _fail_once_and_mark_exhausted  # type: ignore[method-assign]
-    translate._process_machine_applicable_items_in_worktree = lambda *_: True  # type: ignore[method-assign]
+    translate._process_machine_applicable_items_in_worktree = lambda _task: True  # type: ignore[method-assign]
 
     translate.run()
     assert call_count["value"] == 1
-    assert translate.compile_queue.empty()
+    assert translate.task_queue.empty()
 
 
 def test_Translate_run_requeues_machine_applicable_item_on_failure(tmp_path: Path):
     translate = make_translate(tmp_path)
     item = make_machine_applicable_item()
 
-    translate.compile_queue.put(item)
+    translate._enqueue_task(make_task(item, mode="auto_mappl", source="clippy"))
     translate.current_compile_result = CargoResult(res_data_lint=[item])
+    translate.current_clippy_result = CargoResult(res_data_lint=[item])
 
     translate._setup = lambda: True  # type: ignore[method-assign]
     translate._log_processed_items = lambda: None  # type: ignore[method-assign]
@@ -387,10 +429,7 @@ def test_Translate_run_requeues_machine_applicable_item_on_failure(tmp_path: Pat
     machine_calls = {"value": 0}
     regular_calls = {"value": 0}
 
-    def _machine_fail_once_and_mark_exhausted(
-        _item: CargoResultItemLint,
-        _source_result: CargoResult,
-    ) -> bool:
+    def _machine_fail_once_and_mark_exhausted(_task: TranslateTask) -> bool:
         machine_calls["value"] += 1
         if machine_calls["value"] == 1:
             translate.processed_items[item] = {
@@ -400,7 +439,10 @@ def test_Translate_run_requeues_machine_applicable_item_on_failure(tmp_path: Pat
             return False
         return True
 
-    def _regular_should_not_run(*_args, **_kwargs) -> bool:
+    def _regular_should_not_run(
+        _task: TranslateTask,
+        _source_result: CargoResult,
+    ) -> bool:
         regular_calls["value"] += 1
         return True
 
@@ -412,7 +454,7 @@ def test_Translate_run_requeues_machine_applicable_item_on_failure(tmp_path: Pat
     translate.run()
     assert machine_calls["value"] == 1
     assert regular_calls["value"] == 0
-    assert translate.compile_queue.empty()
+    assert translate.task_queue.empty()
 
 
 def test_Translate_integrate_branch_uses_merge_lock(tmp_path: Path):
@@ -440,9 +482,10 @@ def test_Translate_integrate_branch_uses_merge_lock(tmp_path: Path):
 
     translate.merge_lock = DummyLock()
     translate.main_git = DummyMainGit()  # type: ignore[assignment]
+    translate.worktree_runner = translate._ensure_worktree_runner()
 
     worktree_path = tmp_path / "wt"
-    translate._integrate_branch("orch-sig-a1", worktree_path)
+    translate.worktree_runner.integrate_branch("orch-sig-a1", worktree_path)
 
     assert calls == [
         "lock-enter",
@@ -488,8 +531,7 @@ def test_Translate_refresh_state_from_main_updates_queues(tmp_path: Path):
 
     assert translate.current_compile_result.res_data_lint == [item_compile]
     assert translate.current_clippy_result.res_data_lint == [item_clippy]
-    assert not translate.compile_queue.empty()
-    assert not translate.clippy_queue.empty()
+    assert not translate.task_queue.empty()
 
 
 def test_Translate_run_task_in_worktree_success_refreshes_state(tmp_path: Path):

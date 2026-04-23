@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
 from pathlib import Path
 from tempfile import gettempdir
 from threading import Lock
 from time import time_ns
-from typing import Literal
+from typing import ClassVar, Literal
+
+from pydantic import BaseModel, ConfigDict
 
 from agent.git_ops import Git
 
@@ -20,8 +21,9 @@ TaskFailureReason = Literal[
 ]
 
 
-@dataclass(frozen=True)
-class TaskOutcome:
+class TaskOutcome(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
+
     proc_id: str
     branch: str
     success: bool
@@ -94,7 +96,12 @@ class WorktreeTaskRunner:
 
         except Exception as e:
             self.logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
-            return TaskOutcome(proc_id, branch, False, "worktree_create_failed")
+            return TaskOutcome(
+                proc_id=proc_id,
+                branch=branch,
+                success=False,
+                reason="worktree_create_failed",
+            )
 
         try:
             with worktree_scope_factory(worktree_path):
@@ -105,19 +112,39 @@ class WorktreeTaskRunner:
                         f"Task failed in worktree for {proc_id}",
                         exc_info=e,
                     )
-                    return TaskOutcome(proc_id, branch, False, "task_exception")
+                    return TaskOutcome(
+                        proc_id=proc_id,
+                        branch=branch,
+                        success=False,
+                        reason="task_exception",
+                    )
 
             if not success:
-                return TaskOutcome(proc_id, branch, False, "task_failed")
+                return TaskOutcome(
+                    proc_id=proc_id,
+                    branch=branch,
+                    success=False,
+                    reason="task_failed",
+                )
 
             try:
                 self.integrate_branch(branch, worktree_path)
                 self.refresh_state_from_main()
             except Exception as e:
                 self.logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
-                return TaskOutcome(proc_id, branch, False, "integrate_failed")
+                return TaskOutcome(
+                    proc_id=proc_id,
+                    branch=branch,
+                    success=False,
+                    reason="integrate_failed",
+                )
 
-            return TaskOutcome(proc_id, branch, True, "success")
+            return TaskOutcome(
+                proc_id=proc_id,
+                branch=branch,
+                success=True,
+                reason="success",
+            )
 
         finally:
             if created:
