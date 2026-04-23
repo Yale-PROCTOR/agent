@@ -160,8 +160,9 @@ def test_Translate_run_task_in_worktree_success(tmp_path: Path):
     assert any(item.startswith("rm:") for item in calls)
     assert "del:orch-sig-attempt-1" in calls
     assert translate.git is original_git
-    assert translate.last_task_result.get("success") is True
-    assert translate.last_task_result.get("reason") == "success"
+    assert translate.last_task_result is not None
+    assert translate.last_task_result.success is True
+    assert translate.last_task_result.reason == "success"
 
 
 def test_Translate_run_task_in_worktree_failure_skips_integrate(tmp_path: Path):
@@ -200,8 +201,9 @@ def test_Translate_run_task_in_worktree_failure_skips_integrate(tmp_path: Path):
     assert "merge:orch-sig-attempt-1" not in calls
     assert "rm" in calls
     assert "del" in calls
-    assert translate.last_task_result.get("success") is False
-    assert translate.last_task_result.get("reason") == "task_failed"
+    assert translate.last_task_result is not None
+    assert translate.last_task_result.success is False
+    assert translate.last_task_result.reason == "task_failed"
 
 
 def test_Translate_run_task_in_worktree_integrate_failure(tmp_path: Path):
@@ -240,8 +242,9 @@ def test_Translate_run_task_in_worktree_integrate_failure(tmp_path: Path):
     assert "merge:orch-sig-attempt-1" not in calls
     assert "rm" in calls
     assert "del" in calls
-    assert translate.last_task_result.get("success") is False
-    assert translate.last_task_result.get("reason") == "integrate_failed"
+    assert translate.last_task_result is not None
+    assert translate.last_task_result.success is False
+    assert translate.last_task_result.reason == "integrate_failed"
 
 
 def test_Translate_run_task_in_worktree_create_failure_no_cleanup_calls(
@@ -278,8 +281,9 @@ def test_Translate_run_task_in_worktree_create_failure_no_cleanup_calls(
     success = translate._run_task_in_worktree("sig-a1", lambda: True)
     assert not success
     assert calls == ["add:orch-sig-a1"]
-    assert translate.last_task_result.get("success") is False
-    assert translate.last_task_result.get("reason") == "worktree_create_failed"
+    assert translate.last_task_result is not None
+    assert translate.last_task_result.success is False
+    assert translate.last_task_result.reason == "worktree_create_failed"
 
 
 def test_Translate_run_task_in_worktree_task_exception(tmp_path: Path):
@@ -310,8 +314,9 @@ def test_Translate_run_task_in_worktree_task_exception(tmp_path: Path):
 
     success = translate._run_task_in_worktree("sig-a1", _raise)
     assert not success
-    assert translate.last_task_result.get("success") is False
-    assert translate.last_task_result.get("reason") == "task_exception"
+    assert translate.last_task_result is not None
+    assert translate.last_task_result.success is False
+    assert translate.last_task_result.reason == "task_exception"
 
 
 def test_Translate_run_skips_in_flight_item_without_requeue(tmp_path: Path):

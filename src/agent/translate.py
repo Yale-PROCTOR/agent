@@ -1,14 +1,12 @@
 import json
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
-from collections.abc import Callable
 from contextlib import contextmanager
 from math import inf
 from os import chdir, environ
 from pathlib import Path
 from queue import Queue
-from tempfile import gettempdir
 from threading import Lock
-from time import time, time_ns
+from time import time
 from typing import get_args
 
 from agent.base_agent import BaseAgent
@@ -28,8 +26,15 @@ from agent.representation import (
     TestsResult,
     ToolResult,
 )
+from agent.task_identity import build_group_signature, build_proc_id
 from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
+from agent.worktree import (
+    TaskOutcome,
+    WorktreeTaskRunner,
+    build_branch_name,
+    build_worktree_path,
+)
 
 logger = getLogger(__name__)
 
@@ -85,16 +90,22 @@ class Translate:
         self.processed_items: dict[CargoResultItemLint, dict] = {}
         self.in_flight_groups: set[str] = set()
         self.in_flight_groups_lock = Lock()
-        self.last_task_result: dict[str, str | bool] = {}
+        self.last_task_result: TaskOutcome | None = None
+        self.worktree_runner: WorktreeTaskRunner | None = None
+
+    def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
+        if self.worktree_runner is None:
+            self.worktree_runner = WorktreeTaskRunner(
+                main_git=self.main_git,
+                merge_lock=self.merge_lock,
+                refresh_state_from_main=self._refresh_state_from_main,
+                logger=logger,
+            )
+        return self.worktree_runner
 
     @staticmethod
     def _group_signature(filter_keys: list[str]) -> str:
-        normalized = [
-            key.strip().replace("/", ".") for key in filter_keys if key.strip()
-        ]
-        if not normalized:
-            return "all"
-        return "-".join(normalized)
+        return build_group_signature(filter_keys)
 
     def _next_attempt(self, item: CargoResultItemLint) -> int:
         info = self.processed_items.get(item, {})
@@ -103,22 +114,13 @@ class Translate:
     def _build_proc_id(self, filter_keys: list[str], item: CargoResultItemLint) -> str:
         signature = self._group_signature(filter_keys)
         attempt = self._next_attempt(item)
-        return f"{signature}-a{attempt}"
-
-    @staticmethod
-    def _safe_ref_part(raw: str) -> str:
-        raw = raw.replace("/", ".")
-        allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
-        safe = "".join(ch if ch in allowed else "-" for ch in raw)
-        safe = safe.strip("-.")
-        return safe or "task"
+        return build_proc_id(signature, attempt)
 
     def _build_branch_name(self, proc_id: str) -> str:
-        return f"orch-{self._safe_ref_part(proc_id)}"
+        return build_branch_name(proc_id)
 
     def _build_worktree_path(self, proc_id: str) -> Path:
-        safe = self._safe_ref_part(proc_id)
-        return Path(gettempdir()) / f"agent-{safe}-{time_ns()}"
+        return build_worktree_path(proc_id)
 
     @contextmanager
     def _worktree_scope(self, worktree_path: Path):
@@ -137,26 +139,6 @@ class Translate:
             self.project_dir = previous_project_dir
             self.project_id = previous_project_id
             self.git = previous_git
-
-    def _integrate_branch(self, branch: str, worktree_path: Path):
-        with self.merge_lock:
-            self.main_git.git_rebase_worktree_onto_main(worktree_path, branch)
-            self.main_git.git_merge_branch_to_main_ff(branch)
-
-    def _cleanup_worktree(self, branch: str, worktree_path: Path):
-        errors = []
-        try:
-            self.main_git.git_worktree_remove(worktree_path)
-        except Exception as e:
-            errors.append(e)
-
-        try:
-            self.main_git.git_branch_delete(branch)
-        except Exception as e:
-            errors.append(e)
-
-        if errors:
-            logger.warning(f"Cleanup encountered errors for {branch}: {errors}")
 
     def _refresh_state_from_main(self):
         previous_cwd = Path.cwd()
@@ -186,59 +168,20 @@ class Translate:
         finally:
             chdir(previous_cwd)
 
-    def _run_task_in_worktree(
-        self,
-        proc_id: str,
-        task_fn: Callable[[], bool],
-    ) -> bool:
-        branch = self._build_branch_name(proc_id)
-        worktree_path = self._build_worktree_path(proc_id)
-        created = False
+    def _integrate_branch(self, branch: str, worktree_path: Path):
+        self._ensure_worktree_runner().integrate_branch(branch, worktree_path)
 
-        def set_task_result(success: bool, reason: str):
-            self.last_task_result = {
-                "proc_id": proc_id,
-                "branch": branch,
-                "success": success,
-                "reason": reason,
-            }
+    def _cleanup_worktree(self, branch: str, worktree_path: Path):
+        self._ensure_worktree_runner().cleanup_worktree(branch, worktree_path)
 
-        try:
-            self.main_git.git_worktree_add(branch, worktree_path)
-            created = True
-
-        except Exception as e:
-            set_task_result(False, "worktree_create_failed")
-            logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
-            return False
-
-        try:
-            with self._worktree_scope(worktree_path):
-                try:
-                    success = task_fn()
-                except Exception as e:
-                    set_task_result(False, "task_exception")
-                    logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
-                    return False
-
-            if not success:
-                set_task_result(False, "task_failed")
-                return False
-
-            try:
-                self._integrate_branch(branch, worktree_path)
-                self._refresh_state_from_main()
-            except Exception as e:
-                set_task_result(False, "integrate_failed")
-                logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
-                return False
-
-            set_task_result(True, "success")
-            return True
-
-        finally:
-            if created:
-                self._cleanup_worktree(branch, worktree_path)
+    def _run_task_in_worktree(self, proc_id: str, task_fn) -> bool:
+        outcome = self._ensure_worktree_runner().run_task(
+            proc_id=proc_id,
+            task_fn=task_fn,
+            worktree_scope_factory=self._worktree_scope,
+        )
+        self.last_task_result = outcome
+        return outcome.success
 
     def _acquire_group(self, group_signature: str) -> bool:
         with self.in_flight_groups_lock:
@@ -302,6 +245,7 @@ class Translate:
         # create the git repo now after possible automatic fixes
         self.git = Git(self.project_dir)
         self.main_git = self.git
+        self._ensure_worktree_runner()
 
         return True
 
@@ -639,6 +583,66 @@ class Translate:
         logger.info(f"Solved items ({len(solved)}):\n{solved_str}")
         logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
 
+    def _next_item_from_queues(
+        self,
+    ) -> tuple[CargoResultItemLint | object, Queue[CargoResultItemLint], CargoResult]:
+        if not self.compile_queue.empty():
+            item = self.compile_queue.get()
+            return item, self.compile_queue, self.current_compile_result
+
+        item = self.clippy_queue.get()
+        return item, self.clippy_queue, self.current_clippy_result
+
+    def _is_item_eligible(
+        self,
+        item: object,
+        source_result: CargoResult,
+    ) -> bool:
+        if not isinstance(item, CargoResultItemLint):
+            logger.warning(f"Provided non CargoResultItemLint item: {item}")
+            return False
+
+        if not source_result or not source_result.res_data_lint:
+            logger.info("Empty source result or items")
+            return False
+
+        if item in self.processed_items:
+            info_dct = self.processed_items[item]
+            if info_dct.get("attempts", inf) > self.max_attempts:
+                logger.warning(
+                    f"Item exceeded {self.max_attempts} max_attempts: {item}"
+                )
+                return False
+
+        return True
+
+    def _get_filter_keys_for_item(self, item: CargoResultItemLint) -> list[str]:
+        if item.machine_applicable and item not in self.processed_items:
+            return ["machine_applicable"]
+
+        return CargoResult.filter_keys_from_opts(
+            item,
+            self.filter_key_opts,
+        )
+
+    def _dispatch_item(
+        self,
+        item: CargoResultItemLint,
+        source_result: CargoResult,
+        filter_keys: list[str],
+    ) -> bool:
+        if item.machine_applicable and item not in self.processed_items:
+            return self._process_machine_applicable_items_in_worktree(
+                item,
+                source_result,
+            )
+
+        return self._process_item_in_worktree(
+            item,
+            source_result,
+            filter_keys,
+        )
+
     def run(self):
         proceed = self._setup()
         if not proceed:
@@ -647,38 +651,13 @@ class Translate:
         logger.info(f"Starting {self.project_id}")
 
         while not self.compile_queue.empty() or not self.clippy_queue.empty():
-            if not self.compile_queue.empty():
-                item = self.compile_queue.get()
-                source_queue = self.compile_queue
-                source_result = self.current_compile_result
-            else:
-                item = self.clippy_queue.get()
-                source_queue = self.clippy_queue
-                source_result = self.current_clippy_result
+            item, source_queue, source_result = self._next_item_from_queues()
 
-            if not isinstance(item, CargoResultItemLint):
-                logger.warning(f"Provided non CargoResultItemLint item: {item}")
+            if not self._is_item_eligible(item, source_result):
                 continue
 
-            if not source_result or not source_result.res_data_lint:
-                logger.info("Empty source result or items")
-                continue
-
-            if item in self.processed_items:
-                info_dct = self.processed_items[item]
-                if info_dct.get("attempts", inf) > self.max_attempts:
-                    logger.warning(
-                        f"Item exceeded {self.max_attempts} max_attempts: {item}"
-                    )
-                    continue
-
-            if item.machine_applicable and item not in self.processed_items:
-                filter_keys = ["machine_applicable"]
-            else:
-                filter_keys = CargoResult.filter_keys_from_opts(
-                    item,
-                    self.filter_key_opts,
-                )
+            assert isinstance(item, CargoResultItemLint)
+            filter_keys = self._get_filter_keys_for_item(item)
 
             group_signature = self._group_signature(filter_keys)
             if not self._acquire_group(group_signature):
@@ -686,17 +665,7 @@ class Translate:
                 continue
 
             try:
-                if item.machine_applicable and item not in self.processed_items:
-                    success = self._process_machine_applicable_items_in_worktree(
-                        item,
-                        source_result,
-                    )
-                else:
-                    success = self._process_item_in_worktree(
-                        item,
-                        source_result,
-                        filter_keys,
-                    )
+                success = self._dispatch_item(item, source_result, filter_keys)
             finally:
                 self._release_group(group_signature)
 

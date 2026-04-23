@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import gettempdir
+from threading import Lock
+from time import time_ns
+from typing import Literal
+
+from agent.git_ops import Git
+
+TaskFailureReason = Literal[
+    "success",
+    "worktree_create_failed",
+    "task_exception",
+    "task_failed",
+    "integrate_failed",
+]
+
+
+@dataclass(frozen=True)
+class TaskOutcome:
+    proc_id: str
+    branch: str
+    success: bool
+    reason: TaskFailureReason
+
+
+def safe_ref_part(raw: str) -> str:
+    raw = raw.replace("/", ".")
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+    safe = "".join(ch if ch in allowed else "-" for ch in raw)
+    safe = safe.strip("-.")
+    return safe or "task"
+
+
+def build_branch_name(proc_id: str) -> str:
+    return f"orch-{safe_ref_part(proc_id)}"
+
+
+def build_worktree_path(proc_id: str) -> Path:
+    safe = safe_ref_part(proc_id)
+    return Path(gettempdir()) / f"agent-{safe}-{time_ns()}"
+
+
+class WorktreeTaskRunner:
+    def __init__(
+        self,
+        main_git: Git,
+        merge_lock: Lock,
+        refresh_state_from_main: Callable[[], None],
+        logger,
+    ):
+        self.main_git = main_git
+        self.merge_lock = merge_lock
+        self.refresh_state_from_main = refresh_state_from_main
+        self.logger = logger
+
+    def integrate_branch(self, branch: str, worktree_path: Path):
+        with self.merge_lock:
+            self.main_git.git_rebase_worktree_onto_main(worktree_path, branch)
+            self.main_git.git_merge_branch_to_main_ff(branch)
+
+    def cleanup_worktree(self, branch: str, worktree_path: Path):
+        errors = []
+        try:
+            self.main_git.git_worktree_remove(worktree_path)
+        except Exception as e:
+            errors.append(e)
+
+        try:
+            self.main_git.git_branch_delete(branch)
+        except Exception as e:
+            errors.append(e)
+
+        if errors:
+            self.logger.warning(f"Cleanup encountered errors for {branch}: {errors}")
+
+    def run_task(
+        self,
+        proc_id: str,
+        task_fn: Callable[[], bool],
+        worktree_scope_factory: Callable[[Path], AbstractContextManager[None]],
+    ) -> TaskOutcome:
+        branch = build_branch_name(proc_id)
+        worktree_path = build_worktree_path(proc_id)
+        created = False
+
+        try:
+            self.main_git.git_worktree_add(branch, worktree_path)
+            created = True
+
+        except Exception as e:
+            self.logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
+            return TaskOutcome(proc_id, branch, False, "worktree_create_failed")
+
+        try:
+            with worktree_scope_factory(worktree_path):
+                try:
+                    success = task_fn()
+                except Exception as e:
+                    self.logger.error(
+                        f"Task failed in worktree for {proc_id}",
+                        exc_info=e,
+                    )
+                    return TaskOutcome(proc_id, branch, False, "task_exception")
+
+            if not success:
+                return TaskOutcome(proc_id, branch, False, "task_failed")
+
+            try:
+                self.integrate_branch(branch, worktree_path)
+                self.refresh_state_from_main()
+            except Exception as e:
+                self.logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
+                return TaskOutcome(proc_id, branch, False, "integrate_failed")
+
+            return TaskOutcome(proc_id, branch, True, "success")
+
+        finally:
+            if created:
+                self.cleanup_worktree(branch, worktree_path)
