@@ -6,7 +6,7 @@ from os import chdir, environ
 from pathlib import Path
 from threading import Lock
 from time import time
-from typing import get_args
+from typing import cast, get_args
 
 from agent.base_agent import BaseAgent
 from agent.clippy import CLIPPY_TOOLS, Clippy
@@ -27,7 +27,7 @@ from agent.representation import (
 )
 from agent.task_builder import build_tasks_from_result
 from agent.task_identity import build_group_signature, build_proc_id
-from agent.task_pool import TASK_MODE, TranslateTask
+from agent.task_pool import SOURCE_NAME, TASK_MODE, TranslateTask
 from agent.task_scheduler import TaskScheduler
 from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
@@ -37,6 +37,7 @@ from agent.worktree import (
 )
 
 logger = getLogger(__name__)
+REQUIRED_SOURCES: tuple[SOURCE_NAME, SOURCE_NAME] = ("compile", "clippy")
 
 
 class Translate:
@@ -80,8 +81,7 @@ class Translate:
         self.main_git: Git
         self.merge_lock = Lock()
 
-        self.current_compile_result: CargoResult
-        self.current_clippy_result: CargoResult
+        self.current_results: dict[SOURCE_NAME, CargoResult] = {}
         self.current_tests_result: TestsResult
 
         self.scheduler = TaskScheduler()
@@ -115,6 +115,19 @@ class Translate:
     @property
     def auto_attempted_generations(self):
         return self.scheduler.auto_attempted_generations
+
+    def get_current_result(self, source: SOURCE_NAME | str) -> CargoResult | None:
+        if source not in REQUIRED_SOURCES:
+            return None
+        return self.current_results.get(cast(SOURCE_NAME, source))
+
+    def set_current_result(self, source: SOURCE_NAME, result: CargoResult):
+        self.current_results[source] = result
+
+    def _missing_required_sources(self) -> list[SOURCE_NAME]:
+        return [
+            source for source in REQUIRED_SOURCES if source not in self.current_results
+        ]
 
     def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
         if self.worktree_runner is None:
@@ -170,9 +183,8 @@ class Translate:
             if err:
                 logger.warning(f"Error refreshing tests state: {err}")
 
-            self.current_compile_result = res_compile
-
-            self.current_clippy_result = res_clippy
+            self.set_current_result("compile", res_compile)
+            self.set_current_result("clippy", res_clippy)
 
             self.current_tests_result = res_tests
 
@@ -186,8 +198,8 @@ class Translate:
             logger.info(
                 "Refreshed state and enqueued tasks for generation "
                 f"{self.generation} "
-                f"(compile_lints={len(self.current_compile_result.res_data_lint)}, "
-                f"clippy_lints={len(self.current_clippy_result.res_data_lint)})"
+                f"(compile_lints={len(res_compile.res_data_lint)}, "
+                f"clippy_lints={len(res_clippy.res_data_lint)})"
             )
 
         finally:
@@ -213,7 +225,7 @@ class Translate:
 
     def _enqueue_tasks_from_result(
         self,
-        source: str,
+        source: SOURCE_NAME,
         source_result: CargoResult,
         mode: TASK_MODE,
     ):
@@ -229,22 +241,33 @@ class Translate:
             self._enqueue_task(task)
 
     def _enqueue_generation_tasks(self):
+        missing_sources = self._missing_required_sources()
+        if missing_sources:
+            logger.warning(
+                "Cannot enqueue generation tasks without required sources: "
+                f"{missing_sources}"
+            )
+            return
+
+        current_clippy_result = self.current_results["clippy"]
+        current_compile_result = self.current_results["compile"]
+
         if not self.scheduler.is_auto_attempted(self.generation):
             self._enqueue_tasks_from_result(
                 source="clippy",
-                source_result=self.current_clippy_result,
+                source_result=current_clippy_result,
                 mode="auto_mappl",
             )
             self.scheduler.mark_auto_attempted(self.generation)
 
         self._enqueue_tasks_from_result(
             source="compile",
-            source_result=self.current_compile_result,
+            source_result=current_compile_result,
             mode="agent",
         )
         self._enqueue_tasks_from_result(
             source="clippy",
-            source_result=self.current_clippy_result,
+            source_result=current_clippy_result,
             mode="agent",
         )
 
@@ -261,9 +284,8 @@ class Translate:
             logger.debug(f"Task scheduler invariant violation: {violation}")
 
     def _log_task_pool_metrics(self):
-        logger.info(
-            "Task pool metrics:\n{json.dumps(self.task_pool_metrics, indent=2)}"
-        )
+        task_metrics = json.dumps(self.task_pool_metrics, indent=2)
+        logger.info(f"Task pool metrics:\n{task_metrics}")
 
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
@@ -276,29 +298,31 @@ class Translate:
 
         chdir(self.project_dir)
 
-        self.current_compile_result, err = self.compile.run_compile(fix=True)
+        compile_result, err = self.compile.run_compile(fix=True)
+        self.set_current_result("compile", compile_result)
         if err:
             logger.warning(f"Error during initial compile: {err}")
 
         logger.info(
             f"Initial compile result: "
-            f"({len(self.current_compile_result.res_data_lint)})\n"
-            + self.current_compile_result.format_readable("file_count")
+            f"({len(compile_result.res_data_lint)})\n"
+            + compile_result.format_readable("file_count")
         )
 
         self.clippy.rustup_add_clippy()
-        self.current_clippy_result, err = self.clippy.run_clippy(fix=True)
+        clippy_result, err = self.clippy.run_clippy(fix=True)
         if err:
             logger.warning(f"Error during initial clippy fix: {err}")
 
-        self.current_clippy_result.sort_by_file()
+        clippy_result.sort_by_file()
+        self.set_current_result("clippy", clippy_result)
         logger.info(
             f"Initial clippy result: "
-            f"({len(self.current_clippy_result.res_data_lint)})\n"
-            + self.current_clippy_result.format_readable("file_count")
+            f"({len(clippy_result.res_data_lint)})\n"
+            + clippy_result.format_readable("file_count")
         )
 
-        if self.current_clippy_result.is_successful():
+        if clippy_result.is_successful():
             logger.info("Initial clippy fix resolved everything")
             return False
 
@@ -450,7 +474,7 @@ class Translate:
         status_dct["compile_lints_success"] = check(
             kind="compile",
             filter_keys=filter_keys,
-            initial_result=self.current_compile_result,
+            initial_result=self.get_current_result("compile"),
             res_common=res_compile,
             err=err,
         )
@@ -459,7 +483,7 @@ class Translate:
         status_dct["clippy_lints_success"] = check(
             kind="clippy",
             filter_keys=filter_keys,
-            initial_result=self.current_clippy_result,
+            initial_result=self.get_current_result("clippy"),
             res_common=res_clippy,
             err=err,
         )
@@ -520,9 +544,8 @@ class Translate:
             self.processed_items[item]["attempts"] += 1
 
         if status_dct["success"]:
-            self.current_compile_result = res_compile
-
-            self.current_clippy_result = res_clippy
+            self.set_current_result("compile", res_compile)
+            self.set_current_result("clippy", res_clippy)
 
             self.current_tests_result = res_tests
 
@@ -623,10 +646,15 @@ class Translate:
     def _process_machine_applicable_items_in_worktree(
         self, task: TranslateTask
     ) -> bool:
+        clippy_result = self.get_current_result("clippy")
+        if clippy_result is None:
+            logger.warning("Missing current clippy result for machine-applicable task")
+            return False
+
         proc_id = self._build_proc_id(task.filter_keys, task.item)
         return self._run_task_in_worktree(
             proc_id,
-            lambda: self._process_machine_applicable_items(self.current_clippy_result),
+            lambda: self._process_machine_applicable_items(clippy_result),
         )
 
     def _log_processed_items(self):
@@ -646,12 +674,10 @@ class Translate:
         logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
 
     def _get_source_result(self, source: str) -> CargoResult | None:
-        if source == "compile":
-            return self.current_compile_result
-        if source == "clippy":
-            return self.current_clippy_result
-        logger.warning(f"Unknown task source: {source}")
-        return None
+        source_result = self.get_current_result(source)
+        if source_result is None:
+            logger.warning(f"Unknown or unavailable task source: {source}")
+        return source_result
 
     def _is_task_eligible(self, task: TranslateTask) -> bool:
         source_result = self._get_source_result(task.source)

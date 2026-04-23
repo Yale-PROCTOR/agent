@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from agent.representation import FILTER_KEY_OPT, CargoResult, CargoResultItemLint
 from agent.task_identity import build_group_signature
-from agent.task_pool import TASK_MODE, TaskKey, TranslateTask
+from agent.task_pool import SOURCE_NAME, TASK_MODE, TaskKey, TranslateTask
 
 
 def get_filter_keys(
@@ -17,7 +17,7 @@ def get_filter_keys(
 
 def build_task_for_item(
     *,
-    source: str,
+    source: SOURCE_NAME,
     item: CargoResultItemLint,
     mode: TASK_MODE,
     generation: int,
@@ -42,7 +42,7 @@ def build_task_for_item(
 
 def build_tasks_from_result(
     *,
-    source: str,
+    source: SOURCE_NAME,
     source_result: CargoResult,
     mode: TASK_MODE,
     generation: int,

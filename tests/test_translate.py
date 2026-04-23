@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from agent.base_agent import AgentResponse, BaseAgent
 from agent.representation import CargoResult, CargoResultItemLint, TestsResult
 from agent.task_identity import build_group_signature
-from agent.task_pool import TranslateTask
+from agent.task_pool import SOURCE_NAME, TranslateTask
 from agent.translate import Translate
 from agent.worktree import build_branch_name, build_worktree_path
 
@@ -71,7 +71,7 @@ def make_task(
     item: CargoResultItemLint,
     *,
     mode: str = "agent",
-    source: str = "compile",
+    source: SOURCE_NAME = "compile",
     filter_keys: list[str] | None = None,
     group_signature: str | None = None,
     generation: int = 0,
@@ -112,6 +112,55 @@ def test_Translate_group_signature_normalizes_and_joins(tmp_path: Path):
         ["clippy", "style", "needless_return", "src/lib.rs"]
     )
     assert signature == "clippy-style-needless_return-src.lib.rs"
+
+
+def test_Translate_registry_set_get_roundtrip(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    compile_result = CargoResult(res_data_lint=[make_item("src/main.rs")])
+
+    translate.set_current_result("compile", compile_result)
+
+    assert translate.get_current_result("compile") == compile_result
+
+
+def test_Translate_registry_unknown_source_returns_none(tmp_path: Path):
+    translate = make_translate(tmp_path)
+
+    assert translate.get_current_result("unknown") is None
+
+
+def test_Translate_registry_sets_multiple_sources(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    compile_result = CargoResult(res_data_lint=[make_item("src/main.rs")])
+    clippy_result = CargoResult(res_data_lint=[make_item("src/lib.rs")])
+
+    translate.set_current_result("compile", compile_result)
+    translate.set_current_result("clippy", clippy_result)
+
+    assert translate.get_current_result("compile") == compile_result
+    assert translate.get_current_result("clippy") == clippy_result
+
+
+def test_Translate_enqueue_generation_requires_all_sources(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    compile_item = make_item("src/main.rs")
+    clippy_item = make_machine_applicable_item("src/lib.rs")
+
+    translate.set_current_result("compile", CargoResult(res_data_lint=[compile_item]))
+    translate._enqueue_generation_tasks()
+    assert translate.task_queue.empty()
+
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[clippy_item]))
+    translate._enqueue_generation_tasks()
+    assert not translate.task_queue.empty()
+
+
+def test_Translate_dispatch_task_fails_for_missing_source(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    item = make_item()
+    task = make_task(item, source="compile")
+
+    assert translate._dispatch_task(task) is False
 
 
 def test_Translate_group_signature_empty_keys(tmp_path: Path):
@@ -364,8 +413,8 @@ def test_Translate_run_skips_in_flight_item_without_requeue(tmp_path: Path):
 
     task = make_task(item)
     translate._enqueue_task(task)
-    translate.current_compile_result = CargoResult(res_data_lint=[item])
-    translate.current_clippy_result = CargoResult(res_data_lint=[])
+    translate.set_current_result("compile", CargoResult(res_data_lint=[item]))
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[]))
 
     translate._setup = lambda: True  # type: ignore[method-assign]
     translate._acquire_group = lambda _key: False  # type: ignore[method-assign]
@@ -386,8 +435,8 @@ def test_Translate_run_requeues_item_on_worktree_failure(tmp_path: Path):
     item = make_item()
 
     translate._enqueue_task(make_task(item))
-    translate.current_compile_result = CargoResult(res_data_lint=[item])
-    translate.current_clippy_result = CargoResult(res_data_lint=[])
+    translate.set_current_result("compile", CargoResult(res_data_lint=[item]))
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[]))
 
     translate._setup = lambda: True  # type: ignore[method-assign]
     translate._log_processed_items = lambda: None  # type: ignore[method-assign]
@@ -420,8 +469,8 @@ def test_Translate_run_requeues_machine_applicable_item_on_failure(tmp_path: Pat
     item = make_machine_applicable_item()
 
     translate._enqueue_task(make_task(item, mode="auto_mappl", source="clippy"))
-    translate.current_compile_result = CargoResult(res_data_lint=[item])
-    translate.current_clippy_result = CargoResult(res_data_lint=[item])
+    translate.set_current_result("compile", CargoResult(res_data_lint=[item]))
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[item]))
 
     translate._setup = lambda: True  # type: ignore[method-assign]
     translate._log_processed_items = lambda: None  # type: ignore[method-assign]
@@ -529,8 +578,12 @@ def test_Translate_refresh_state_from_main_updates_queues(tmp_path: Path):
 
     translate._refresh_state_from_main()
 
-    assert translate.current_compile_result.res_data_lint == [item_compile]
-    assert translate.current_clippy_result.res_data_lint == [item_clippy]
+    compile_result = translate.get_current_result("compile")
+    clippy_result = translate.get_current_result("clippy")
+    assert compile_result is not None
+    assert clippy_result is not None
+    assert compile_result.res_data_lint == [item_compile]
+    assert clippy_result.res_data_lint == [item_clippy]
     assert not translate.task_queue.empty()
 
 

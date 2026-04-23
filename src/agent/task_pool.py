@@ -7,13 +7,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from agent.representation import CargoResultItemLint
 
 TASK_MODE = Literal["auto_mappl", "agent"]
+SOURCE_NAME = Literal["compile", "clippy"]
 TaskKey = tuple[TASK_MODE, str, int]
 
 
 class TranslateTask(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
-    source: str
+    source: SOURCE_NAME
     mode: TASK_MODE
     item: CargoResultItemLint
     filter_keys: list[str] = Field(default_factory=list)

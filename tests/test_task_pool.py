@@ -4,7 +4,7 @@ from pathlib import Path
 
 from agent.base_agent import AgentResponse, BaseAgent
 from agent.representation import CargoResult, CargoResultItemLint
-from agent.task_pool import TranslateTask
+from agent.task_pool import SOURCE_NAME, TASK_MODE, TranslateTask
 from agent.translate import Translate
 
 
@@ -57,15 +57,15 @@ def make_item(filename: str = "src/lib.rs") -> CargoResultItemLint:
 def make_task(
     item: CargoResultItemLint,
     *,
-    mode: str = "agent",
-    source: str = "compile",
+    mode: TASK_MODE = "agent",
+    source: SOURCE_NAME = "compile",
     generation: int = 0,
 ) -> TranslateTask:
     filter_keys = ["clippy", "style", "needless_return", item.filename]
     group_signature = f"clippy-style-needless_return-{item.filename.replace('/', '.')}"
     return TranslateTask(
         source=source,
-        mode=mode,  # type: ignore[arg-type]
+        mode=mode,
         item=item,
         filter_keys=filter_keys,
         group_signature=group_signature,
@@ -121,8 +121,8 @@ def test_task_pool_metrics_record_terminal_failure(tmp_path: Path):
     item = make_item()
     task = make_task(item)
 
-    translate.current_compile_result = CargoResult(res_data_lint=[item])
-    translate.current_clippy_result = CargoResult(res_data_lint=[])
+    translate.set_current_result("compile", CargoResult(res_data_lint=[item]))
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[]))
     translate._enqueue_task(task)
 
     translate._setup = lambda: True  # type: ignore[method-assign]
@@ -150,8 +150,8 @@ def test_task_pool_auto_mappl_runs_once_per_generation(tmp_path: Path):
         machine_applicable=True,
     )
 
-    translate.current_compile_result = CargoResult(res_data_lint=[])
-    translate.current_clippy_result = CargoResult(res_data_lint=[mappl_item])
+    translate.set_current_result("compile", CargoResult(res_data_lint=[]))
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[mappl_item]))
 
     translate._enqueue_generation_tasks()
     first_pass_modes: list[str] = []
@@ -183,8 +183,8 @@ def test_task_pool_attempt_equal_max_attempts_becomes_terminal(tmp_path: Path):
     item = make_item()
     task = make_task(item)
 
-    translate.current_compile_result = CargoResult(res_data_lint=[item])
-    translate.current_clippy_result = CargoResult(res_data_lint=[])
+    translate.set_current_result("compile", CargoResult(res_data_lint=[item]))
+    translate.set_current_result("clippy", CargoResult(res_data_lint=[]))
     translate._enqueue_task(task)
 
     translate._setup = lambda: True  # type: ignore[method-assign]
