@@ -3,12 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import gettempdir
 from types import SimpleNamespace
+from typing import cast
 
 from agent.base_agent import AgentResponse, BaseAgent
+from agent.participants import StageParticipant
 from agent.representation import CargoResult, CargoResultItemLint, TestsResult
 from agent.task_identity import build_group_signature
 from agent.task_pool import SOURCE_NAME, TranslateTask
-from agent.translate import SourceDescriptor, Translate
+from agent.translate import Translate
 from agent.worktree import build_branch_name, build_worktree_path
 
 
@@ -44,7 +46,7 @@ def make_translate(tmp_path: Path) -> Translate:
         filter_key_opts=["tool", "group", "lint", "filename"],
         lint_to_group_dct={},
         release=True,
-        disable_tests=True,
+        disable_participants=["tests"],
         max_attempts=3,
     )
 
@@ -249,6 +251,19 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
     )
     calls = {"compile": 0, "clippy": 0}
 
+    compile_item = CargoResultItemLint(
+        tag="clippy::style::test",
+        filename="src/main.rs",
+        rendered="test lint",
+        machine_applicable=False,
+    )
+    clippy_item = CargoResultItemLint(
+        tag="clippy::style::test2",
+        filename="src/lib.rs",
+        rendered="test lint 2",
+        machine_applicable=False,
+    )
+
     def _compile_refresh(_fix: bool):
         calls["compile"] += 1
         return CargoResult(res_data_lint=[compile_item]), ""
@@ -257,16 +272,32 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
         calls["clippy"] += 1
         return CargoResult(res_data_lint=[clippy_item]), ""
 
-    translate.source_descriptors = {
-        "compile": SourceDescriptor(
+    translate.stage_participants = {
+        "compile": StageParticipant(
             name="compile",
-            refresh_fn=_compile_refresh,
+            enabled=True,
+            schedulable=True,
             enqueue_modes=("agent",),
+            result_key="compile_lints_success",
+            filter_keys=["tool", "group", "lint", "filename"],
+            setup_fn=lambda: (CargoResult(), ""),
+            refresh_fn=_compile_refresh,
+            check_fn=lambda _: (CargoResult(), ""),
+            post_process_fn=None,
+            exit_early_fn=None,
         ),
-        "clippy": SourceDescriptor(
+        "clippy": StageParticipant(
             name="clippy",
-            refresh_fn=_clippy_refresh,
+            enabled=True,
+            schedulable=True,
             enqueue_modes=("auto_mappl", "agent"),
+            result_key="clippy_lints_success",
+            filter_keys=["tool", "group", "lint", "filename"],
+            setup_fn=lambda: (CargoResult(), ""),
+            refresh_fn=_clippy_refresh,
+            check_fn=lambda _: (CargoResult(), ""),
+            post_process_fn=None,
+            exit_early_fn=None,
         ),
     }
 
@@ -283,8 +314,8 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
     clippy_result = translate.get_current_result("clippy")
     assert compile_result is not None
     assert clippy_result is not None
-    assert compile_result.res_data_lint == [compile_item]
-    assert clippy_result.res_data_lint == [clippy_item]
+    assert cast(CargoResult, compile_result).res_data_lint == [compile_item]
+    assert cast(CargoResult, clippy_result).res_data_lint == [clippy_item]
 
 
 def test_Translate_dispatch_task_fails_for_source_not_in_descriptors(tmp_path: Path):
@@ -292,11 +323,19 @@ def test_Translate_dispatch_task_fails_for_source_not_in_descriptors(tmp_path: P
     item = make_item()
     task = make_task(item, source="clippy")
 
-    translate.source_descriptors = {
-        "compile": SourceDescriptor(
+    translate.stage_participants = {
+        "compile": StageParticipant(
             name="compile",
-            refresh_fn=lambda _fix: (CargoResult(res_data_lint=[]), ""),
+            enabled=True,
+            schedulable=True,
             enqueue_modes=("agent",),
+            result_key="compile_lints_success",
+            filter_keys=["tool", "group", "lint", "filename"],
+            setup_fn=lambda: (CargoResult(), ""),
+            refresh_fn=lambda _fix: (CargoResult(res_data_lint=[]), ""),
+            check_fn=lambda _: (CargoResult(), ""),
+            post_process_fn=None,
+            exit_early_fn=None,
         )
     }
     translate.set_current_result("clippy", CargoResult(res_data_lint=[item]))
@@ -717,14 +756,43 @@ def test_Translate_refresh_state_from_main_updates_queues(tmp_path: Path):
     translate.clippy = DummyClippy()  # type: ignore[assignment]
     translate.tests = DummyTests()  # type: ignore[assignment]
 
+    translate.stage_participants = {
+        "compile": StageParticipant(
+            name="compile",
+            enabled=True,
+            schedulable=True,
+            enqueue_modes=("auto_mappl", "agent"),
+            result_key="compile_lints_success",
+            filter_keys=["tool", "group", "lint", "filename"],
+            setup_fn=lambda: (CargoResult(), ""),
+            refresh_fn=lambda fix: translate.compile.run_compile(fix),
+            check_fn=lambda _: (CargoResult(), ""),
+            post_process_fn=None,
+            exit_early_fn=None,
+        ),
+        "clippy": StageParticipant(
+            name="clippy",
+            enabled=True,
+            schedulable=True,
+            enqueue_modes=("auto_mappl", "agent"),
+            result_key="clippy_lints_success",
+            filter_keys=["tool", "group", "lint", "filename"],
+            setup_fn=lambda: (CargoResult(), ""),
+            refresh_fn=lambda fix: translate.clippy.run_clippy(fix),
+            check_fn=lambda _: (CargoResult(), ""),
+            post_process_fn=None,
+            exit_early_fn=None,
+        ),
+    }
+
     translate._refresh_state_from_main()
 
     compile_result = translate.get_current_result("compile")
     clippy_result = translate.get_current_result("clippy")
     assert compile_result is not None
     assert clippy_result is not None
-    assert compile_result.res_data_lint == [item_compile]
-    assert clippy_result.res_data_lint == [item_clippy]
+    assert cast(CargoResult, compile_result).res_data_lint == [item_compile]
+    assert cast(CargoResult, clippy_result).res_data_lint == [item_clippy]
     assert not translate.task_queue.empty()
 
 
