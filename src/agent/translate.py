@@ -24,7 +24,6 @@ from agent.representation import (
     FILTER_KEY_OPT,
     CargoResult,
     CargoResultItemLint,
-    TestsResult,
     ToolResult,
 )
 from agent.task import (
@@ -425,7 +424,7 @@ class Translate:
         status_json: Path,
         filter_keys: list[str],
         use_fix: bool,
-    ) -> tuple[dict, CargoResult | None, CargoResult | None, TestsResult | None]:
+    ) -> dict:
         def check(
             kind: str,
             filter_keys: list[str],
@@ -479,7 +478,7 @@ class Translate:
             logger.info(f"Status stored in {status_json}")
 
         logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
-        return status_dct, None, None, None
+        return status_dct
 
     def _post_check_and_update(
         self,
@@ -488,12 +487,11 @@ class Translate:
         filter_keys: list[str],
         use_fix: bool,
     ):
-        status_dct, _, _, _ = self._status_check(
+        status_dct = self._status_check(
             status_json=status_json,
             filter_keys=filter_keys,
             use_fix=use_fix,
         )
-
         success = status_dct["success"]
 
         new_result_data: set[CargoResultItemLint] = set()
@@ -518,14 +516,13 @@ class Translate:
             self.processed_items.setdefault(item, {"attempts": 0, "solved": False})
             self.processed_items[item]["attempts"] += 1
 
-        if status_dct["success"]:
+        if success:
             for name in self.stage_participants:
                 if name in self.current_results:
                     result = self.current_results[name]
                     participant = self.stage_participants[name]
                     participant.post_process(result)
 
-        logger.info(f"Ending processing using filter keys: {filter_keys}\n")
         return success
 
     def _process_item(
