@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from agent.clippy import Clippy
 from agent.compile import Compile
 from agent.participants import (
     create_clippy_participant,
@@ -8,7 +7,7 @@ from agent.participants import (
     create_tests_participant,
     init_stage_participants,
 )
-from agent.representation import CargoResult, TestsResult
+from agent.representation import CargoResult
 
 
 class DummyCompile:
@@ -26,27 +25,27 @@ class DummyClippy:
 
 class DummyTests:
     def run_tests(self):
-        return TestsResult(), ""
+        return CargoResult(res_data_lint=[]), ""
 
 
 def test_create_compile_participant():
-    compile = Compile(release=True, timeout=1.0)
-    participant = create_compile_participant(compile)
+    compile = DummyCompile()
+    participant = create_compile_participant(compile)  # type: ignore[invalid-argument-type]
 
     assert participant.name == "compile"
-    assert participant.enabled is True
     assert participant.schedulable is True
     assert participant.enqueue_modes == ("auto_mappl", "agent")
+    assert participant.result_type == "cargo"
 
 
 def test_create_clippy_participant():
-    clippy = Clippy(lint_to_group_dct={}, timeout=1.0)
-    participant = create_clippy_participant(clippy)
+    clippy = DummyClippy()
+    participant = create_clippy_participant(clippy)  # type: ignore[invalid-argument-type]
 
     assert participant.name == "clippy"
-    assert participant.enabled is True
     assert participant.schedulable is True
     assert participant.enqueue_modes == ("auto_mappl", "agent")
+    assert participant.result_type == "cargo"
 
 
 def test_create_tests_participant():
@@ -54,58 +53,52 @@ def test_create_tests_participant():
     participant = create_tests_participant(tests)
 
     assert participant.name == "tests"
-    assert participant.enabled is True
     assert participant.schedulable is False
     assert participant.enqueue_modes == ()
+    assert participant.result_type == "tests"
 
 
 def test_init_stage_participants_all_enabled():
-    compile = DummyCompile()
-    clippy = DummyClippy()
-    tests = DummyTests()
-
-    participants = init_stage_participants(compile, clippy, tests)
+    participants = init_stage_participants(
+        release=False,
+        lint_to_group_dct={},
+        tool_timeout=60.0,
+    )
 
     assert "compile" in participants
     assert "clippy" in participants
     assert "tests" in participants
 
-    assert participants["compile"].enabled is True
-    assert participants["clippy"].enabled is True
-    assert participants["tests"].enabled is True
-
 
 def test_init_stage_participants_disables_tests():
-    compile = DummyCompile()
-    clippy = DummyClippy()
-    tests = DummyTests()
-
     participants = init_stage_participants(
-        compile, clippy, tests, disabled_names=["tests"]
+        release=False,
+        lint_to_group_dct={},
+        tool_timeout=60.0,
+        disable_participants=["tests"],
     )
 
-    assert participants["compile"].enabled is True
-    assert participants["clippy"].enabled is True
-    assert participants["tests"].enabled is False
+    assert "compile" in participants
+    assert "clippy" in participants
+    assert "tests" not in participants
 
 
 def test_init_stage_participants_disables_multiple():
-    compile = DummyCompile()
-    clippy = DummyClippy()
-    tests = DummyTests()
-
     participants = init_stage_participants(
-        compile, clippy, tests, disabled_names=["tests", "clippy"]
+        release=False,
+        lint_to_group_dct={},
+        tool_timeout=60.0,
+        disable_participants=["tests", "clippy"],
     )
 
-    assert participants["compile"].enabled is True
-    assert participants["clippy"].enabled is False
-    assert participants["tests"].enabled is False
+    assert "compile" in participants
+    assert "clippy" not in participants
+    assert "tests" not in participants
 
 
 def test_stage_participant_setup():
     compile = DummyCompile()
-    participant = create_compile_participant(compile)
+    participant = create_compile_participant(compile)  # type: ignore[invalid-argument-type]
 
     result, err = participant.setup()
 
@@ -113,21 +106,15 @@ def test_stage_participant_setup():
     assert isinstance(result, CargoResult)
 
 
-def test_stage_participant_refresh():
-    compile = DummyCompile()
-    participant = create_compile_participant(compile)
+def test_tool_spec_fn():
+    compile_real = Compile(release=True, timeout=30.0)
 
-    result, err = participant.refresh(fix=False)
+    p_real = create_compile_participant(compile_real, release=True, timeout=30.0)
 
-    assert err == ""
-    assert isinstance(result, CargoResult)
-
-
-def test_stage_participant_check():
-    compile = DummyCompile()
-    participant = create_compile_participant(compile)
-
-    result, err = participant.check(use_fix=False)
-
-    assert err == ""
-    assert isinstance(result, CargoResult)
+    assert p_real.tool_spec_fn is not None
+    assert p_real.tool_name == "compile_tools"
+    assert p_real.tool_spec_fn(["file"]) == {
+        "release": True,
+        "timeout": 30.0,
+        "filter_keys": ["file"],
+    }

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict
 
+from agent.clippy import CLIPPY_TOOLS, Clippy
+from agent.compile import COMPILE_TOOLS, Compile
 from agent.representation import CargoResult, ToolResult
 from agent.task_pool import TASK_MODE
+from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -19,16 +22,22 @@ class StageParticipant(PydanticBaseModel):
     )
 
     name: str
-    enabled: bool = True
     schedulable: bool
     enqueue_modes: tuple[TASK_MODE, ...]
     result_key: str
-    filter_keys: list[str] = []
+    result_type: Literal["cargo", "tests"] = "cargo"
+    tool_name: str = ""
+    tool_spec_fn: Callable[[list[str]], dict] | None = None
     setup_fn: Callable[[], tuple[ToolResult, str]]
     refresh_fn: Callable[[bool], tuple[ToolResult, str]]
     check_fn: Callable[[bool], tuple[ToolResult, str]]
     post_process_fn: Callable[[ToolResult], None] | None = None
     exit_early_fn: Callable[[ToolResult], bool] | None = None
+
+    def get_tool_spec(self, filter_keys: list[str]) -> dict | None:
+        if self.tool_spec_fn:
+            return self.tool_spec_fn(filter_keys)
+        return None
 
     def setup(self) -> tuple[ToolResult, str]:
         return self.setup_fn()
@@ -50,64 +59,89 @@ class StageParticipant(PydanticBaseModel):
 
 
 def create_compile_participant(
-    compile_instance: Any,
+    compile_instance: Compile,
+    release: bool = False,
+    timeout: float = 60.0,
 ) -> StageParticipant:
-    def sort_result(result: ToolResult) -> None:
+    def tool_spec_fn(filter_keys: list[str]) -> dict:
+        return {
+            "release": release,
+            "timeout": timeout,
+            "filter_keys": filter_keys,
+        }
+
+    def post_process_fn(result: ToolResult) -> None:
         cast(CargoResult, result).sort_by_file()
 
     return StageParticipant(
         name="compile",
-        enabled=True,
         schedulable=True,
         enqueue_modes=("auto_mappl", "agent"),
         result_key="compile_lints_success",
-        filter_keys=["tool", "group", "lint", "filename"],
+        result_type="cargo",
+        tool_name=COMPILE_TOOLS,
+        tool_spec_fn=tool_spec_fn,
         setup_fn=lambda: compile_instance.run_compile(fix=True),
         refresh_fn=lambda fix: compile_instance.run_compile(fix=fix),
         check_fn=lambda use_fix: compile_instance.run_compile(fix=use_fix),
-        post_process_fn=sort_result,
+        post_process_fn=post_process_fn,
         exit_early_fn=None,
     )
 
 
 def create_clippy_participant(
-    clippy_instance: Any,
+    clippy_instance: Clippy,
+    lint_to_group_dct: dict | None = None,
+    timeout: float = 60.0,
 ) -> StageParticipant:
-    def setup_wrapper() -> tuple[ToolResult, str]:
+    def tool_spec_fn(filter_keys: list[str]) -> dict:
+        return {
+            "lint_to_group_dct": lint_to_group_dct or {},
+            "timeout": timeout,
+            "filter_keys": filter_keys,
+        }
+
+    def setup_fn() -> tuple[ToolResult, str]:
         clippy_instance.rustup_add_clippy()
         return clippy_instance.run_clippy(fix=True)
 
-    def sort_result(result: ToolResult) -> None:
+    def post_process_fn(result: ToolResult) -> None:
         cast(CargoResult, result).sort_by_file()
 
-    def check_success(result: ToolResult) -> bool:
+    def exit_early_fn(result: ToolResult) -> bool:
         return result.is_successful()
 
     return StageParticipant(
         name="clippy",
-        enabled=True,
         schedulable=True,
         enqueue_modes=("auto_mappl", "agent"),
         result_key="clippy_lints_success",
-        filter_keys=["tool", "group", "lint", "filename"],
-        setup_fn=setup_wrapper,
+        result_type="cargo",
+        tool_name=CLIPPY_TOOLS,
+        tool_spec_fn=tool_spec_fn,
+        setup_fn=setup_fn,
         refresh_fn=lambda fix: clippy_instance.run_clippy(fix=fix),
         check_fn=lambda use_fix: clippy_instance.run_clippy(fix=use_fix),
-        post_process_fn=sort_result,
-        exit_early_fn=check_success,
+        post_process_fn=post_process_fn,
+        exit_early_fn=exit_early_fn,
     )
 
 
 def create_tests_participant(
     tests_instance: Any,
+    timeout: float = 60.0,
 ) -> StageParticipant:
+    def tool_spec_fn(_filter_keys: list[str]) -> dict:
+        return {"timeout": timeout}
+
     return StageParticipant(
         name="tests",
-        enabled=True,
         schedulable=False,
         enqueue_modes=(),
         result_key="tests_success",
-        filter_keys=[],
+        result_type="tests",
+        tool_name=TESTS_TOOLS,
+        tool_spec_fn=tool_spec_fn,
         setup_fn=lambda: tests_instance.run_tests(),
         refresh_fn=lambda _: tests_instance.run_tests(),
         check_fn=lambda _: tests_instance.run_tests(),
@@ -117,33 +151,42 @@ def create_tests_participant(
 
 
 def init_stage_participants(
-    compile_instance: Any,
-    clippy_instance: Any,
-    tests_instance: Any,
-    disabled_names: list[str] | None = None,
+    release: bool,
+    lint_to_group_dct: dict,
+    tool_timeout: float,
+    disable_participants: list[str] | None = None,
 ) -> dict[str, StageParticipant]:
-    disabled_set = set(disabled_names or [])
+    disabled_set = set(disable_participants or [])
 
-    compile_p = create_compile_participant(compile_instance)
-    clippy_p = create_clippy_participant(clippy_instance)
-    tests_p = create_tests_participant(tests_instance)
+    participants: dict[str, StageParticipant] = {}
 
-    participants: dict[str, StageParticipant] = {
-        compile_p.name: compile_p.model_copy(
-            update={"enabled": compile_p.name not in disabled_set}
-        ),
-        clippy_p.name: clippy_p.model_copy(
-            update={"enabled": clippy_p.name not in disabled_set}
-        ),
-        tests_p.name: tests_p.model_copy(
-            update={"enabled": tests_p.name not in disabled_set}
-        ),
-    }
+    if "compile" not in disabled_set:
+        compile = Compile(release, tool_timeout)
+        participants["compile"] = create_compile_participant(
+            compile,
+            release=release,
+            timeout=tool_timeout,
+        )
 
-    enabled_names = [p.name for p in participants.values() if p.enabled]
-    disabled_names_list = [p.name for p in participants.values() if not p.enabled]
+    if "clippy" not in disabled_set:
+        clippy = Clippy(lint_to_group_dct, tool_timeout)
+        participants["clippy"] = create_clippy_participant(
+            clippy,
+            lint_to_group_dct=lint_to_group_dct,
+            timeout=tool_timeout,
+        )
+
+    if "tests" not in disabled_set:
+        tests = Tests(tool_timeout)
+        participants["tests"] = create_tests_participant(
+            tests,
+            timeout=tool_timeout,
+        )
+
+    enabled_names = list(participants.keys())
+    disabled_names = list(disabled_set.intersection(("compile", "clippy", "tests")))
 
     logger.info(f"enabled_participants={enabled_names}")
-    logger.info(f"disabled_participants={disabled_names_list}")
+    logger.info(f"disabled_participants={disabled_names}")
 
     return participants

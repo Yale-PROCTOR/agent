@@ -275,11 +275,9 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
     translate.stage_participants = {
         "compile": StageParticipant(
             name="compile",
-            enabled=True,
             schedulable=True,
             enqueue_modes=("agent",),
             result_key="compile_lints_success",
-            filter_keys=["tool", "group", "lint", "filename"],
             setup_fn=lambda: (CargoResult(), ""),
             refresh_fn=_compile_refresh,
             check_fn=lambda _: (CargoResult(), ""),
@@ -288,11 +286,9 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
         ),
         "clippy": StageParticipant(
             name="clippy",
-            enabled=True,
             schedulable=True,
             enqueue_modes=("auto_mappl", "agent"),
             result_key="clippy_lints_success",
-            filter_keys=["tool", "group", "lint", "filename"],
             setup_fn=lambda: (CargoResult(), ""),
             refresh_fn=_clippy_refresh,
             check_fn=lambda _: (CargoResult(), ""),
@@ -326,11 +322,9 @@ def test_Translate_dispatch_task_fails_for_source_not_in_descriptors(tmp_path: P
     translate.stage_participants = {
         "compile": StageParticipant(
             name="compile",
-            enabled=True,
             schedulable=True,
             enqueue_modes=("agent",),
             result_key="compile_lints_success",
-            filter_keys=["tool", "group", "lint", "filename"],
             setup_fn=lambda: (CargoResult(), ""),
             refresh_fn=lambda _fix: (CargoResult(res_data_lint=[]), ""),
             check_fn=lambda _: (CargoResult(), ""),
@@ -752,33 +746,27 @@ def test_Translate_refresh_state_from_main_updates_queues(tmp_path: Path):
         def run_tests(self):
             return TestsResult(), ""
 
-    translate.compile = DummyCompile()  # type: ignore[assignment]
-    translate.clippy = DummyClippy()  # type: ignore[assignment]
-    translate.tests = DummyTests()  # type: ignore[assignment]
-
     translate.stage_participants = {
         "compile": StageParticipant(
             name="compile",
-            enabled=True,
             schedulable=True,
             enqueue_modes=("auto_mappl", "agent"),
             result_key="compile_lints_success",
-            filter_keys=["tool", "group", "lint", "filename"],
+            result_type="cargo",
             setup_fn=lambda: (CargoResult(), ""),
-            refresh_fn=lambda fix: translate.compile.run_compile(fix),
+            refresh_fn=lambda fix: DummyCompile().run_compile(fix),
             check_fn=lambda _: (CargoResult(), ""),
             post_process_fn=None,
             exit_early_fn=None,
         ),
         "clippy": StageParticipant(
             name="clippy",
-            enabled=True,
             schedulable=True,
             enqueue_modes=("auto_mappl", "agent"),
             result_key="clippy_lints_success",
-            filter_keys=["tool", "group", "lint", "filename"],
+            result_type="cargo",
             setup_fn=lambda: (CargoResult(), ""),
-            refresh_fn=lambda fix: translate.clippy.run_clippy(fix),
+            refresh_fn=lambda fix: DummyClippy().run_clippy(fix),
             check_fn=lambda _: (CargoResult(), ""),
             post_process_fn=None,
             exit_early_fn=None,

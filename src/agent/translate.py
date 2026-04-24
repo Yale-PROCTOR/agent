@@ -9,15 +9,16 @@ from time import time
 from typing import cast, get_args
 
 from agent.base_agent import BaseAgent
-from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.clippy_lint_map import ClippyLintMap
-from agent.compile import COMPILE_TOOLS, Compile
 from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS, Git
 from agent.glob import GlobTool
 from agent.grep import GrepTool
 from agent.openai_agent import OpenAIAgent
-from agent.participants import StageParticipant, init_stage_participants
+from agent.participants import (
+    StageParticipant,
+    init_stage_participants,
+)
 from agent.prompts import create_instructions_prompt
 from agent.representation import (
     FILTER_KEY_OPT,
@@ -30,7 +31,6 @@ from agent.task_builder import build_tasks_from_result
 from agent.task_identity import build_group_signature, build_proc_id
 from agent.task_pool import SOURCE_NAME, TASK_MODE, TranslateTask
 from agent.task_scheduler import TaskScheduler
-from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
 from agent.worktree import (
     TaskOutcome,
@@ -74,18 +74,15 @@ class Translate:
         self.llm_file_log_dir = res_dir / "llm_response_logs"
         self.status_logs_dir = res_dir / "status_logs"
 
-        self.compile: Compile = Compile(release, tool_timeout)
-        self.clippy: Clippy = Clippy(lint_to_group_dct, tool_timeout)
-        self.tests: Tests = Tests(tool_timeout, disable="tests" in disable_participants)
         self.git: Git
         self.main_git: Git
         self.merge_lock = Lock()
 
         self.stage_participants: dict[str, StageParticipant] = init_stage_participants(
-            self.compile,
-            self.clippy,
-            self.tests,
-            disable_participants,
+            release=release,
+            lint_to_group_dct=lint_to_group_dct,
+            tool_timeout=tool_timeout,
+            disable_participants=disable_participants,
         )
 
         self.current_results: dict[str, ToolResult] = {}
@@ -134,7 +131,7 @@ class Translate:
         return [
             name
             for name, p in self.stage_participants.items()
-            if p.enabled and p.schedulable and name not in self.current_results
+            if p.schedulable and name not in self.current_results
         ]
 
     def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
@@ -181,8 +178,6 @@ class Translate:
 
             refreshed_results: dict[str, ToolResult] = {}
             for name, participant in self.stage_participants.items():
-                if not participant.enabled:
-                    continue
                 result, err = participant.refresh(fix=False)
                 if err:
                     logger.warning(f"Error refreshing {name} state: {err}")
@@ -198,21 +193,15 @@ class Translate:
                 f"{previous_generation} -> {self.generation}"
             )
             self._enqueue_generation_tasks()
-            compile_result = self.current_results.get("compile")
-            clippy_result = self.current_results.get("clippy")
-            compile_lints = (
-                cast(CargoResult, compile_result).res_data_lint
-                if compile_result
-                else []
-            )
-            clippy_lints = (
-                cast(CargoResult, clippy_result).res_data_lint if clippy_result else []
-            )
+            cargo_lints: list[CargoResultItemLint] = []
+            for p in self.stage_participants.values():
+                if p.result_type == "cargo":
+                    result = self.current_results.get(p.name)
+                    if isinstance(result, CargoResult):
+                        cargo_lints.extend(result.res_data_lint)
             logger.info(
-                "Refreshed state and enqueued tasks for generation "
-                f"{self.generation} "
-                f"(compile_lints={len(compile_lints)}, "
-                f"clippy_lints={len(clippy_lints)})"
+                f"Refreshed state for generation {self.generation}\n"
+                f" and enqueued {len(cargo_lints)} tasks"
             )
 
         finally:
@@ -263,9 +252,7 @@ class Translate:
             return
 
         schedulable_participants = [
-            (name, p)
-            for name, p in self.stage_participants.items()
-            if p.enabled and p.schedulable
+            (name, p) for name, p in self.stage_participants.items() if p.schedulable
         ]
 
         if not self.scheduler.is_auto_attempted(self.generation):
@@ -316,10 +303,6 @@ class Translate:
         chdir(self.project_dir)
 
         for name, participant in self.stage_participants.items():
-            if not participant.enabled:
-                logger.info(f"Skipping disabled participant: {name}")
-                continue
-
             result, err = participant.setup()
             if err:
                 logger.warning(f"Error during initial {name}: {err}")
@@ -329,22 +312,19 @@ class Translate:
                 len(result.res_data_lint) if isinstance(result, CargoResult) else 0
             )
             logger.info(
-                f"Initial {name} result: "
-                f"({lint_count})"
-                f"\n{result.format_readable('file_count')}"
+                f"Initial {name} result ({lint_count}):\n"
+                f"{result.format_readable('file_count')}"
             )
             participant.post_process(result)
 
         enabled_non_schedulable = [
-            p.name
-            for p in self.stage_participants.values()
-            if p.enabled and not p.schedulable
+            p.name for p in self.stage_participants.values() if not p.schedulable
         ]
 
         for p in self.stage_participants.values():
-            if p.enabled and p.schedulable:
+            if p.schedulable:
                 result = self.current_results.get(p.name)
-                if result and p.should_exit_early(result):
+                if result and p.exit_early_fn and p.exit_early_fn(result):
                     logger.info(f"Initial {p.name} resolved everything")
                     return False
 
@@ -381,28 +361,18 @@ class Translate:
         filter_keys: list[str],
     ) -> tuple[str, list[tuple[str, dict]]]:
 
-        available_tool_specs: dict[str, dict] = {
-            COMPILE_TOOLS: {
-                "release": self.release,
-                "timeout": self.tool_timeout,
-                "filter_keys": filter_keys,
-            },
-            CLIPPY_TOOLS: {
-                "lint_to_group_dct": self.lint_to_group_dct,
-                "timeout": self.tool_timeout,
-                "filter_keys": filter_keys,
-            },
-            TESTS_TOOLS: {
-                "timeout": self.tool_timeout,
-                "disable": "tests" in self.disable_participants,
-            },
-            GIT_TOOLS: {
-                "project_dir": self.project_dir,
-            },
-            EDITOR_TOOLS: {},
-            GlobTool.name: {},
-            GrepTool.name: {},
-        }
+        available_tool_specs: dict[str, dict] = {}
+
+        for participant in self.stage_participants.values():
+            spec = participant.get_tool_spec(filter_keys)
+            if spec:
+                available_tool_specs[participant.tool_name] = spec
+
+        available_tool_specs[GIT_TOOLS] = {"project_dir": self.project_dir}
+        available_tool_specs[EDITOR_TOOLS] = {}
+        available_tool_specs[GlobTool.name] = {}
+        available_tool_specs[GrepTool.name] = {}
+
         for name in available_tool_specs:
             assert name in BaseAgent.available_tool_names
 
@@ -481,24 +451,17 @@ class Translate:
         }
 
         for name, participant in self.stage_participants.items():
-            if not participant.enabled:
-                logger.info(f"Skipping disabled participant: {name}")
-                status_dct[participant.result_key] = True
-                continue
-
             result, err = participant.check(use_fix=use_fix)
 
             status_dct[participant.result_key] = check(
                 kind=name,
-                filter_keys=participant.filter_keys,
+                filter_keys=filter_keys,
                 initial_result=self.get_current_result(name),
                 res_common=result,
                 err=err,
             )
 
-        enabled_keys = [
-            p.result_key for p in self.stage_participants.values() if p.enabled
-        ]
+        enabled_keys = [p.result_key for p in self.stage_participants.values()]
         success = all(status_dct.get(key, False) for key in enabled_keys)
         status_dct["success"] = success
 
@@ -529,11 +492,12 @@ class Translate:
 
         success = status_dct["success"]
 
-        compile_result = cast(CargoResult | None, self.current_results.get("compile"))
-        clippy_result = cast(CargoResult | None, self.current_results.get("clippy"))
-        compile_lints = set(compile_result.res_data_lint) if compile_result else set()
-        clippy_lints = set(clippy_result.res_data_lint) if clippy_result else set()
-        new_result_data = compile_lints.union(clippy_lints)
+        new_result_data: set[CargoResultItemLint] = set()
+        for p in self.stage_participants.values():
+            if p.result_type == "cargo":
+                result = self.current_results.get(p.name)
+                if isinstance(result, CargoResult):
+                    new_result_data.update(result.res_data_lint)
 
         solved = set()
         unsolved = target_items

@@ -28,9 +28,8 @@ logger = getLogger(__name__)
 class Tests:
     __test__ = False
 
-    def __init__(self, timeout: float, disable: bool = False):
+    def __init__(self, timeout: float):
         self.timeout = timeout
-        self.disable = disable
 
     def _parse_xml(self, xml_path: Path, test_vectors_path: Path) -> TestsResultItem:
         if not xml_path.exists():
@@ -86,10 +85,6 @@ class Tests:
         return TestsResultItem(**ret_dct)
 
     def run_tests(self, timeout: float | None = None) -> tuple[TestsResult, str]:
-        if self.disable:
-            logger.info("Tests are disabled")
-            return TestsResult(res_data=TestsResultItem()), ""
-
         timeout = timeout or self.timeout
 
         script = "run_tests"
@@ -181,8 +176,8 @@ class RunTestsObservation(Observation):
 
 
 class RunTestsExecutor(ToolExecutor):
-    def __init__(self, timeout: float, disable: bool = False):
-        self.tests = Tests(timeout, disable)
+    def __init__(self, timeout: float):
+        self.tests = Tests(timeout)
 
     def __call__(self, action: RunTestsAction, conversation: object = None):
         result, error = self.tests.run_tests()
@@ -208,9 +203,8 @@ class RunTestsTool(ToolDefinition[RunTestsAction, RunTestsObservation]):
 def _make_tests_tools(
     conv_state,
     timeout: float,
-    disable: bool = False,
 ) -> Sequence[ToolDefinition]:
-    executor = RunTestsExecutor(timeout, disable)
+    executor = RunTestsExecutor(timeout)
     return [
         *RunTestsTool.create(executor),
     ]
