@@ -9,7 +9,7 @@ from pydantic import ConfigDict
 from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.compile import COMPILE_TOOLS, Compile
 from agent.representation import CargoResult, ToolResult
-from agent.task_pool import TASK_MODE
+from agent.task import TASK_MODE
 from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
 

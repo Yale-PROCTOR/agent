@@ -27,10 +27,14 @@ from agent.representation import (
     TestsResult,
     ToolResult,
 )
-from agent.task_builder import build_tasks_from_result
-from agent.task_identity import build_group_signature, build_proc_id
-from agent.task_pool import SOURCE_NAME, TASK_MODE, TranslateTask
-from agent.task_scheduler import TaskScheduler
+from agent.task import (
+    TASK_MODE,
+    TaskScheduler,
+    TranslateTask,
+    build_group_signature,
+    build_proc_id,
+    build_tasks_from_result,
+)
 from agent.utils import getLogger
 from agent.worktree import (
     TaskOutcome,
@@ -232,7 +236,7 @@ class Translate:
         mode: TASK_MODE,
     ):
         tasks = build_tasks_from_result(
-            source=cast(SOURCE_NAME, source),
+            source=source,
             source_result=source_result,
             mode=mode,
             generation=self.generation,

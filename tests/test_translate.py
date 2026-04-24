@@ -8,8 +8,7 @@ from typing import cast
 from agent.base_agent import AgentResponse, BaseAgent
 from agent.participants import StageParticipant
 from agent.representation import CargoResult, CargoResultItemLint, TestsResult
-from agent.task_identity import build_group_signature
-from agent.task_pool import SOURCE_NAME, TranslateTask
+from agent.task import TranslateTask, build_group_signature
 from agent.translate import Translate
 from agent.worktree import build_branch_name, build_worktree_path
 
@@ -73,7 +72,7 @@ def make_task(
     item: CargoResultItemLint,
     *,
     mode: str = "agent",
-    source: SOURCE_NAME = "compile",
+    source: str = "compile",
     filter_keys: list[str] | None = None,
     group_signature: str | None = None,
     generation: int = 0,

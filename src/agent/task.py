@@ -1,9 +1,30 @@
 from __future__ import annotations
 
 from queue import Empty, Queue
+from typing import ClassVar, Literal
 
-from agent.representation import CargoResultItemLint
-from agent.task_pool import TaskKey, TranslateTask
+from pydantic import BaseModel, ConfigDict, Field
+
+from agent.representation import FILTER_KEY_OPT, CargoResult, CargoResultItemLint
+
+TASK_MODE = Literal["auto_mappl", "agent"]
+TaskKey = tuple[TASK_MODE, str, int]
+
+
+class TranslateTask(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
+
+    source: str
+    mode: TASK_MODE
+    item: CargoResultItemLint
+    filter_keys: list[str] = Field(default_factory=list)
+    group_signature: str
+    attempt: int = 1
+    generation: int = 0
+
+    @property
+    def key(self) -> TaskKey:
+        return (self.mode, self.group_signature, self.generation)
 
 
 class TaskScheduler:
@@ -92,3 +113,77 @@ class TaskScheduler:
                 f"{sorted(overlap)}"
             )
         return violations
+
+
+def get_filter_keys(
+    item: CargoResultItemLint,
+    mode: TASK_MODE,
+    opts: list[FILTER_KEY_OPT],
+) -> list[str]:
+    if mode == "auto_mappl":
+        return ["machine_applicable"]
+    return CargoResult.filter_keys_from_opts(item, opts)
+
+
+def build_group_signature(filter_keys: list[str]) -> str:
+    normalized = [key.strip().replace("/", ".") for key in filter_keys if key.strip()]
+    if not normalized:
+        return "all"
+    return "-".join(normalized)
+
+
+def build_proc_id(group_signature: str, attempt: int) -> str:
+    return f"{group_signature}-a{attempt}"
+
+
+def build_task_for_item(
+    *,
+    source: str,
+    item: CargoResultItemLint,
+    mode: TASK_MODE,
+    generation: int,
+    filter_key_opts: list[FILTER_KEY_OPT],
+    group_attempts: dict[TaskKey, int],
+) -> TranslateTask:
+    filter_keys = get_filter_keys(item, mode, filter_key_opts)
+    group_signature = build_group_signature(filter_keys)
+    key: TaskKey = (mode, group_signature, generation)
+    attempt = group_attempts.get(key, 0) + 1
+
+    return TranslateTask(
+        source=source,
+        mode=mode,
+        item=item,
+        filter_keys=filter_keys,
+        group_signature=group_signature,
+        attempt=attempt,
+        generation=generation,
+    )
+
+
+def build_tasks_from_result(
+    *,
+    source: str,
+    source_result: CargoResult,
+    mode: TASK_MODE,
+    generation: int,
+    filter_key_opts: list[FILTER_KEY_OPT],
+    group_attempts: dict[TaskKey, int],
+) -> list[TranslateTask]:
+    tasks: list[TranslateTask] = []
+    for item in source_result.res_data_lint:
+        if mode == "auto_mappl" and not item.machine_applicable:
+            continue
+
+        tasks.append(
+            build_task_for_item(
+                source=source,
+                item=item,
+                mode=mode,
+                generation=generation,
+                filter_key_opts=filter_key_opts,
+                group_attempts=group_attempts,
+            )
+        )
+
+    return tasks
