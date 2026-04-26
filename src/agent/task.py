@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agent.representation import FILTER_KEY_OPT, CargoResult, CargoResultItemLint
 
-TASK_MODE = Literal["auto_mappl", "agent"]
+TASK_MODE = Literal["mappl", "agent"]
 TaskKey = tuple[TASK_MODE, str, int]
 
 
@@ -43,7 +43,7 @@ class TaskScheduler:
             "terminal_failure": 0,
             "stale_dropped": 0,
             "inflight_collisions": 0,
-            "auto_mappl_runs": 0,
+            "mappl_runs": 0,
             "invariant_violations": 0,
         }
 
@@ -120,7 +120,7 @@ def get_filter_keys(
     mode: TASK_MODE,
     opts: list[FILTER_KEY_OPT],
 ) -> list[str]:
-    if mode == "auto_mappl":
+    if mode == "mappl":
         return ["machine_applicable"]
     return CargoResult.filter_keys_from_opts(item, opts)
 
@@ -168,7 +168,7 @@ def build_tasks_from_result(
 ) -> list[TranslateTask]:
     tasks: list[TranslateTask] = []
     for item in source_result.res_data_lint:
-        if mode == "auto_mappl" and not item.machine_applicable:
+        if mode == "mappl" and not item.machine_applicable:
             continue
 
         tasks.append(

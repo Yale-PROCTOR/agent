@@ -129,9 +129,9 @@ def test_build_group_signature_empty_fallback():
     assert got == "all"
 
 
-def test_get_filter_keys_auto_mappl_ignores_opts():
+def test_get_filter_keys_mappl_ignores_opts():
     item = make_item(machine_applicable=True, filename="src/lib.rs")
-    got = get_filter_keys(item, "auto_mappl", ["tool", "group", "lint", "filename"])
+    got = get_filter_keys(item, "mappl", ["tool", "group", "lint", "filename"])
     assert got == ["machine_applicable"]
 
 
@@ -157,7 +157,7 @@ def test_build_tasks_from_result_agent_mode():
     assert task.attempt == 1
 
 
-def test_build_tasks_from_result_auto_mappl_filters_non_mappl():
+def test_build_tasks_from_result_mappl_filters_non_mappl():
     mappl = make_item(machine_applicable=True, filename="src/a.rs")
     non_mappl = make_item(machine_applicable=False, filename="src/b.rs")
     source_result = CargoResult(res_data_lint=[mappl, non_mappl])
@@ -165,7 +165,7 @@ def test_build_tasks_from_result_auto_mappl_filters_non_mappl():
     tasks = build_tasks_from_result(
         source="clippy",
         source_result=source_result,
-        mode="auto_mappl",
+        mode="mappl",
         generation=0,
         filter_key_opts=["tool", "group", "lint", "filename"],
         group_attempts={},

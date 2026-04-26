@@ -81,7 +81,7 @@ def make_task(
     if filter_keys is None:
         filter_keys = (
             ["machine_applicable"]
-            if mode == "auto_mappl"
+            if mode == "mappl"
             else [
                 "clippy",
                 "style",
@@ -93,7 +93,7 @@ def make_task(
     if group_signature is None:
         group_signature = (
             "machine_applicable"
-            if mode == "auto_mappl"
+            if mode == "mappl"
             else (f"clippy-style-needless_return-{item.filename.replace('/', '.')}")
         )
 
@@ -188,10 +188,10 @@ def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
         translate.scheduler.clear_key_state(task.key)
 
     assert first_pass.count(("compile", "agent")) == 1
-    assert first_pass.count(("compile", "auto_mappl")) == 1
+    assert first_pass.count(("compile", "mappl")) == 1
     assert first_pass.count(("clippy", "agent")) == 1
-    assert first_pass.count(("clippy", "auto_mappl")) == 0
-    assert len([pair for pair in first_pass if pair[1] == "auto_mappl"]) == 1
+    assert first_pass.count(("clippy", "mappl")) == 0
+    assert len([pair for pair in first_pass if pair[1] == "mappl"]) == 1
 
     translate._enqueue_generation_tasks()
     second_pass = []
@@ -203,12 +203,12 @@ def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
         translate.scheduler.clear_key_state(task.key)
 
     assert second_pass.count(("compile", "agent")) == 1
-    assert second_pass.count(("compile", "auto_mappl")) == 0
+    assert second_pass.count(("compile", "mappl")) == 0
     assert second_pass.count(("clippy", "agent")) == 1
-    assert second_pass.count(("clippy", "auto_mappl")) == 0
+    assert second_pass.count(("clippy", "mappl")) == 0
 
 
-def test_Translate_enqueue_generation_allows_compile_auto_mappl_only(tmp_path: Path):
+def test_Translate_enqueue_generation_allows_compile_mappl_only(tmp_path: Path):
     translate = make_translate(tmp_path)
     compile_item = CargoResultItemLint(
         tag="rustc::warning::unused_mut",
@@ -230,7 +230,7 @@ def test_Translate_enqueue_generation_allows_compile_auto_mappl_only(tmp_path: P
         tasks.append((task.source, task.mode))
         translate.scheduler.clear_key_state(task.key)
 
-    assert ("compile", "auto_mappl") in tasks
+    assert ("compile", "mappl") in tasks
 
 
 def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Path):
@@ -286,7 +286,7 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
         "clippy": StageParticipant(
             name="clippy",
             schedulable=True,
-            enqueue_modes=("auto_mappl", "agent"),
+            enqueue_modes=("mappl", "agent"),
             result_key="clippy_lints_success",
             setup_fn=lambda: (CargoResult(), ""),
             refresh_fn=_clippy_refresh,
@@ -626,9 +626,7 @@ def test_Translate_run_requeues_machine_applicable_item_on_failure(tmp_path: Pat
     translate = make_translate(tmp_path)
     item = make_machine_applicable_item()
 
-    translate.scheduler.enqueue_task(
-        make_task(item, mode="auto_mappl", source="clippy")
-    )
+    translate.scheduler.enqueue_task(make_task(item, mode="mappl", source="clippy"))
     translate.current_results["compile"] = CargoResult(res_data_lint=[item])
     translate.current_results["clippy"] = CargoResult(res_data_lint=[item])
 
@@ -736,7 +734,7 @@ def test_Translate_refresh_state_from_main_updates_queues(tmp_path: Path):
         "compile": StageParticipant(
             name="compile",
             schedulable=True,
-            enqueue_modes=("auto_mappl", "agent"),
+            enqueue_modes=("mappl", "agent"),
             result_key="compile_lints_success",
             result_type="cargo",
             setup_fn=lambda: (CargoResult(), ""),
@@ -748,7 +746,7 @@ def test_Translate_refresh_state_from_main_updates_queues(tmp_path: Path):
         "clippy": StageParticipant(
             name="clippy",
             schedulable=True,
-            enqueue_modes=("auto_mappl", "agent"),
+            enqueue_modes=("mappl", "agent"),
             result_key="clippy_lints_success",
             result_type="cargo",
             setup_fn=lambda: (CargoResult(), ""),
@@ -837,7 +835,7 @@ def test_scheduler_metrics_record_terminal_failure(tmp_path: Path):
     assert translate.scheduler.metrics["terminal_failure"] >= 1
 
 
-def test_auto_mappl_runs_once_per_generation(tmp_path: Path):
+def test_mappl_runs_once_per_generation(tmp_path: Path):
     translate = make_translate(tmp_path)
     mappl_item = CargoResultItemLint(
         tag="clippy::style::needless_return",
@@ -858,7 +856,7 @@ def test_auto_mappl_runs_once_per_generation(tmp_path: Path):
         first_pass_modes.append(task.mode)
         translate.scheduler.clear_key_state(task.key)
 
-    assert first_pass_modes.count("auto_mappl") == 1
+    assert first_pass_modes.count("mappl") == 1
     assert first_pass_modes.count("agent") == 1
 
     translate._enqueue_generation_tasks()
@@ -870,7 +868,7 @@ def test_auto_mappl_runs_once_per_generation(tmp_path: Path):
         second_pass_modes.append(task.mode)
         translate.scheduler.clear_key_state(task.key)
 
-    assert second_pass_modes.count("auto_mappl") == 0
+    assert second_pass_modes.count("mappl") == 0
     assert second_pass_modes.count("agent") == 1
 
 

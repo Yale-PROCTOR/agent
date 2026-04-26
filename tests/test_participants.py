@@ -34,7 +34,7 @@ def test_create_compile_participant():
 
     assert participant.name == "compile"
     assert participant.schedulable is True
-    assert participant.enqueue_modes == ("auto_mappl", "agent")
+    assert participant.enqueue_modes == ("mappl", "agent")
     assert participant.result_type == "cargo"
 
 
@@ -44,7 +44,7 @@ def test_create_clippy_participant():
 
     assert participant.name == "clippy"
     assert participant.schedulable is True
-    assert participant.enqueue_modes == ("auto_mappl", "agent")
+    assert participant.enqueue_modes == ("mappl", "agent")
     assert participant.result_type == "cargo"
 
 

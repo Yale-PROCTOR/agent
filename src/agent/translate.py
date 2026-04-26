@@ -68,7 +68,7 @@ class Translate:
         self.release = release
         self.disable_participants = disable_participants
         self.max_attempts = max_attempts
-        self.mappl_clippy_calls = 0
+        self.mappl_calls = 0
 
         self.llm_file_log_dir = res_dir / "llm_response_logs"
         self.status_logs_dir = res_dir / "status_logs"
@@ -250,11 +250,11 @@ class Translate:
 
         if not self.scheduler.is_auto_attempted(self.generation):
             for name, participant in schedulable_participants:
-                if "auto_mappl" in participant.enqueue_modes:
+                if "mappl" in participant.enqueue_modes:
                     self._enqueue_tasks_from_result(
                         source=name,
                         source_result=cast(CargoResult, self.current_results[name]),
-                        mode="auto_mappl",
+                        mode="mappl",
                     )
             self.scheduler.mark_auto_attempted(self.generation)
 
@@ -560,16 +560,14 @@ class Translate:
         )
 
     def _process_machine_applicable_items(self, source_result: CargoResult) -> bool:
-        self.mappl_clippy_calls += 1
-        logger.info(f"#{self.mappl_clippy_calls} Processing machine_applicable items")
+        self.mappl_calls += 1
+        logger.info(f"#{self.mappl_calls} Processing machine_applicable items")
 
         filter_keys = ["machine_applicable"]
         filtered_source_result = source_result.filter(filter_keys)
         target_items = set(filtered_source_result.res_data_lint)
 
-        status_json = (
-            self.status_logs_dir / f"status-mappl-{self.mappl_clippy_calls}.json"
-        )
+        status_json = self.status_logs_dir / f"status-mappl-{self.mappl_calls}.json"
         return self._post_check_and_update(
             target_items=target_items,
             status_json=status_json,
@@ -632,7 +630,7 @@ class Translate:
         if source_result is None:
             return False
 
-        if task.mode == "auto_mappl":
+        if task.mode == "mappl":
             return self._process_machine_applicable_items_in_worktree(task)
         return self._process_item_in_worktree(task, source_result)
 
@@ -665,8 +663,8 @@ class Translate:
 
             try:
                 self.scheduler.inc_metric("dispatched")
-                if task.mode == "auto_mappl":
-                    self.scheduler.inc_metric("auto_mappl_runs")
+                if task.mode == "mappl":
+                    self.scheduler.inc_metric("mappl_runs")
                 success = self._dispatch_task(task)
             finally:
                 self.scheduler.release_group(key)
@@ -675,7 +673,7 @@ class Translate:
                 attempt = self.scheduler.bump_attempt(key)
                 self.scheduler.inc_metric("retryable_failure")
 
-                if task.mode == "auto_mappl":
+                if task.mode == "mappl":
                     # only once per generation for machine applicable auto path
                     self.scheduler.clear_key_state(key)
                     self.scheduler.inc_metric("terminal_failure")

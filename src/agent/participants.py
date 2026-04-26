@@ -76,7 +76,7 @@ def create_compile_participant(
     return StageParticipant(
         name="compile",
         schedulable=True,
-        enqueue_modes=("auto_mappl", "agent"),
+        enqueue_modes=("mappl", "agent"),
         result_key="compile_lints_success",
         result_type="cargo",
         tool_name=COMPILE_TOOLS,
@@ -114,7 +114,7 @@ def create_clippy_participant(
     return StageParticipant(
         name="clippy",
         schedulable=True,
-        enqueue_modes=("auto_mappl", "agent"),
+        enqueue_modes=("mappl", "agent"),
         result_key="clippy_lints_success",
         result_type="cargo",
         tool_name=CLIPPY_TOOLS,
