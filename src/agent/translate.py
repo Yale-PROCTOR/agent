@@ -31,14 +31,10 @@ from agent.task import (
     TaskScheduler,
     TranslateTask,
     build_group_signature,
-    build_proc_id,
     build_tasks_from_result,
 )
 from agent.utils import getLogger
-from agent.worktree import (
-    TaskOutcome,
-    WorktreeTaskRunner,
-)
+from agent.worktree import WorktreeTaskRunner
 
 logger = getLogger(__name__)
 
@@ -92,69 +88,9 @@ class Translate:
 
         self.scheduler = TaskScheduler()
         self.generation = 0
-        self.task_pool_metrics = self.scheduler.metrics
 
         self.processed_items: dict[CargoResultItemLint, dict] = {}
-        self.last_task_result: TaskOutcome | None = None
         self.worktree_runner: WorktreeTaskRunner | None = None
-
-    @property
-    def task_queue(self):
-        return self.scheduler.task_queue
-
-    @property
-    def queued_groups(self):
-        return self.scheduler.queued_groups
-
-    @property
-    def in_flight_groups(self):
-        return self.scheduler.in_flight_groups
-
-    @property
-    def group_pending_items(self):
-        return self.scheduler.group_pending_items
-
-    @property
-    def group_attempts(self):
-        return self.scheduler.group_attempts
-
-    @property
-    def auto_attempted_generations(self):
-        return self.scheduler.auto_attempted_generations
-
-    def get_current_result(self, source: str) -> ToolResult | None:
-        if source not in self.stage_participants:
-            return None
-        return self.current_results.get(source)
-
-    def set_current_result(self, source: str, result: ToolResult):
-        self.current_results[source] = result
-
-    def _missing_required_sources(self) -> list[str]:
-        return [
-            name
-            for name, p in self.stage_participants.items()
-            if p.schedulable and name not in self.current_results
-        ]
-
-    def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
-        if self.worktree_runner is None:
-            self.worktree_runner = WorktreeTaskRunner(
-                main_git=self.main_git,
-                merge_lock=self.merge_lock,
-                refresh_state_from_main=self._refresh_state_from_main,
-                logger=logger,
-            )
-        return self.worktree_runner
-
-    def _next_attempt(self, item: CargoResultItemLint) -> int:
-        info = self.processed_items.get(item, {})
-        return int(info.get("attempts", 0)) + 1
-
-    def _build_proc_id(self, filter_keys: list[str], item: CargoResultItemLint) -> str:
-        signature = build_group_signature(filter_keys)
-        attempt = self._next_attempt(item)
-        return build_proc_id(signature, attempt)
 
     @contextmanager
     def _worktree_scope(self, worktree_path: Path):
@@ -174,6 +110,54 @@ class Translate:
             self.project_id = previous_project_id
             self.git = previous_git
 
+    def _setup(self) -> bool:
+        cargo_toml = self.project_dir / "Cargo.toml"
+        if not cargo_toml.exists():
+            logger.critical(f"{cargo_toml} does not exist")
+            return False
+
+        self.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
+        self.status_logs_dir.mkdir(parents=True, exist_ok=True)
+
+        chdir(self.project_dir)
+
+        for name, participant in self.stage_participants.items():
+            result, err = participant.setup()
+            if err:
+                logger.warning(f"Error during initial {name}: {err}")
+
+            self.current_results[name] = result
+            lint_count = (
+                len(result.res_data_lint) if isinstance(result, CargoResult) else 0
+            )
+            logger.info(
+                f"Initial {name} result ({lint_count}):\n"
+                f"{result.format_readable('file_count')}"
+            )
+            participant.post_process(result)
+
+        enabled_non_schedulable = [
+            p.name for p in self.stage_participants.values() if not p.schedulable
+        ]
+
+        for p in self.stage_participants.values():
+            if p.schedulable:
+                result = self.current_results.get(p.name)
+                if result and p.should_exit_early(result):
+                    logger.info(f"Initial {p.name} resolved everything")
+                    return False
+
+        if enabled_non_schedulable:
+            logger.info(f"Participants requiring completion: {enabled_non_schedulable}")
+
+        self._enqueue_generation_tasks()
+
+        self.git = Git(self.project_dir)
+        self.main_git = self.git
+        self._ensure_worktree_runner()
+
+        return True
+
     def _refresh_state_from_main(self):
         previous_cwd = Path.cwd()
         try:
@@ -187,7 +171,7 @@ class Translate:
                 refreshed_results[name] = result
 
             for source, result in refreshed_results.items():
-                self.set_current_result(source, result)
+                self.current_results[source] = result
 
             previous_generation = self.generation
             self.generation += 1
@@ -210,23 +194,29 @@ class Translate:
         finally:
             chdir(previous_cwd)
 
+    def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
+        if self.worktree_runner is None:
+            self.worktree_runner = WorktreeTaskRunner(
+                main_git=self.main_git,
+                merge_lock=self.merge_lock,
+                refresh_state_from_main=self._refresh_state_from_main,
+            )
+        return self.worktree_runner
+
     def _run_task_in_worktree(self, proc_id: str, task_fn) -> bool:
         outcome = self._ensure_worktree_runner().run_task(
             proc_id=proc_id,
             task_fn=task_fn,
             worktree_scope_factory=self._worktree_scope,
         )
-        self.last_task_result = outcome
         return outcome.success
 
-    def _acquire_group(self, key: tuple[TASK_MODE, str, int]) -> bool:
-        return self.scheduler.acquire_group(key)
-
-    def _release_group(self, key: tuple[TASK_MODE, str, int]):
-        self.scheduler.release_group(key)
-
-    def _enqueue_task(self, task: TranslateTask):
-        self.scheduler.enqueue_task(task)
+    def _missing_required_sources(self) -> list[str]:
+        return [
+            name
+            for name, p in self.stage_participants.items()
+            if p.schedulable and name not in self.current_results
+        ]
 
     def _enqueue_tasks_from_result(
         self,
@@ -243,7 +233,7 @@ class Translate:
             group_attempts=self.scheduler.group_attempts,
         )
         for task in tasks:
-            self._enqueue_task(task)
+            self.scheduler.enqueue_task(task)
 
     def _enqueue_generation_tasks(self):
         missing_sources = self._missing_required_sources()
@@ -260,26 +250,21 @@ class Translate:
 
         if not self.scheduler.is_auto_attempted(self.generation):
             for name, participant in schedulable_participants:
-                if "auto_mappl" not in participant.enqueue_modes:
-                    continue
-                self._enqueue_tasks_from_result(
-                    source=name,
-                    source_result=cast(CargoResult, self.current_results[name]),
-                    mode="auto_mappl",
-                )
+                if "auto_mappl" in participant.enqueue_modes:
+                    self._enqueue_tasks_from_result(
+                        source=name,
+                        source_result=cast(CargoResult, self.current_results[name]),
+                        mode="auto_mappl",
+                    )
             self.scheduler.mark_auto_attempted(self.generation)
 
         for name, participant in schedulable_participants:
-            if "agent" not in participant.enqueue_modes:
-                continue
-            self._enqueue_tasks_from_result(
-                source=name,
-                source_result=cast(CargoResult, self.current_results[name]),
-                mode="agent",
-            )
-
-    def _next_task(self) -> TranslateTask | None:
-        return self.scheduler.next_task(self.generation)
+            if "agent" in participant.enqueue_modes:
+                self._enqueue_tasks_from_result(
+                    source=name,
+                    source_result=cast(CargoResult, self.current_results[name]),
+                    mode="agent",
+                )
 
     def _log_scheduler_invariants(self):
         violations = self.scheduler.invariant_violations()
@@ -290,107 +275,25 @@ class Translate:
         for violation in violations:
             logger.debug(f"Task scheduler invariant violation: {violation}")
 
-    def _log_task_pool_metrics(self):
-        task_metrics = json.dumps(self.task_pool_metrics, indent=2)
+    def _log_scheduler_metrics(self):
+        task_metrics = json.dumps(self.scheduler.metrics, indent=2)
         logger.info(f"Task pool metrics:\n{task_metrics}")
 
-    def _setup(self) -> bool:
-        cargo_toml = self.project_dir / "Cargo.toml"
-        if not cargo_toml.exists():
-            logger.critical(f"{cargo_toml} does not exist")
-            return False
+    def _log_processed_items(self):
+        solved = []
+        unsolved = []
 
-        self.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
-        self.status_logs_dir.mkdir(parents=True, exist_ok=True)
+        for item, info_dct in self.processed_items.items():
+            if info_dct.get("solved", False):
+                solved.append(item)
+            else:
+                unsolved.append(item)
 
-        chdir(self.project_dir)
+        solved_str = CargoResult.from_merged(solved).format_readable("count")
+        unsolved_str = CargoResult.from_merged(unsolved).format_readable("count")
 
-        for name, participant in self.stage_participants.items():
-            result, err = participant.setup()
-            if err:
-                logger.warning(f"Error during initial {name}: {err}")
-
-            self.set_current_result(name, result)
-            lint_count = (
-                len(result.res_data_lint) if isinstance(result, CargoResult) else 0
-            )
-            logger.info(
-                f"Initial {name} result ({lint_count}):\n"
-                f"{result.format_readable('file_count')}"
-            )
-            participant.post_process(result)
-
-        enabled_non_schedulable = [
-            p.name for p in self.stage_participants.values() if not p.schedulable
-        ]
-
-        for p in self.stage_participants.values():
-            if p.schedulable:
-                result = self.current_results.get(p.name)
-                if result and p.exit_early_fn and p.exit_early_fn(result):
-                    logger.info(f"Initial {p.name} resolved everything")
-                    return False
-
-        if enabled_non_schedulable:
-            logger.info(f"Participants requiring completion: {enabled_non_schedulable}")
-
-        self._enqueue_generation_tasks()
-
-        self.git = Git(self.project_dir)
-        self.main_git = self.git
-        self._ensure_worktree_runner()
-
-        return True
-
-    def _build_mcp_config(self) -> dict:
-        servers: dict = {}
-        for name in self.mcp_tools:
-            if name not in self.agent.mcp_server_configs:
-                logger.warning(f"Provided unavailable mcp tool: {name}")
-                continue
-
-            server_config = self.agent.mcp_server_configs[name]
-            if name == "rust_analyzer_mcp":
-                server_config["args"][-1] = self.project_dir.as_posix()
-
-            servers[name] = server_config
-            logger.info(f"MCP server '{name}' added to config")
-
-        return {"mcpServers": servers} if servers else {}
-
-    def _get_prompt_and_tools_specs(
-        self,
-        filename: str,
-        filter_keys: list[str],
-    ) -> tuple[str, list[tuple[str, dict]]]:
-
-        available_tool_specs: dict[str, dict] = {}
-
-        for participant in self.stage_participants.values():
-            spec = participant.get_tool_spec(filter_keys)
-            if spec:
-                available_tool_specs[participant.tool_name] = spec
-
-        available_tool_specs[GIT_TOOLS] = {"project_dir": self.project_dir}
-        available_tool_specs[EDITOR_TOOLS] = {}
-        available_tool_specs[GlobTool.name] = {}
-        available_tool_specs[GrepTool.name] = {}
-
-        for name in available_tool_specs:
-            assert name in BaseAgent.available_tool_names
-
-        tool_specs: list[tuple[str, dict]] = []
-        custom_tool_names: list[str] = []
-        for name in self.custom_tools:
-            if name not in available_tool_specs:
-                logger.warning(f"Provided unavailable custom tool: {name}")
-                continue
-            custom_tool_names.append(name)
-            tool_specs.append((name, available_tool_specs[name]))
-
-        prompt = create_instructions_prompt(custom_tool_names)
-
-        return prompt, tool_specs
+        logger.info(f"Solved items ({len(solved)}):\n{solved_str}")
+        logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
 
     def _commit_changes(self, target: str):
         msg = self.git.git_status()
@@ -459,7 +362,7 @@ class Translate:
             status_dct[participant.result_key] = check(
                 kind=name,
                 filter_keys=filter_keys,
-                initial_result=self.get_current_result(name),
+                initial_result=self.current_results.get(name),
                 res_common=result,
                 err=err,
             )
@@ -525,6 +428,62 @@ class Translate:
 
         return success
 
+    def _build_mcp_config(self) -> dict:
+        servers: dict = {}
+        for name in self.mcp_tools:
+            if name not in self.agent.mcp_server_configs:
+                logger.warning(f"Provided unavailable mcp tool: {name}")
+                continue
+
+            server_config = self.agent.mcp_server_configs[name]
+            if name == "rust_analyzer_mcp":
+                server_config["args"][-1] = self.project_dir.as_posix()
+
+            servers[name] = server_config
+            logger.info(f"MCP server '{name}' added to config")
+
+        return {"mcpServers": servers} if servers else {}
+
+    def _get_prompt_and_tools_specs(
+        self,
+        filename: str,
+        filter_keys: list[str],
+    ) -> tuple[str, list[tuple[str, dict]]]:
+
+        available_tool_specs: dict[str, dict] = {}
+
+        for participant in self.stage_participants.values():
+            spec = participant.get_tool_spec(filter_keys)
+            if spec:
+                available_tool_specs[participant.tool_name] = spec
+
+        available_tool_specs[GIT_TOOLS] = {"project_dir": self.project_dir}
+        available_tool_specs[EDITOR_TOOLS] = {}
+        available_tool_specs[GlobTool.name] = {}
+        available_tool_specs[GrepTool.name] = {}
+
+        for name in available_tool_specs:
+            assert name in BaseAgent.available_tool_names
+
+        tool_specs: list[tuple[str, dict]] = []
+        custom_tool_names: list[str] = []
+        for name in self.custom_tools:
+            if name not in available_tool_specs:
+                logger.warning(f"Provided unavailable custom tool: {name}")
+                continue
+            custom_tool_names.append(name)
+            tool_specs.append((name, available_tool_specs[name]))
+
+        prompt = create_instructions_prompt(custom_tool_names)
+
+        return prompt, tool_specs
+
+    def _build_proc_id(self, filter_keys: list[str], item: CargoResultItemLint) -> str:
+        signature = build_group_signature(filter_keys)
+        info = self.processed_items.get(item, {})
+        attempt = int(info.get("attempts", 0)) + 1
+        return f"{signature}-a{attempt}"
+
     def _process_item(
         self,
         item: CargoResultItemLint,
@@ -589,6 +548,17 @@ class Translate:
 
         return success
 
+    def _process_item_in_worktree(
+        self,
+        task: TranslateTask,
+        source_result: CargoResult,
+    ) -> bool:
+        proc_id = self._build_proc_id(task.filter_keys, task.item)
+        return self._run_task_in_worktree(
+            proc_id,
+            lambda: self._process_item(task.item, source_result),
+        )
+
     def _process_machine_applicable_items(self, source_result: CargoResult) -> bool:
         self.mappl_clippy_calls += 1
         logger.info(f"#{self.mappl_clippy_calls} Processing machine_applicable items")
@@ -607,17 +577,9 @@ class Translate:
             use_fix=True,
         )
 
-    def _process_item_in_worktree(
-        self, task: TranslateTask, source_result: CargoResult
-    ) -> bool:
-        proc_id = self._build_proc_id(task.filter_keys, task.item)
-        return self._run_task_in_worktree(
-            proc_id,
-            lambda: self._process_item(task.item, source_result),
-        )
-
     def _process_machine_applicable_items_in_worktree(
-        self, task: TranslateTask
+        self,
+        task: TranslateTask,
     ) -> bool:
         source_result = self._get_source_result(task.source)
         if source_result is None:
@@ -633,31 +595,15 @@ class Translate:
             lambda: self._process_machine_applicable_items(source_result),
         )
 
-    def _log_processed_items(self):
-        solved = []
-        unsolved = []
-
-        for item, info_dct in self.processed_items.items():
-            if info_dct.get("solved", False):
-                solved.append(item)
-            else:
-                unsolved.append(item)
-
-        solved_str = CargoResult.from_merged(solved).format_readable("count")
-        unsolved_str = CargoResult.from_merged(unsolved).format_readable("count")
-
-        logger.info(f"Solved items ({len(solved)}):\n{solved_str}")
-        logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
-
     def _get_source_result(self, source: str) -> CargoResult | None:
         if source not in self.stage_participants:
             logger.warning(f"Task source is not configured in participants: {source}")
             return None
 
-        source_result = self.get_current_result(source)
+        source_result = self.current_results.get(source)
         if source_result is None:
             logger.warning(f"Unknown or unavailable task source: {source}")
-            return cast(CargoResult, source_result)
+            return None
 
         if not isinstance(source_result, CargoResult):
             logger.warning(f"Task source is not CargoResult: {source}")
@@ -693,35 +639,27 @@ class Translate:
     def run(self):
         proceed = self._setup()
         if not proceed:
-            self._log_task_pool_metrics()
+            self._log_scheduler_metrics()
             return
 
-        logger.info(
-            f"Starting {self.project_id} "
-            f"(generation={self.generation}, max_attempts={self.max_attempts})"
-        )
+        logger.info(f"Starting {self.project_id}")
 
         while True:
             self._log_scheduler_invariants()
-            task = self._next_task()
+            task = self.scheduler.next_task(self.generation)
             if task is None:
                 break
 
             key = task.key
-            logger.info(
-                "Dispatch candidate: "
-                f"source={task.source} mode={task.mode} "
-                f"group={task.group_signature} gen={task.generation} "
-                f"attempt={task.attempt}"
-            )
+            logger.info(f"Dispatch candidate: {key=}, attempt={task.attempt}")
+
             if not self._is_task_eligible(task):
-                logger.info(f"Task skipped as ineligible: key={key}")
+                logger.info(f"Task skipped as ineligible: {key=}")
                 self.scheduler.clear_key_state(key)
                 continue
 
-            if not self._acquire_group(key):
-                msg = f"Task deferred due to in-flight group collision: key={key}"
-                logger.info(msg)
+            if not self.scheduler.acquire_group(key):
+                logger.info(f"Task deferred due to in-flight group collision: {key=}")
                 self.scheduler.mark_collision(key, task.item)
                 continue
 
@@ -731,18 +669,17 @@ class Translate:
                     self.scheduler.inc_metric("auto_mappl_runs")
                 success = self._dispatch_task(task)
             finally:
-                self._release_group(key)
+                self.scheduler.release_group(key)
 
             if not success:
                 attempt = self.scheduler.bump_attempt(key)
                 self.scheduler.inc_metric("retryable_failure")
-                if self.last_task_result:
-                    logger.info(f"Task failure detail: {self.last_task_result}")
 
                 if task.mode == "auto_mappl":
                     # only once per generation for machine applicable auto path
                     self.scheduler.clear_key_state(key)
                     self.scheduler.inc_metric("terminal_failure")
+
                 elif attempt < self.max_attempts:
                     retry_task = task.model_copy(
                         update={
@@ -750,16 +687,13 @@ class Translate:
                         }
                     )
                     logger.info(
-                        "Retrying task: "
-                        f"key={key} scheduler_attempt={attempt} "
-                        f"next_task_attempt={retry_task.attempt}"
+                        f"Add task to retry: {key=} attempt={retry_task.attempt}"
                     )
-                    self._enqueue_task(retry_task)
+                    self.scheduler.enqueue_task(retry_task)
                 else:
-                    logger.info(
+                    logger.warning(
                         "Task reached terminal retry boundary: "
-                        f"key={key} scheduler_attempt={attempt} "
-                        f"max_attempts={self.max_attempts}"
+                        f"{key=} {attempt=} max_attempts={self.max_attempts}"
                     )
                     self.scheduler.clear_key_state(key)
                     self.scheduler.inc_metric("terminal_failure")
@@ -769,7 +703,7 @@ class Translate:
 
             self._log_processed_items()
 
-        self._log_task_pool_metrics()
+        self._log_scheduler_metrics()
 
 
 def get_parser() -> ArgumentParser:

@@ -132,10 +132,6 @@ def build_group_signature(filter_keys: list[str]) -> str:
     return "-".join(normalized)
 
 
-def build_proc_id(group_signature: str, attempt: int) -> str:
-    return f"{group_signature}-a{attempt}"
-
-
 def build_task_for_item(
     *,
     source: str,

@@ -119,15 +119,15 @@ def test_Translate_registry_set_get_roundtrip(tmp_path: Path):
     translate = make_translate(tmp_path)
     compile_result = CargoResult(res_data_lint=[make_item("src/main.rs")])
 
-    translate.set_current_result("compile", compile_result)
+    translate.current_results["compile"] = compile_result
 
-    assert translate.get_current_result("compile") == compile_result
+    assert translate.current_results.get("compile") == compile_result
 
 
 def test_Translate_registry_unknown_source_returns_none(tmp_path: Path):
     translate = make_translate(tmp_path)
 
-    assert translate.get_current_result("unknown") is None
+    assert translate.current_results.get("unknown") is None
 
 
 def test_Translate_registry_sets_multiple_sources(tmp_path: Path):
@@ -135,11 +135,11 @@ def test_Translate_registry_sets_multiple_sources(tmp_path: Path):
     compile_result = CargoResult(res_data_lint=[make_item("src/main.rs")])
     clippy_result = CargoResult(res_data_lint=[make_item("src/lib.rs")])
 
-    translate.set_current_result("compile", compile_result)
-    translate.set_current_result("clippy", clippy_result)
+    translate.current_results["compile"] = compile_result
+    translate.current_results["clippy"] = clippy_result
 
-    assert translate.get_current_result("compile") == compile_result
-    assert translate.get_current_result("clippy") == clippy_result
+    assert translate.current_results.get("compile") == compile_result
+    assert translate.current_results.get("clippy") == clippy_result
 
 
 def test_Translate_enqueue_generation_requires_all_sources(tmp_path: Path):
@@ -147,13 +147,13 @@ def test_Translate_enqueue_generation_requires_all_sources(tmp_path: Path):
     compile_item = make_item("src/main.rs")
     clippy_item = make_machine_applicable_item("src/lib.rs")
 
-    translate.set_current_result("compile", CargoResult(res_data_lint=[compile_item]))
+    translate.current_results["compile"] = CargoResult(res_data_lint=[compile_item])
     translate._enqueue_generation_tasks()
-    assert translate.task_queue.empty()
+    assert translate.scheduler.task_queue.empty()
 
-    translate.set_current_result("clippy", CargoResult(res_data_lint=[clippy_item]))
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[clippy_item])
     translate._enqueue_generation_tasks()
-    assert not translate.task_queue.empty()
+    assert not translate.scheduler.task_queue.empty()
 
 
 def test_Translate_dispatch_task_fails_for_missing_source(tmp_path: Path):
@@ -174,14 +174,14 @@ def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
     )
     clippy_item = make_machine_applicable_item("src/lib.rs")
 
-    translate.set_current_result("compile", CargoResult(res_data_lint=[compile_item]))
-    translate.set_current_result("clippy", CargoResult(res_data_lint=[clippy_item]))
+    translate.current_results["compile"] = CargoResult(res_data_lint=[compile_item])
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[clippy_item])
 
     translate._enqueue_generation_tasks()
 
     first_pass = []
     while True:
-        task = translate._next_task()
+        task = translate.scheduler.next_task(translate.generation)
         if task is None:
             break
         first_pass.append((task.source, task.mode))
@@ -196,7 +196,7 @@ def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
     translate._enqueue_generation_tasks()
     second_pass = []
     while True:
-        task = translate._next_task()
+        task = translate.scheduler.next_task(translate.generation)
         if task is None:
             break
         second_pass.append((task.source, task.mode))
@@ -217,14 +217,14 @@ def test_Translate_enqueue_generation_allows_compile_auto_mappl_only(tmp_path: P
         machine_applicable=True,
     )
 
-    translate.set_current_result("compile", CargoResult(res_data_lint=[compile_item]))
-    translate.set_current_result("clippy", CargoResult(res_data_lint=[]))
+    translate.current_results["compile"] = CargoResult(res_data_lint=[compile_item])
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[])
 
     translate._enqueue_generation_tasks()
 
     tasks = []
     while True:
-        task = translate._next_task()
+        task = translate.scheduler.next_task(translate.generation)
         if task is None:
             break
         tasks.append((task.source, task.mode))
@@ -305,8 +305,8 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
     translate._refresh_state_from_main()
 
     assert calls == {"compile": 1, "clippy": 1}
-    compile_result = translate.get_current_result("compile")
-    clippy_result = translate.get_current_result("clippy")
+    compile_result = translate.current_results.get("compile")
+    clippy_result = translate.current_results.get("clippy")
     assert compile_result is not None
     assert clippy_result is not None
     assert cast(CargoResult, compile_result).res_data_lint == [compile_item]
@@ -331,7 +331,7 @@ def test_Translate_dispatch_task_fails_for_source_not_in_descriptors(tmp_path: P
             exit_early_fn=None,
         )
     }
-    translate.set_current_result("clippy", CargoResult(res_data_lint=[item]))
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[item])
 
     assert translate._dispatch_task(task) is False
 
@@ -358,11 +358,11 @@ def test_Translate_acquire_release_group(tmp_path: Path):
     translate = make_translate(tmp_path)
     key = ("agent", "clippy-style-needless_return-src.lib.rs", 0)
 
-    assert translate._acquire_group(key)
-    assert not translate._acquire_group(key)
+    assert translate.scheduler.acquire_group(key)
+    assert not translate.scheduler.acquire_group(key)
 
-    translate._release_group(key)
-    assert translate._acquire_group(key)
+    translate.scheduler.release_group(key)
+    assert translate.scheduler.acquire_group(key)
 
 
 def test_Translate_build_branch_name_sanitizes(tmp_path: Path):
@@ -421,9 +421,6 @@ def test_Translate_run_task_in_worktree_success(tmp_path: Path):
     assert any(item.startswith("rm:") for item in calls)
     assert "del:orch-sig-attempt-1" in calls
     assert translate.git is original_git
-    assert translate.last_task_result is not None
-    assert translate.last_task_result.success is True
-    assert translate.last_task_result.reason == "success"
 
 
 def test_Translate_run_task_in_worktree_failure_skips_integrate(tmp_path: Path):
@@ -462,9 +459,6 @@ def test_Translate_run_task_in_worktree_failure_skips_integrate(tmp_path: Path):
     assert "merge:orch-sig-attempt-1" not in calls
     assert "rm" in calls
     assert "del" in calls
-    assert translate.last_task_result is not None
-    assert translate.last_task_result.success is False
-    assert translate.last_task_result.reason == "task_failed"
 
 
 def test_Translate_run_task_in_worktree_integrate_failure(tmp_path: Path):
@@ -503,9 +497,6 @@ def test_Translate_run_task_in_worktree_integrate_failure(tmp_path: Path):
     assert "merge:orch-sig-attempt-1" not in calls
     assert "rm" in calls
     assert "del" in calls
-    assert translate.last_task_result is not None
-    assert translate.last_task_result.success is False
-    assert translate.last_task_result.reason == "integrate_failed"
 
 
 def test_Translate_run_task_in_worktree_create_failure_no_cleanup_calls(
@@ -542,9 +533,6 @@ def test_Translate_run_task_in_worktree_create_failure_no_cleanup_calls(
     success = translate._run_task_in_worktree("sig-a1", lambda: True)
     assert not success
     assert calls == ["add:orch-sig-a1"]
-    assert translate.last_task_result is not None
-    assert translate.last_task_result.success is False
-    assert translate.last_task_result.reason == "worktree_create_failed"
 
 
 def test_Translate_run_task_in_worktree_task_exception(tmp_path: Path):
@@ -575,9 +563,6 @@ def test_Translate_run_task_in_worktree_task_exception(tmp_path: Path):
 
     success = translate._run_task_in_worktree("sig-a1", _raise)
     assert not success
-    assert translate.last_task_result is not None
-    assert translate.last_task_result.success is False
-    assert translate.last_task_result.reason == "task_exception"
 
 
 def test_Translate_run_skips_in_flight_item_without_requeue(tmp_path: Path):
@@ -585,12 +570,12 @@ def test_Translate_run_skips_in_flight_item_without_requeue(tmp_path: Path):
     item = make_item()
 
     task = make_task(item)
-    translate._enqueue_task(task)
-    translate.set_current_result("compile", CargoResult(res_data_lint=[item]))
-    translate.set_current_result("clippy", CargoResult(res_data_lint=[]))
+    translate.scheduler.enqueue_task(task)
+    translate.current_results["compile"] = CargoResult(res_data_lint=[item])
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[])
 
     translate._setup = lambda: True  # type: ignore[method-assign]
-    translate._acquire_group = lambda _key: False  # type: ignore[method-assign]
+    translate.scheduler.acquire_group = lambda _key: False  # type: ignore[method-assign]
     translate._log_processed_items = lambda: None  # type: ignore[method-assign]
 
     def _unexpected(*_args, **_kwargs):
@@ -600,16 +585,16 @@ def test_Translate_run_skips_in_flight_item_without_requeue(tmp_path: Path):
     translate._process_machine_applicable_items_in_worktree = _unexpected  # type: ignore[method-assign]
 
     translate.run()
-    assert translate.task_queue.empty()
+    assert translate.scheduler.task_queue.empty()
 
 
 def test_Translate_run_requeues_item_on_worktree_failure(tmp_path: Path):
     translate = make_translate(tmp_path)
     item = make_item()
 
-    translate._enqueue_task(make_task(item))
-    translate.set_current_result("compile", CargoResult(res_data_lint=[item]))
-    translate.set_current_result("clippy", CargoResult(res_data_lint=[]))
+    translate.scheduler.enqueue_task(make_task(item))
+    translate.current_results["compile"] = CargoResult(res_data_lint=[item])
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[])
 
     translate._setup = lambda: True  # type: ignore[method-assign]
     translate._log_processed_items = lambda: None  # type: ignore[method-assign]
@@ -634,16 +619,18 @@ def test_Translate_run_requeues_item_on_worktree_failure(tmp_path: Path):
 
     translate.run()
     assert call_count["value"] == 1
-    assert translate.task_queue.empty()
+    assert translate.scheduler.task_queue.empty()
 
 
 def test_Translate_run_requeues_machine_applicable_item_on_failure(tmp_path: Path):
     translate = make_translate(tmp_path)
     item = make_machine_applicable_item()
 
-    translate._enqueue_task(make_task(item, mode="auto_mappl", source="clippy"))
-    translate.set_current_result("compile", CargoResult(res_data_lint=[item]))
-    translate.set_current_result("clippy", CargoResult(res_data_lint=[item]))
+    translate.scheduler.enqueue_task(
+        make_task(item, mode="auto_mappl", source="clippy")
+    )
+    translate.current_results["compile"] = CargoResult(res_data_lint=[item])
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[item])
 
     translate._setup = lambda: True  # type: ignore[method-assign]
     translate._log_processed_items = lambda: None  # type: ignore[method-assign]
@@ -676,7 +663,7 @@ def test_Translate_run_requeues_machine_applicable_item_on_failure(tmp_path: Pat
     translate.run()
     assert machine_calls["value"] == 1
     assert regular_calls["value"] == 0
-    assert translate.task_queue.empty()
+    assert translate.scheduler.task_queue.empty()
 
 
 def test_Translate_integrate_branch_uses_merge_lock(tmp_path: Path):
@@ -774,13 +761,13 @@ def test_Translate_refresh_state_from_main_updates_queues(tmp_path: Path):
 
     translate._refresh_state_from_main()
 
-    compile_result = translate.get_current_result("compile")
-    clippy_result = translate.get_current_result("clippy")
+    compile_result = translate.current_results.get("compile")
+    clippy_result = translate.current_results.get("clippy")
     assert compile_result is not None
     assert clippy_result is not None
     assert cast(CargoResult, compile_result).res_data_lint == [item_compile]
     assert cast(CargoResult, clippy_result).res_data_lint == [item_clippy]
-    assert not translate.task_queue.empty()
+    assert not translate.scheduler.task_queue.empty()
 
 
 def test_Translate_run_task_in_worktree_success_refreshes_state(tmp_path: Path):
@@ -823,3 +810,95 @@ def test_Translate_run_task_in_worktree_success_refreshes_state(tmp_path: Path):
     success = translate._run_task_in_worktree("sig-a1", lambda: True)
     assert success
     assert refreshed["called"] == 1
+
+
+def test_scheduler_metrics_record_terminal_failure(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    item = make_item()
+    task = make_task(item)
+
+    translate.current_results["compile"] = CargoResult(res_data_lint=[item])
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[])
+    translate.scheduler.enqueue_task(task)
+
+    translate._setup = lambda: True  # type: ignore[method-assign]
+    translate._log_processed_items = lambda: None  # type: ignore[method-assign]
+
+    def _always_fail(_task: TranslateTask, _source_result: CargoResult) -> bool:
+        return False
+
+    translate._process_item_in_worktree = _always_fail  # type: ignore[method-assign]
+    translate._process_machine_applicable_items_in_worktree = lambda _task: True  # type: ignore[method-assign]
+
+    translate.max_attempts = 1
+    translate.run()
+
+    assert translate.scheduler.metrics["retryable_failure"] >= 1
+    assert translate.scheduler.metrics["terminal_failure"] >= 1
+
+
+def test_auto_mappl_runs_once_per_generation(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    mappl_item = CargoResultItemLint(
+        tag="clippy::style::needless_return",
+        filename="src/lib.rs",
+        rendered="--> src/lib.rs:1:1\nwarning",
+        machine_applicable=True,
+    )
+
+    translate.current_results["compile"] = CargoResult(res_data_lint=[])
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[mappl_item])
+
+    translate._enqueue_generation_tasks()
+    first_pass_modes: list[str] = []
+    while True:
+        task = translate.scheduler.next_task(translate.generation)
+        if task is None:
+            break
+        first_pass_modes.append(task.mode)
+        translate.scheduler.clear_key_state(task.key)
+
+    assert first_pass_modes.count("auto_mappl") == 1
+    assert first_pass_modes.count("agent") == 1
+
+    translate._enqueue_generation_tasks()
+    second_pass_modes: list[str] = []
+    while True:
+        task = translate.scheduler.next_task(translate.generation)
+        if task is None:
+            break
+        second_pass_modes.append(task.mode)
+        translate.scheduler.clear_key_state(task.key)
+
+    assert second_pass_modes.count("auto_mappl") == 0
+    assert second_pass_modes.count("agent") == 1
+
+
+def test_attempt_equal_max_attempts_becomes_terminal(tmp_path: Path):
+    translate = make_translate(tmp_path)
+    item = make_item()
+    task = make_task(item)
+
+    translate.current_results["compile"] = CargoResult(res_data_lint=[item])
+    translate.current_results["clippy"] = CargoResult(res_data_lint=[])
+    translate.scheduler.enqueue_task(task)
+
+    translate._setup = lambda: True  # type: ignore[method-assign]
+    translate._log_processed_items = lambda: None  # type: ignore[method-assign]
+
+    call_count = {"value": 0}
+
+    def _always_fail(_task: TranslateTask, _source_result: CargoResult) -> bool:
+        call_count["value"] += 1
+        return False
+
+    translate._process_item_in_worktree = _always_fail  # type: ignore[method-assign]
+    translate._process_machine_applicable_items_in_worktree = lambda _task: True  # type: ignore[method-assign]
+
+    translate.max_attempts = 2
+    translate.run()
+
+    assert call_count["value"] == 2
+    assert translate.scheduler.metrics["retryable_failure"] == 2
+    assert translate.scheduler.metrics["terminal_failure"] == 1
+    assert translate.scheduler.task_queue.empty()

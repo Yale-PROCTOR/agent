@@ -11,6 +11,9 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, ConfigDict
 
 from agent.git_ops import Git
+from agent.utils import getLogger
+
+logger = getLogger(__name__)
 
 TaskFailureReason = Literal[
     "success",
@@ -53,12 +56,10 @@ class WorktreeTaskRunner:
         main_git: Git,
         merge_lock: Lock,
         refresh_state_from_main: Callable[[], None],
-        logger,
     ):
         self.main_git = main_git
         self.merge_lock = merge_lock
         self.refresh_state_from_main = refresh_state_from_main
-        self.logger = logger
 
     def integrate_branch(self, branch: str, worktree_path: Path):
         with self.merge_lock:
@@ -78,7 +79,7 @@ class WorktreeTaskRunner:
             errors.append(e)
 
         if errors:
-            self.logger.warning(f"Cleanup encountered errors for {branch}: {errors}")
+            logger.warning(f"Cleanup encountered errors for {branch}: {errors}")
 
     def run_task(
         self,
@@ -93,14 +94,16 @@ class WorktreeTaskRunner:
         try:
             self.main_git.git_worktree_add(branch, worktree_path)
             created = True
+            logger.info(f"Created worktree at {worktree_path}")
 
         except Exception as e:
-            self.logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
+            reason = "worktree_create_failed"
+            logger.error(f"Worktree task failed: {proc_id=}, {reason=}", exc_info=e)
             return TaskOutcome(
                 proc_id=proc_id,
                 branch=branch,
                 success=False,
-                reason="worktree_create_failed",
+                reason=reason,
             )
 
         try:
@@ -108,35 +111,38 @@ class WorktreeTaskRunner:
                 try:
                     success = task_fn()
                 except Exception as e:
-                    self.logger.error(
-                        f"Task failed in worktree for {proc_id}",
-                        exc_info=e,
+                    reason = "task_exception"
+                    logger.error(
+                        f"Worktree task failed: {proc_id=}, {reason=}", exc_info=e
                     )
                     return TaskOutcome(
                         proc_id=proc_id,
                         branch=branch,
                         success=False,
-                        reason="task_exception",
+                        reason=reason,
                     )
 
             if not success:
+                reason = "task_failed"
+                logger.warning(f"Worktree task failed: {proc_id=}, {reason=}")
                 return TaskOutcome(
                     proc_id=proc_id,
                     branch=branch,
                     success=False,
-                    reason="task_failed",
+                    reason=reason,
                 )
 
             try:
                 self.integrate_branch(branch, worktree_path)
                 self.refresh_state_from_main()
             except Exception as e:
-                self.logger.error(f"Task failed in worktree for {proc_id}", exc_info=e)
+                reason = "integrate_failed"
+                logger.error(f"Worktree task failed: {proc_id=}, {reason=}", exc_info=e)
                 return TaskOutcome(
                     proc_id=proc_id,
                     branch=branch,
                     success=False,
-                    reason="integrate_failed",
+                    reason=reason,
                 )
 
             return TaskOutcome(
