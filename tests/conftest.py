@@ -1,8 +1,16 @@
+from __future__ import annotations
+
 import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-from agent.representation import CargoResultItemLint
+from agent.base_agent import AgentResponse, BaseAgent
+from agent.participants import StageParticipant
+from agent.representation import CargoResult, CargoResultItemLint
+from agent.task import TASK_MODE
 
 
 def make_content(file_idx: int) -> str:
@@ -99,3 +107,117 @@ def make_clippy_lint(
         rendered=rendered,
         machine_applicable=False,
     )
+
+
+class DummyAgent(BaseAgent):
+    def __init__(self):
+        super().__init__(
+            model_id="dummy-model",
+            base_url="http://localhost",
+            api_key="dummy-key",
+            name="DummyAgent",
+        )
+
+    def query(
+        self,
+        prompt: str,
+        tool_specs: list[tuple[str, dict]] | None = None,
+        mcp_config: dict | None = None,
+        timeout_sec: float | None = None,
+        **kwargs,
+    ) -> AgentResponse:
+        return AgentResponse.create_partial_response(content="dummy")
+
+
+def make_dummy_main_git(
+    calls: list[str] | None = None,
+    *,
+    fail_on: str | None = None,
+    fail_exception: Exception | None = None,
+) -> Any:
+    calls_list = calls if calls is not None else []
+
+    class DummyMainGit:
+        def git_worktree_add(self, branch: str, path: Path) -> str:
+            if fail_on == "git_worktree_add":
+                raise fail_exception or RuntimeError("worktree add failed")
+            calls_list.append(f"add:{branch}")
+            path.mkdir(parents=True, exist_ok=True)
+            return "ok"
+
+        def git_rebase_worktree_onto_main(self, path: Path, branch: str) -> str:
+            if fail_on == "git_rebase_worktree_onto_main":
+                raise fail_exception or RuntimeError("rebase failed")
+            calls_list.append(f"rebase:{branch}")
+            return "ok"
+
+        def git_merge_branch_to_main_ff(self, branch: str) -> str:
+            if fail_on == "git_merge_branch_to_main_ff":
+                raise fail_exception or RuntimeError("merge failed")
+            calls_list.append(f"merge:{branch}")
+            return "ok"
+
+        def git_worktree_remove(self, path: Path) -> str:
+            if fail_on == "git_worktree_remove":
+                raise fail_exception or RuntimeError("remove failed")
+            calls_list.append("rm")
+            return "ok"
+
+        def git_branch_delete(self, branch: str) -> str:
+            if fail_on == "git_branch_delete":
+                raise fail_exception or RuntimeError("branch delete failed")
+            calls_list.append("del")
+            return "ok"
+
+    return DummyMainGit()
+
+
+class DummyLock:
+    def __init__(self, calls: list[str] | None = None):
+        self._calls = calls if calls is not None else []
+
+    def __enter__(self):
+        self._calls.append("lock-enter")
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._calls.append("lock-exit")
+        return False
+
+
+def make_dummy_lock(calls: list[str] | None = None) -> DummyLock:
+    return DummyLock(calls)
+
+
+def make_participant_pair(
+    compile_refresh_fn: Callable[[bool], tuple[CargoResult, str]],
+    clippy_refresh_fn: Callable[[bool], tuple[CargoResult, str]],
+    compile_modes: tuple[TASK_MODE, ...] = ("agent",),
+    clippy_modes: tuple[TASK_MODE, ...] = ("mappl", "agent"),
+) -> dict[str, StageParticipant]:
+    return {
+        "compile": StageParticipant(
+            name="compile",
+            schedulable=True,
+            enqueue_modes=compile_modes,
+            result_key="compile_lints_success",
+            result_type="cargo",
+            setup_fn=lambda: (CargoResult(), ""),
+            refresh_fn=compile_refresh_fn,
+            check_fn=lambda _: (CargoResult(), ""),
+            post_process_fn=None,
+            exit_early_fn=None,
+        ),
+        "clippy": StageParticipant(
+            name="clippy",
+            schedulable=True,
+            enqueue_modes=clippy_modes,
+            result_key="clippy_lints_success",
+            result_type="cargo",
+            setup_fn=lambda: (CargoResult(), ""),
+            refresh_fn=clippy_refresh_fn,
+            check_fn=lambda _: (CargoResult(), ""),
+            post_process_fn=None,
+            exit_early_fn=None,
+        ),
+    }
