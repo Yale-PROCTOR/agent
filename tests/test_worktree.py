@@ -94,7 +94,6 @@ class TestIntegrateBranch:
         runner = WorktreeTaskRunner(
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=DummyLock(),  # type: ignore[arg-type]
-            refresh_state_from_main=lambda: None,
         )
         worktree_path = tmp_path / "wt"
         runner.integrate_branch("orch-proc-1", worktree_path)
@@ -114,7 +113,6 @@ class TestCleanupWorktree:
         runner = WorktreeTaskRunner(
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=Lock(),
-            refresh_state_from_main=lambda: None,
         )
         runner.cleanup_worktree("orch-proc-1", tmp_path / "wt")
 
@@ -130,7 +128,6 @@ class TestCleanupWorktree:
         runner = WorktreeTaskRunner(
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=Lock(),
-            refresh_state_from_main=lambda: None,
         )
         runner.cleanup_worktree("orch-proc-1", tmp_path / "wt")
 
@@ -147,7 +144,6 @@ class TestCleanupWorktree:
         runner = WorktreeTaskRunner(
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=Lock(),
-            refresh_state_from_main=lambda: None,
         )
         runner.cleanup_worktree("orch-proc-1", tmp_path / "wt")
 
@@ -164,7 +160,6 @@ class TestCleanupWorktree:
         runner = WorktreeTaskRunner(
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=Lock(),
-            refresh_state_from_main=lambda: None,
         )
         runner.cleanup_worktree("orch-proc-1", tmp_path / "wt")
 
@@ -247,11 +242,10 @@ def _null_scope() -> Generator[None]:
     yield
 
 
-def _make_runner(main_git: Any, refresh: Any = None) -> WorktreeTaskRunner:
+def _make_runner(main_git: Any) -> WorktreeTaskRunner:
     return WorktreeTaskRunner(
         main_git=main_git,
         merge_lock=Lock(),
-        refresh_state_from_main=refresh or (lambda: None),
     )
 
 
@@ -263,12 +257,6 @@ class TestRunTaskSuccess:
         assert outcome.reason == "success"
         assert outcome.proc_id == "sig-a1"
         assert outcome.branch == "orch-sig-a1"
-
-    def test_refresh_state_from_main_called_on_success(self):
-        calls: list[str] = []
-        runner = _make_runner(_make_main_git(), lambda: calls.append("refreshed"))
-        runner.run_task("sig-a1", lambda: True, lambda path: _null_scope())
-        assert calls == ["refreshed"]
 
     def test_cleanup_called_on_success(self):
         calls: list[str] = []

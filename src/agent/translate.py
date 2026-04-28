@@ -1,12 +1,16 @@
 import json
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from math import inf
-from os import chdir, environ
+from os import chdir, cpu_count, environ
 from pathlib import Path
-from threading import Lock
+from queue import Empty, Queue
+from threading import Lock, Thread
 from time import time
-from typing import cast, get_args
+from typing import Any, cast, get_args
+
+from prwlock import RWLock
 
 from agent.base_agent import BaseAgent
 from agent.clippy_lint_map import ClippyLintMap
@@ -28,15 +32,24 @@ from agent.representation import (
 )
 from agent.task import (
     TASK_MODE,
-    TaskScheduler,
     TranslateTask,
     build_group_signature,
-    build_tasks_from_result,
+    build_tasks_from_lints,
+    group_lints_by_filter_keys,
 )
 from agent.utils import getLogger
 from agent.worktree import WorktreeTaskRunner
 
 logger = getLogger(__name__)
+
+
+@dataclass
+class PerTaskMetrics:
+    dispatched: int = 0
+    success: int = 0
+    retryable_failure: int = 0
+    stale_dropped: int = 0
+    inflight_collision: int = 0
 
 
 class Translate:
@@ -54,6 +67,7 @@ class Translate:
         release: bool,
         disable_participants: list[str],
         max_attempts: int,
+        workers: int,
     ):
         self.project_id = project_dir.as_posix()
         self.project_dir = project_dir.resolve()
@@ -85,11 +99,21 @@ class Translate:
         )
 
         self.current_results: dict[str, ToolResult] = {}
-
-        self.scheduler = TaskScheduler()
+        self.current_results_lock = RWLock()
         self.generation = 0
+        self.generation_lock = Lock()
 
         self.processed_items: dict[CargoResultItemLint, dict] = {}
+        self.processed_lock = Lock()
+        self.metrics_lock = Lock()
+        self.idle_lock = Lock()
+        self.in_flight_lock = Lock()
+        self.in_flight_groups: set[str] = set()
+        self.agent_queue: Queue[TranslateTask] = Queue()
+        self.mappl_queue: Queue[TranslateTask] = Queue()
+        self.idle_workers = 0
+        self.auto_attempted_generations: set[int] = set()
+        self.workers = workers
         self.worktree_runner: WorktreeTaskRunner | None = None
 
     @contextmanager
@@ -110,6 +134,16 @@ class Translate:
             self.project_id = previous_project_id
             self.git = previous_git
 
+    def _results_read_lock(self):
+        lock = cast(Any, self.current_results_lock)
+        reader = getattr(lock, "reader_lock", None) or lock.read_lock
+        return reader()
+
+    def _results_write_lock(self):
+        lock = cast(Any, self.current_results_lock)
+        writer = getattr(lock, "writer_lock", None) or lock.write_lock
+        return writer()
+
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
         if not cargo_toml.exists():
@@ -126,7 +160,9 @@ class Translate:
             if err:
                 logger.warning(f"Error during initial {name}: {err}")
 
-            self.current_results[name] = result
+            with self._results_write_lock():
+                self.current_results[name] = result
+
             lint_count = (
                 len(result.res_data_lint) if isinstance(result, CargoResult) else 0
             )
@@ -142,7 +178,8 @@ class Translate:
 
         for p in self.stage_participants.values():
             if p.schedulable:
-                result = self.current_results.get(p.name)
+                with self._results_read_lock():
+                    result = self.current_results.get(p.name)
                 if result and p.should_exit_early(result):
                     logger.info(f"Initial {p.name} resolved everything")
                     return False
@@ -158,7 +195,7 @@ class Translate:
 
         return True
 
-    def _refresh_state_from_main(self):
+    def _refresh_state_from_main(self) -> dict[str, ToolResult]:
         previous_cwd = Path.cwd()
         try:
             chdir(self.project_dir)
@@ -170,27 +207,7 @@ class Translate:
                     logger.warning(f"Error refreshing {name} state: {err}")
                 refreshed_results[name] = result
 
-            for source, result in refreshed_results.items():
-                self.current_results[source] = result
-
-            previous_generation = self.generation
-            self.generation += 1
-            logger.info(
-                "Generation advanced after successful integration: "
-                f"{previous_generation} -> {self.generation}"
-            )
-            self._enqueue_generation_tasks()
-            cargo_lints: list[CargoResultItemLint] = []
-            for p in self.stage_participants.values():
-                if p.result_type == "cargo":
-                    result = self.current_results.get(p.name)
-                    if isinstance(result, CargoResult):
-                        cargo_lints.extend(result.res_data_lint)
-            logger.info(
-                f"Refreshed state for generation {self.generation}\n"
-                f" and enqueued {len(cargo_lints)} tasks"
-            )
-
+            return refreshed_results
         finally:
             chdir(previous_cwd)
 
@@ -199,7 +216,6 @@ class Translate:
             self.worktree_runner = WorktreeTaskRunner(
                 main_git=self.main_git,
                 merge_lock=self.merge_lock,
-                refresh_state_from_main=self._refresh_state_from_main,
             )
         return self.worktree_runner
 
@@ -212,28 +228,30 @@ class Translate:
         return outcome.success
 
     def _missing_required_sources(self) -> list[str]:
-        return [
-            name
-            for name, p in self.stage_participants.items()
-            if p.schedulable and name not in self.current_results
-        ]
+        with self._results_read_lock():
+            return [
+                name
+                for name, p in self.stage_participants.items()
+                if p.schedulable and name not in self.current_results
+            ]
 
-    def _enqueue_tasks_from_result(
+    def _enqueue_tasks_from_lints(
         self,
         source: str,
-        source_result: CargoResult,
+        items: set[CargoResultItemLint],
         mode: TASK_MODE,
+        generation: int,
     ):
-        tasks = build_tasks_from_result(
+        tasks = build_tasks_from_lints(
             source=source,
-            source_result=source_result,
+            items=items,
             mode=mode,
-            generation=self.generation,
+            generation=generation,
             filter_key_opts=self.filter_key_opts,
-            group_attempts=self.scheduler.group_attempts,
         )
+        queue = self.mappl_queue if mode == "mappl" else self.agent_queue
         for task in tasks:
-            self.scheduler.enqueue_task(task)
+            queue.put(task)
 
     def _enqueue_generation_tasks(self):
         missing_sources = self._missing_required_sources()
@@ -248,36 +266,36 @@ class Translate:
             (name, p) for name, p in self.stage_participants.items() if p.schedulable
         ]
 
-        if not self.scheduler.is_auto_attempted(self.generation):
+        with self._results_read_lock():
+            deduped_lints: set[CargoResultItemLint] = set()
+            mappl_enabled_sources: list[str] = []
             for name, participant in schedulable_participants:
                 if "mappl" in participant.enqueue_modes:
-                    self._enqueue_tasks_from_result(
-                        source=name,
-                        source_result=cast(CargoResult, self.current_results[name]),
-                        mode="mappl",
-                    )
-            self.scheduler.mark_auto_attempted(self.generation)
+                    mappl_enabled_sources.append(name)
+                result = self.current_results.get(name)
+                if isinstance(result, CargoResult):
+                    deduped_lints.update(result.res_data_lint)
 
-        for name, participant in schedulable_participants:
-            if "agent" in participant.enqueue_modes:
-                self._enqueue_tasks_from_result(
-                    source=name,
-                    source_result=cast(CargoResult, self.current_results[name]),
-                    mode="agent",
+        if self.generation not in self.auto_attempted_generations:
+            if mappl_enabled_sources:
+                self._enqueue_tasks_from_lints(
+                    source=mappl_enabled_sources[0],
+                    items=deduped_lints,
+                    mode="mappl",
+                    generation=self.generation,
                 )
+            self.auto_attempted_generations.add(self.generation)
 
-    def _log_scheduler_invariants(self):
-        violations = self.scheduler.invariant_violations()
-        if not violations:
-            return
+        if schedulable_participants:
+            self._enqueue_tasks_from_lints(
+                source=schedulable_participants[0][0],
+                items=deduped_lints,
+                mode="agent",
+                generation=self.generation,
+            )
 
-        self.scheduler.inc_metric("invariant_violations", len(violations))
-        for violation in violations:
-            logger.debug(f"Task scheduler invariant violation: {violation}")
-
-    def _log_scheduler_metrics(self):
-        task_metrics = json.dumps(self.scheduler.metrics, indent=2)
-        logger.info(f"Task pool metrics:\n{task_metrics}")
+    def _log_worker_metrics(self, metrics: "PerTaskMetrics"):
+        logger.info(f"PerTaskMetrics:\n{json.dumps(asdict(metrics), indent=2)}")
 
     def _log_processed_items(self):
         solved = []
@@ -327,7 +345,9 @@ class Translate:
         status_json: Path,
         filter_keys: list[str],
         use_fix: bool,
+        baseline_results: dict[str, ToolResult],
     ) -> dict:
+        # Baseline results are captured at task pull time for a consistent snapshot.
         def check(
             kind: str,
             filter_keys: list[str],
@@ -362,7 +382,7 @@ class Translate:
             status_dct[participant.result_key] = check(
                 kind=name,
                 filter_keys=filter_keys,
-                initial_result=self.current_results.get(name),
+                initial_result=baseline_results.get(name),
                 res_common=result,
                 err=err,
             )
@@ -389,35 +409,15 @@ class Translate:
         status_json: Path,
         filter_keys: list[str],
         use_fix: bool,
+        baseline_results: dict[str, ToolResult],
     ):
         status_dct = self._status_check(
             status_json=status_json,
             filter_keys=filter_keys,
             use_fix=use_fix,
+            baseline_results=baseline_results,
         )
         success = status_dct["success"]
-
-        new_result_data: set[CargoResultItemLint] = set()
-        for p in self.stage_participants.values():
-            if p.result_type == "cargo":
-                result = self.current_results.get(p.name)
-                if isinstance(result, CargoResult):
-                    new_result_data.update(result.res_data_lint)
-
-        solved = set()
-        unsolved = target_items
-        if success:
-            solved = target_items - new_result_data
-            unsolved = target_items.intersection(new_result_data)
-
-        for item in solved:
-            self.processed_items.setdefault(item, {"attempts": 0, "solved": False})
-            self.processed_items[item]["attempts"] += 1
-            self.processed_items[item]["solved"] = True
-
-        for item in unsolved:
-            self.processed_items.setdefault(item, {"attempts": 0, "solved": False})
-            self.processed_items[item]["attempts"] += 1
 
         if success:
             for name in self.stage_participants:
@@ -478,26 +478,23 @@ class Translate:
 
         return prompt, tool_specs
 
-    def _build_proc_id(self, filter_keys: list[str], item: CargoResultItemLint) -> str:
+    def _build_proc_id(self, filter_keys: list[str], generation: int) -> str:
         signature = build_group_signature(filter_keys)
-        info = self.processed_items.get(item, {})
-        attempt = int(info.get("attempts", 0)) + 1
-        return f"{signature}-a{attempt}"
+        return f"{signature}-g{generation}"
 
     def _process_item(
         self,
-        item: CargoResultItemLint,
-        source_result: CargoResult,
+        task: TranslateTask,
+        baseline_results: dict[str, ToolResult],
     ) -> bool:
-        # the item is treated as a sample for its filter_keys
-        filter_keys = CargoResult.filter_keys_from_opts(item, self.filter_key_opts)
-        proc_id = self._build_proc_id(filter_keys, item)
+        filter_keys = task.filter_keys
+        proc_id = self._build_proc_id(filter_keys, task.generation)
 
-        filtered_source_result = source_result.filter(filter_keys)
-        target_items = set(filtered_source_result.res_data_lint)
+        target_items = set(task.items)
 
+        first_item = next(iter(target_items))
         prompt, tool_specs = self._get_prompt_and_tools_specs(
-            item.filename,
+            first_item.filename,
             filter_keys,
         )
 
@@ -505,8 +502,8 @@ class Translate:
 
         logger.info(
             f"Starting processing using filter keys: {filter_keys}\n"
-            f"Lints to process ({len(filtered_source_result.res_data_lint)}):\n"
-            f"{filtered_source_result.format_readable('file_count')}\n"
+            f"Lints to process ({len(target_items)}):\n"
+            f"{CargoResult.from_merged(list(target_items)).format_readable('file_count')}\n"
         )
 
         st = time()
@@ -544,6 +541,7 @@ class Translate:
                 status_json=status_json,
                 filter_keys=filter_keys,
                 use_fix=False,
+                baseline_results=baseline_results,
             )
 
         return success
@@ -551,21 +549,24 @@ class Translate:
     def _process_item_in_worktree(
         self,
         task: TranslateTask,
-        source_result: CargoResult,
+        baseline_results: dict[str, ToolResult],
     ) -> bool:
-        proc_id = self._build_proc_id(task.filter_keys, task.item)
+        proc_id = self._build_proc_id(task.filter_keys, task.generation)
         return self._run_task_in_worktree(
             proc_id,
-            lambda: self._process_item(task.item, source_result),
+            lambda: self._process_item(task, baseline_results),
         )
 
-    def _process_machine_applicable_items(self, source_result: CargoResult) -> bool:
+    def _process_machine_applicable_items(
+        self,
+        task: TranslateTask,
+        baseline_results: dict[str, ToolResult],
+    ) -> bool:
         self.mappl_calls += 1
         logger.info(f"#{self.mappl_calls} Processing machine_applicable items")
 
-        filter_keys = ["machine_applicable"]
-        filtered_source_result = source_result.filter(filter_keys)
-        target_items = set(filtered_source_result.res_data_lint)
+        filter_keys = task.filter_keys
+        target_items = set(task.items)
 
         status_json = self.status_logs_dir / f"status-mappl-{self.mappl_calls}.json"
         return self._post_check_and_update(
@@ -573,135 +574,257 @@ class Translate:
             status_json=status_json,
             filter_keys=filter_keys,
             use_fix=True,
+            baseline_results=baseline_results,
         )
 
     def _process_machine_applicable_items_in_worktree(
         self,
         task: TranslateTask,
+        baseline_results: dict[str, ToolResult],
     ) -> bool:
-        source_result = self._get_source_result(task.source)
-        if source_result is None:
+        proc_id = self._build_proc_id(task.filter_keys, task.generation)
+        return self._run_task_in_worktree(
+            proc_id,
+            lambda: self._process_machine_applicable_items(task, baseline_results),
+        )
+
+    def _dispatch_task(
+        self,
+        task: TranslateTask,
+        baseline_results: dict[str, ToolResult],
+    ) -> bool:
+        if task.source not in self.stage_participants:
             logger.warning(
-                "Missing current source result for machine-applicable task: "
-                f"source={task.source}"
+                f"Task source is not configured in participants: {task.source}"
             )
             return False
 
-        proc_id = self._build_proc_id(task.filter_keys, task.item)
-        return self._run_task_in_worktree(
-            proc_id,
-            lambda: self._process_machine_applicable_items(source_result),
-        )
-
-    def _get_source_result(self, source: str) -> CargoResult | None:
-        if source not in self.stage_participants:
-            logger.warning(f"Task source is not configured in participants: {source}")
-            return None
-
-        source_result = self.current_results.get(source)
-        if source_result is None:
-            logger.warning(f"Unknown or unavailable task source: {source}")
-            return None
-
-        if not isinstance(source_result, CargoResult):
-            logger.warning(f"Task source is not CargoResult: {source}")
-            return None
-
-        return source_result
+        if task.mode == "mappl":
+            return self._process_machine_applicable_items_in_worktree(
+                task,
+                baseline_results,
+            )
+        return self._process_item_in_worktree(task, baseline_results)
 
     def _is_task_eligible(self, task: TranslateTask) -> bool:
-        source_result = self._get_source_result(task.source)
-        if not source_result or not source_result.res_data_lint:
-            logger.info("Empty source result or items for task")
+        if not task.items:
+            logger.info("Empty task items")
             return False
 
-        if task.item in self.processed_items:
-            info_dct = self.processed_items[task.item]
-            if info_dct.get("attempts", inf) > self.max_attempts:
-                logger.warning(
-                    f"Item exceeded {self.max_attempts} max_attempts: {task.item}"
-                )
-                return False
-
+        with self.processed_lock:
+            for item in task.items:
+                info_dct = self.processed_items.get(item, {})
+                if info_dct.get("attempts", inf) >= self.max_attempts:
+                    logger.warning(
+                        f"Item exceeded {self.max_attempts} max_attempts: {item}"
+                    )
+                    return False
         return True
 
-    def _dispatch_task(self, task: TranslateTask) -> bool:
-        source_result = self._get_source_result(task.source)
-        if source_result is None:
-            return False
+    def _increment_attempts(self, task: TranslateTask):
+        with self.processed_lock:
+            for item in task.items:
+                info = self.processed_items.setdefault(
+                    item,
+                    {"attempts": 0, "solved": False},
+                )
+                info["attempts"] += 1
 
-        if task.mode == "mappl":
-            return self._process_machine_applicable_items_in_worktree(task)
-        return self._process_item_in_worktree(task, source_result)
+    def _mark_solved_from_results(
+        self,
+        task: TranslateTask,
+        refreshed_results: dict[str, ToolResult],
+    ):
+        new_result_data: set[CargoResultItemLint] = set()
+        for p in self.stage_participants.values():
+            if p.result_type == "cargo":
+                result = refreshed_results.get(p.name)
+                if isinstance(result, CargoResult):
+                    new_result_data.update(result.res_data_lint)
+
+        with self.processed_lock:
+            for item in task.items:
+                info = self.processed_items.setdefault(
+                    item,
+                    {"attempts": 0, "solved": False},
+                )
+                info["solved"] = item not in new_result_data
 
     def run(self):
         proceed = self._setup()
         if not proceed:
-            self._log_scheduler_metrics()
+            self._log_worker_metrics(PerTaskMetrics())
             return
 
         logger.info(f"Starting {self.project_id}")
+        metrics = PerTaskMetrics()
 
-        while True:
-            self._log_scheduler_invariants()
-            task = self.scheduler.next_task(self.generation)
-            if task is None:
-                break
+        def worker_loop(worker_id: int):
+            nonlocal metrics
+            while True:
+                try:
+                    if not self.agent_queue.empty():
+                        task = self.agent_queue.get_nowait()
+                    elif not self.mappl_queue.empty():
+                        task = self.mappl_queue.get_nowait()
+                    else:
+                        raise Empty
+                except Empty:
+                    with self.idle_lock:
+                        self.idle_workers += 1
+                        if self.idle_workers >= self.workers:
+                            if (
+                                not self.mappl_queue.empty()
+                                and self.agent_queue.empty()
+                            ):
+                                try:
+                                    mappl_task = self.mappl_queue.get_nowait()
+                                except Empty:
+                                    self.idle_workers -= 1
+                                    continue
+                                regrouped = group_lints_by_filter_keys(
+                                    mappl_task.items,
+                                    "agent",
+                                    self.filter_key_opts,
+                                )
+                                for group_items in regrouped.values():
+                                    sample = next(iter(group_items))
+                                    filter_keys = CargoResult.filter_keys_from_opts(
+                                        sample,
+                                        self.filter_key_opts,
+                                    )
+                                    agent_task = TranslateTask(
+                                        source=mappl_task.source,
+                                        mode="agent",
+                                        items=set(group_items),
+                                        filter_keys=filter_keys,
+                                        group_signature=build_group_signature(
+                                            filter_keys
+                                        ),
+                                        generation=mappl_task.generation,
+                                    )
+                                    self.agent_queue.put(agent_task)
+                                self.idle_workers -= 1
+                                continue
+                            self.idle_workers -= 1
+                            break
+                        self.idle_workers -= 1
+                    continue
 
-            key = task.key
-            logger.info(f"Dispatch candidate: {key=}, attempt={task.attempt}")
+                with self.generation_lock:
+                    current_gen = self.generation
+                if task.generation < current_gen:
+                    if task.mode == "agent":
+                        self.agent_queue.put(task)
+                    else:
+                        self.mappl_queue.put(task)
+                    with self.metrics_lock:
+                        metrics.stale_dropped += 1
+                    continue
 
-            if not self._is_task_eligible(task):
-                logger.info(f"Task skipped as ineligible: {key=}")
-                self.scheduler.clear_key_state(key)
-                continue
+                with self.in_flight_lock:
+                    if task.group_signature in self.in_flight_groups:
+                        if task.mode == "agent":
+                            self.agent_queue.put(task)
+                        else:
+                            self.mappl_queue.put(task)
+                        with self.metrics_lock:
+                            metrics.inflight_collision += 1
+                        continue
+                    self.in_flight_groups.add(task.group_signature)
 
-            if not self.scheduler.acquire_group(key):
-                logger.info(f"Task deferred due to in-flight group collision: {key=}")
-                self.scheduler.mark_collision(key, task.item)
-                continue
+                try:
+                    if not self._is_task_eligible(task):
+                        with self.in_flight_lock:
+                            self.in_flight_groups.discard(task.group_signature)
+                        continue
 
-            try:
-                self.scheduler.inc_metric("dispatched")
-                if task.mode == "mappl":
-                    self.scheduler.inc_metric("mappl_runs")
-                success = self._dispatch_task(task)
-            finally:
-                self.scheduler.release_group(key)
+                    with self._results_read_lock():
+                        baseline = dict(self.current_results)
 
-            if not success:
-                attempt = self.scheduler.bump_attempt(key)
-                self.scheduler.inc_metric("retryable_failure")
+                    with self.metrics_lock:
+                        metrics.dispatched += 1
 
-                if task.mode == "mappl":
-                    # only once per generation for machine applicable auto path
-                    self.scheduler.clear_key_state(key)
-                    self.scheduler.inc_metric("terminal_failure")
+                    success = self._dispatch_task(task, baseline)
+                    if not success:
+                        self._increment_attempts(task)
+                        with self.metrics_lock:
+                            metrics.retryable_failure += 1
 
-                elif attempt < self.max_attempts:
-                    retry_task = task.model_copy(
-                        update={
-                            "attempt": attempt + 1,
-                        }
-                    )
-                    logger.info(
-                        f"Add task to retry: {key=} attempt={retry_task.attempt}"
-                    )
-                    self.scheduler.enqueue_task(retry_task)
-                else:
-                    logger.warning(
-                        "Task reached terminal retry boundary: "
-                        f"{key=} {attempt=} max_attempts={self.max_attempts}"
-                    )
-                    self.scheduler.clear_key_state(key)
-                    self.scheduler.inc_metric("terminal_failure")
-            else:
-                self.scheduler.clear_key_state(key)
-                self.scheduler.inc_metric("success")
+                        should_requeue = False
+                        with self.processed_lock:
+                            for item in task.items:
+                                if (
+                                    self.processed_items.get(item, {}).get(
+                                        "attempts",
+                                        0,
+                                    )
+                                    < self.max_attempts
+                                ):
+                                    should_requeue = True
+                                    break
 
-            self._log_processed_items()
+                        if should_requeue:
+                            if task.mode == "agent":
+                                self.agent_queue.put(task)
+                            else:
+                                self.mappl_queue.put(task)
+                        continue
 
-        self._log_scheduler_metrics()
+                    merge_success = False
+                    refreshed_results: dict[str, ToolResult] | None = None
+                    with self.merge_lock:
+                        try:
+                            refreshed_results = self._refresh_state_from_main()
+                            merge_success = True
+                        except Exception as e:
+                            logger.error(
+                                f"Merge refresh failed in worker {worker_id}",
+                                exc_info=e,
+                            )
+
+                    if not merge_success or refreshed_results is None:
+                        self._increment_attempts(task)
+                        with self.metrics_lock:
+                            metrics.retryable_failure += 1
+                        if task.mode == "agent":
+                            self.agent_queue.put(task)
+                        else:
+                            self.mappl_queue.put(task)
+                        continue
+
+                    with self._results_write_lock():
+                        self.current_results = refreshed_results
+
+                    with self.generation_lock:
+                        previous_generation = self.generation
+                        self.generation += 1
+                        logger.info(
+                            "Generation advanced after successful integration: "
+                            f"{previous_generation} -> {self.generation}"
+                        )
+
+                    self._enqueue_generation_tasks()
+                    self._mark_solved_from_results(task, refreshed_results)
+
+                    with self.metrics_lock:
+                        metrics.success += 1
+
+                    with self.idle_lock:
+                        self.idle_workers = 0
+                finally:
+                    with self.in_flight_lock:
+                        self.in_flight_groups.discard(task.group_signature)
+
+        workers = [Thread(target=worker_loop, args=(i,)) for i in range(self.workers)]
+        for worker in workers:
+            worker.start()
+
+        for worker in workers:
+            worker.join()
+
+        self._log_processed_items()
+        self._log_worker_metrics(metrics)
 
 
 def get_parser() -> ArgumentParser:
@@ -736,6 +859,13 @@ def get_parser() -> ArgumentParser:
         type=str,
         required=True,
         help="the identifier of the model",
+    )
+
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="number of worker threads to use",
     )
 
     parser.add_argument(
@@ -872,6 +1002,8 @@ def main(args: Namespace | None = None):
 
     st = time()
 
+    workers = args.workers or cpu_count() or 1
+
     Translate(
         project_dir=project_dir,
         res_dir=res_dir,
@@ -885,6 +1017,7 @@ def main(args: Namespace | None = None):
         release=release,
         disable_participants=args.disable_participants,
         max_attempts=args.max_attempts,
+        workers=workers,
     ).run()
 
     logger.info(f"Total time: {time() - st:.2f}s")

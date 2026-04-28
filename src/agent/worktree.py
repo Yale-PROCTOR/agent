@@ -55,11 +55,9 @@ class WorktreeTaskRunner:
         self,
         main_git: Git,
         merge_lock: Lock,
-        refresh_state_from_main: Callable[[], None],
     ):
         self.main_git = main_git
         self.merge_lock = merge_lock
-        self.refresh_state_from_main = refresh_state_from_main
 
     def integrate_branch(self, branch: str, worktree_path: Path):
         with self.merge_lock:
@@ -134,7 +132,6 @@ class WorktreeTaskRunner:
 
             try:
                 self.integrate_branch(branch, worktree_path)
-                self.refresh_state_from_main()
             except Exception as e:
                 reason = "integrate_failed"
                 logger.error(f"Worktree task failed: {proc_id=}, {reason=}", exc_info=e)
