@@ -348,20 +348,9 @@ def test_GitCommitExecutor(tmpdir):
     assert obs.message == "Nothing to commit"
 
 
-def ensure_main_branch(git: Git):
-    try:
-        branch_name = git.repo.active_branch.name
-    except Exception:
-        branch_name = ""
-
-    if branch_name != "main":
-        git.repo.git.branch(["-M", "main"])
-
-
 def test_Git_worktree_add_and_remove(tmpdir):
     git = Git(tmpdir)
     chdir(tmpdir)
-    ensure_main_branch(git)
 
     worktree_path = Path(tmpdir) / "wt-feature"
     branch = "feature-wt"
@@ -382,7 +371,6 @@ def test_Git_worktree_add_and_remove(tmpdir):
 def test_Git_rebase_and_merge_ff(tmpdir):
     git = Git(tmpdir)
     chdir(tmpdir)
-    ensure_main_branch(git)
 
     worktree_path = Path(tmpdir) / "wt-rebase"
     branch = "feature-rebase"

@@ -25,7 +25,7 @@ logger = getLogger(__name__)
 
 class Git:
     def __init__(self, project_dir: Path):
-        self.project_dir = project_dir
+        self.project_dir: Path = project_dir
 
         try:
             self.repo = Repo(project_dir)
@@ -41,6 +41,7 @@ class Git:
             self.repo.git.commit(["-m", "Initial Commit"])
             logger.info(f"Created new repo in {project_dir}")
 
+        self.main_branch = self.repo.active_branch.name
         logger.debug(f"Git repo found in {project_dir}")
 
     def _comma_join(self, files: list[str]) -> str:
@@ -75,14 +76,8 @@ class Git:
             return f"Staged files committed with hash: {commit.hexsha[:7]}"
         return "Nothing to commit"
 
-    def _try_get_active_branch_name(self) -> str | None:
-        try:
-            return self.repo.active_branch.name
-        except Exception:
-            return None
-
     def git_worktree_add(self, branch: str, path: Path) -> str:
-        self.repo.git.worktree(["add", "-b", branch, path.as_posix(), "main"])
+        self.repo.git.worktree(["add", "-b", branch, path.as_posix(), self.main_branch])
         return f"Worktree created: branch={branch}, path={path}"
 
     def git_worktree_remove(self, path: Path) -> str:
@@ -95,27 +90,27 @@ class Git:
 
     def git_rebase_worktree_onto_main(self, worktree_path: Path, branch: str) -> str:
         worktree_repo = Repo(worktree_path)
-        worktree_repo.git.rebase(["main"])
+        worktree_repo.git.rebase([self.main_branch])
         return f"Worktree rebased onto main: branch={branch}, path={worktree_path}"
 
     def git_rebase_branch_onto_main(self, branch: str) -> str:
-        previous_branch = self._try_get_active_branch_name()
+        previous_branch = self.repo.active_branch.name
         try:
             self.repo.git.checkout([branch])
-            self.repo.git.rebase(["main"])
+            self.repo.git.rebase([self.main_branch])
             return f"Branch rebased: {branch} onto main"
         finally:
             if previous_branch and previous_branch != branch:
                 self.repo.git.checkout([previous_branch])
 
     def git_merge_branch_to_main_ff(self, branch: str) -> str:
-        previous_branch = self._try_get_active_branch_name()
+        previous_branch = self.repo.active_branch.name
         try:
-            self.repo.git.checkout(["main"])
+            self.repo.git.checkout([self.main_branch])
             self.repo.git.merge(["--ff-only", branch])
             return f"Branch merged fast-forward into main: {branch}"
         finally:
-            if previous_branch and previous_branch != "main":
+            if previous_branch and previous_branch != self.main_branch:
                 self.repo.git.checkout([previous_branch])
 
 
