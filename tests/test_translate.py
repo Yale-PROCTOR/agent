@@ -6,7 +6,7 @@ from typing import cast
 from agent.base_agent import AgentResponse, BaseAgent
 from agent.participants import StageParticipant
 from agent.representation import CargoResult, CargoResultItemLint
-from agent.task import TASK_MODE, TranslateTask
+from agent.task import TASK_MODE, Task, build_proc_id
 from agent.translate import Translate
 
 
@@ -67,7 +67,7 @@ def make_task(
     mode: TASK_MODE = "agent",
     source: str = "compile",
     generation: int = 0,
-) -> TranslateTask:
+) -> Task:
     filter_keys = (
         ["machine_applicable"]
         if mode == "mappl"
@@ -78,7 +78,7 @@ def make_task(
         if mode == "mappl"
         else f"clippy-style-needless_return-{item.filename.replace('/', '.')}"
     )
-    return TranslateTask(
+    return Task(
         source=source,
         mode=mode,
         items={item},
@@ -92,15 +92,18 @@ def test_Translate_registry_set_get_roundtrip(tmp_path: Path):
     translate = make_translate(tmp_path)
     compile_result = CargoResult(res_data_lint=[make_item("src/main.rs")])
 
-    translate.current_results["compile"] = compile_result
+    translate.tracker.set_current_results({"compile": compile_result})
 
-    assert translate.current_results.get("compile") == compile_result
+    assert (
+        translate.tracker.get_current_results_snapshot().get("compile")
+        == compile_result
+    )
 
 
 def test_Translate_registry_unknown_source_returns_none(tmp_path: Path):
     translate = make_translate(tmp_path)
 
-    assert translate.current_results.get("unknown") is None
+    assert translate.tracker.get_current_results_snapshot().get("unknown") is None
 
 
 def test_Translate_registry_sets_multiple_sources(tmp_path: Path):
@@ -108,21 +111,25 @@ def test_Translate_registry_sets_multiple_sources(tmp_path: Path):
     compile_result = CargoResult(res_data_lint=[make_item("src/main.rs")])
     clippy_result = CargoResult(res_data_lint=[make_item("src/lib.rs")])
 
-    translate.current_results["compile"] = compile_result
-    translate.current_results["clippy"] = clippy_result
+    translate.tracker.set_current_results(
+        {
+            "compile": compile_result,
+            "clippy": clippy_result,
+        }
+    )
 
-    assert translate.current_results.get("compile") == compile_result
-    assert translate.current_results.get("clippy") == clippy_result
+    results = translate.tracker.get_current_results_snapshot()
+    assert results.get("compile") == compile_result
+    assert results.get("clippy") == clippy_result
 
 
 def test_Translate_build_proc_id_uses_generation(tmp_path: Path):
-    translate = make_translate(tmp_path)
     filter_keys = ["clippy", "style", "needless_return", "src/lib.rs"]
 
-    proc_id = translate._build_proc_id(filter_keys, 0)
+    proc_id = build_proc_id(filter_keys, 0)
     assert proc_id == "clippy-style-needless_return-src.lib.rs-g0"
 
-    proc_id = translate._build_proc_id(filter_keys, 2)
+    proc_id = build_proc_id(filter_keys, 2)
     assert proc_id == "clippy-style-needless_return-src.lib.rs-g2"
 
 
@@ -131,13 +138,20 @@ def test_Translate_enqueue_generation_requires_all_sources(tmp_path: Path):
     compile_item = make_item("src/main.rs")
     clippy_item = make_item("src/lib.rs", machine_applicable=True)
 
-    translate.current_results["compile"] = CargoResult(res_data_lint=[compile_item])
+    translate.tracker.set_current_results(
+        {"compile": CargoResult(res_data_lint=[compile_item])}
+    )
     translate._enqueue_generation_tasks()
-    assert translate.agent_queue.empty()
+    assert translate.queue_manager.agent_queue.empty()
 
-    translate.current_results["clippy"] = CargoResult(res_data_lint=[clippy_item])
+    translate.tracker.set_current_results(
+        {
+            "compile": CargoResult(res_data_lint=[compile_item]),
+            "clippy": CargoResult(res_data_lint=[clippy_item]),
+        }
+    )
     translate._enqueue_generation_tasks()
-    assert not translate.agent_queue.empty()
+    assert not translate.queue_manager.agent_queue.empty()
 
 
 def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
@@ -150,19 +164,23 @@ def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
     )
     clippy_item = make_item("src/lib.rs", machine_applicable=True)
 
-    translate.current_results["compile"] = CargoResult(res_data_lint=[compile_item])
-    translate.current_results["clippy"] = CargoResult(res_data_lint=[clippy_item])
+    translate.tracker.set_current_results(
+        {
+            "compile": CargoResult(res_data_lint=[compile_item]),
+            "clippy": CargoResult(res_data_lint=[clippy_item]),
+        }
+    )
 
     translate._enqueue_generation_tasks()
 
     first_pass = []
-    while not translate.agent_queue.empty():
-        task = translate.agent_queue.get_nowait()
+    while not translate.queue_manager.agent_queue.empty():
+        task = translate.queue_manager.agent_queue.get_nowait()
         first_pass.append((task.source, task.mode))
 
     mappl_pass = []
-    while not translate.mappl_queue.empty():
-        task = translate.mappl_queue.get_nowait()
+    while not translate.queue_manager.mappl_queue.empty():
+        task = translate.queue_manager.mappl_queue.get_nowait()
         mappl_pass.append((task.source, task.mode))
 
     assert first_pass.count(("compile", "agent")) == 2
@@ -172,8 +190,8 @@ def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
 
     translate._enqueue_generation_tasks()
     second_pass = []
-    while not translate.agent_queue.empty():
-        task = translate.agent_queue.get_nowait()
+    while not translate.queue_manager.agent_queue.empty():
+        task = translate.queue_manager.agent_queue.get_nowait()
         second_pass.append((task.source, task.mode))
 
     assert second_pass.count(("compile", "agent")) == 2
@@ -189,14 +207,18 @@ def test_Translate_enqueue_generation_allows_compile_mappl_only(tmp_path: Path):
         machine_applicable=True,
     )
 
-    translate.current_results["compile"] = CargoResult(res_data_lint=[compile_item])
-    translate.current_results["clippy"] = CargoResult(res_data_lint=[])
+    translate.tracker.set_current_results(
+        {
+            "compile": CargoResult(res_data_lint=[compile_item]),
+            "clippy": CargoResult(res_data_lint=[]),
+        }
+    )
 
     translate._enqueue_generation_tasks()
 
     tasks = []
-    while not translate.mappl_queue.empty():
-        task = translate.mappl_queue.get_nowait()
+    while not translate.queue_manager.mappl_queue.empty():
+        task = translate.queue_manager.mappl_queue.get_nowait()
         tasks.append((task.source, task.mode))
 
     assert ("compile", "mappl") in tasks
@@ -265,7 +287,7 @@ def test_Translate_dispatch_task_fails_for_source_not_in_descriptors(tmp_path: P
             exit_early_fn=None,
         )
     }
-    translate.current_results["clippy"] = CargoResult(res_data_lint=[item])
+    translate.tracker.set_current_results({"clippy": CargoResult(res_data_lint=[item])})
 
     baseline = {"compile": CargoResult(res_data_lint=[])}
     assert translate._dispatch_task(task, baseline) is False

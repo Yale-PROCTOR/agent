@@ -1,16 +1,11 @@
 import json
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
-from math import inf
 from os import chdir, cpu_count, environ
 from pathlib import Path
-from queue import Empty, Queue
 from threading import Lock, Thread
 from time import time
-from typing import Any, cast, get_args
-
-from prwlock import RWLock
+from typing import get_args
 
 from agent.base_agent import BaseAgent
 from agent.clippy_lint_map import ClippyLintMap
@@ -23,7 +18,9 @@ from agent.participants import (
     StageParticipant,
     init_stage_participants,
 )
+from agent.post_check import post_check_and_update
 from agent.prompts import create_instructions_prompt
+from agent.queue import QueueManager, build_generation_tasks
 from agent.representation import (
     FILTER_KEY_OPT,
     CargoResult,
@@ -32,24 +29,15 @@ from agent.representation import (
 )
 from agent.task import (
     TASK_MODE,
-    TranslateTask,
-    build_group_signature,
+    Task,
+    TaskTracker,
+    build_proc_id,
     build_tasks_from_lints,
-    group_lints_by_filter_keys,
 )
 from agent.utils import getLogger
 from agent.worktree import WorktreeTaskRunner
 
 logger = getLogger(__name__)
-
-
-@dataclass
-class PerTaskMetrics:
-    dispatched: int = 0
-    success: int = 0
-    retryable_failure: int = 0
-    stale_dropped: int = 0
-    inflight_collision: int = 0
 
 
 class Translate:
@@ -98,21 +86,11 @@ class Translate:
             disable_participants=disable_participants,
         )
 
-        self.current_results: dict[str, ToolResult] = {}
-        self.current_results_lock = RWLock()
-        self.generation = 0
-        self.generation_lock = Lock()
-
-        self.processed_items: dict[CargoResultItemLint, dict] = {}
-        self.processed_lock = Lock()
-        self.metrics_lock = Lock()
-        self.idle_lock = Lock()
-        self.in_flight_lock = Lock()
-        self.in_flight_groups: set[str] = set()
-        self.agent_queue: Queue[TranslateTask] = Queue()
-        self.mappl_queue: Queue[TranslateTask] = Queue()
-        self.idle_workers = 0
-        self.auto_attempted_generations: set[int] = set()
+        self.tracker = TaskTracker(max_attempts=max_attempts)
+        self.queue_manager = QueueManager(
+            workers=workers,
+            filter_key_opts=filter_key_opts,
+        )
         self.workers = workers
         self.worktree_runner: WorktreeTaskRunner | None = None
 
@@ -135,14 +113,10 @@ class Translate:
             self.git = previous_git
 
     def _results_read_lock(self):
-        lock = cast(Any, self.current_results_lock)
-        reader = getattr(lock, "reader_lock", None) or lock.read_lock
-        return reader()
+        return self.tracker.results_read_lock()
 
     def _results_write_lock(self):
-        lock = cast(Any, self.current_results_lock)
-        writer = getattr(lock, "writer_lock", None) or lock.write_lock
-        return writer()
+        return self.tracker.results_write_lock()
 
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
@@ -161,7 +135,7 @@ class Translate:
                 logger.warning(f"Error during initial {name}: {err}")
 
             with self._results_write_lock():
-                self.current_results[name] = result
+                self.tracker.current_results[name] = result
 
             lint_count = (
                 len(result.res_data_lint) if isinstance(result, CargoResult) else 0
@@ -179,7 +153,7 @@ class Translate:
         for p in self.stage_participants.values():
             if p.schedulable:
                 with self._results_read_lock():
-                    result = self.current_results.get(p.name)
+                    result = self.tracker.current_results.get(p.name)
                 if result and p.should_exit_early(result):
                     logger.info(f"Initial {p.name} resolved everything")
                     return False
@@ -232,7 +206,7 @@ class Translate:
             return [
                 name
                 for name, p in self.stage_participants.items()
-                if p.schedulable and name not in self.current_results
+                if p.schedulable and name not in self.tracker.current_results
             ]
 
     def _enqueue_tasks_from_lints(
@@ -249,9 +223,8 @@ class Translate:
             generation=generation,
             filter_key_opts=self.filter_key_opts,
         )
-        queue = self.mappl_queue if mode == "mappl" else self.agent_queue
         for task in tasks:
-            queue.put(task)
+            self.queue_manager.put(task)
 
     def _enqueue_generation_tasks(self):
         missing_sources = self._missing_required_sources()
@@ -262,171 +235,39 @@ class Translate:
             )
             return
 
-        schedulable_participants = [
-            (name, p) for name, p in self.stage_participants.items() if p.schedulable
-        ]
+        generation = self.tracker.get_generation()
+        tasks = build_generation_tasks(
+            stage_participants=self.stage_participants,
+            current_results=self.tracker.get_current_results_snapshot(),
+            generation=generation,
+            is_auto_attempted=self.tracker.is_generation_auto_attempted(generation),
+            filter_key_opts=self.filter_key_opts,
+        )
 
-        with self._results_read_lock():
-            deduped_lints: set[CargoResultItemLint] = set()
-            mappl_enabled_sources: list[str] = []
-            for name, participant in schedulable_participants:
-                if "mappl" in participant.enqueue_modes:
-                    mappl_enabled_sources.append(name)
-                result = self.current_results.get(name)
-                if isinstance(result, CargoResult):
-                    deduped_lints.update(result.res_data_lint)
+        for task in tasks:
+            self.queue_manager.put(task)
 
-        if self.generation not in self.auto_attempted_generations:
-            if mappl_enabled_sources:
-                self._enqueue_tasks_from_lints(
-                    source=mappl_enabled_sources[0],
-                    items=deduped_lints,
-                    mode="mappl",
-                    generation=self.generation,
-                )
-            self.auto_attempted_generations.add(self.generation)
+        self.tracker.mark_generation_auto_attempted(generation)
 
-        if schedulable_participants:
-            self._enqueue_tasks_from_lints(
-                source=schedulable_participants[0][0],
-                items=deduped_lints,
-                mode="agent",
-                generation=self.generation,
-            )
-
-    def _log_worker_metrics(self, metrics: "PerTaskMetrics"):
-        logger.info(f"PerTaskMetrics:\n{json.dumps(asdict(metrics), indent=2)}")
+    def _log_worker_metrics(self, metrics_dict: dict):
+        logger.info(f"PerTaskMetrics:\n{json.dumps(metrics_dict, indent=2)}")
 
     def _log_processed_items(self):
         solved = []
         unsolved = []
 
-        for item, info_dct in self.processed_items.items():
-            if info_dct.get("solved", False):
-                solved.append(item)
-            else:
-                unsolved.append(item)
+        with self.tracker.processed_lock:
+            for item, info_dct in self.tracker.processed_items.items():
+                if info_dct.get("solved", False):
+                    solved.append(item)
+                else:
+                    unsolved.append(item)
 
         solved_str = CargoResult.from_merged(solved).format_readable("count")
         unsolved_str = CargoResult.from_merged(unsolved).format_readable("count")
 
         logger.info(f"Solved items ({len(solved)}):\n{solved_str}")
         logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
-
-    def _commit_changes(self, target: str):
-        msg = self.git.git_status()
-        if msg != "":
-            logger.info("Committing changes...")
-            logger.info(f"Status:\n{msg}")
-            self.git.git_add(["."])
-            files = ", ".join(
-                [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
-            )
-            commit_msg = f"orch: add changes for {target}\nfiles modified: {files}"
-            msg = self.git.git_commit(commit_msg)
-            logger.info(f"{commit_msg}\n{msg}")
-
-    def _revert_changes(self):
-        logger.warning("Reverting changes...")
-        msg = self.git.git_status()
-        logger.info(f"Status before:\n{msg}")
-
-        msg = self.git.git_restore_staged(["."])
-        logger.info(f"Restoring staged changes:\n{msg}")
-
-        msg = self.git.git_restore_unstaged(["."])
-        logger.info(f"Restoring unstaged changes:\n{msg}")
-
-        msg = self.git.git_status()
-        logger.info(f"Status after:\n{msg}")
-
-    def _status_check(
-        self,
-        status_json: Path,
-        filter_keys: list[str],
-        use_fix: bool,
-        baseline_results: dict[str, ToolResult],
-    ) -> dict:
-        # Baseline results are captured at task pull time for a consistent snapshot.
-        def check(
-            kind: str,
-            filter_keys: list[str],
-            initial_result: ToolResult | None,
-            res_common: ToolResult,
-            err: str,
-        ) -> bool:
-            if err:
-                logger.critical(f"Error during final {kind}: {err}")
-                return False
-
-            res_common = res_common.filter(filter_keys)
-            logger.info(f"{kind}:\n{res_common.format_readable('file_count')}")
-
-            if initial_result:
-                initial_result = initial_result.filter(filter_keys)
-
-            is_success = res_common.is_successful(initial_result)
-            status_str = "Successful" if is_success else "Unsuccessful"
-
-            logger.info(f"{status_str} final {kind}")
-            return is_success
-
-        status_dct = {
-            "model_id": self.agent.model_id,
-            "success": False,
-        }
-
-        for name, participant in self.stage_participants.items():
-            result, err = participant.check(use_fix=use_fix)
-
-            status_dct[participant.result_key] = check(
-                kind=name,
-                filter_keys=filter_keys,
-                initial_result=baseline_results.get(name),
-                res_common=result,
-                err=err,
-            )
-
-        enabled_keys = [p.result_key for p in self.stage_participants.values()]
-        success = all(status_dct.get(key, False) for key in enabled_keys)
-        status_dct["success"] = success
-
-        if not success:
-            self._revert_changes()
-        else:
-            self._commit_changes("::".join(filter_keys))
-
-        with status_json.open("wt") as fp:
-            fp.write(json.dumps(status_dct) + "\n")
-            logger.info(f"Status stored in {status_json}")
-
-        logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
-        return status_dct
-
-    def _post_check_and_update(
-        self,
-        target_items: set[CargoResultItemLint],
-        status_json: Path,
-        filter_keys: list[str],
-        use_fix: bool,
-        baseline_results: dict[str, ToolResult],
-    ):
-        status_dct = self._status_check(
-            status_json=status_json,
-            filter_keys=filter_keys,
-            use_fix=use_fix,
-            baseline_results=baseline_results,
-        )
-        success = status_dct["success"]
-
-        if success:
-            for name in self.stage_participants:
-                if name in self.current_results:
-                    result = self.current_results[name]
-                    participant = self.stage_participants[name]
-                    participant.post_process(result)
-
-        return success
 
     def _build_mcp_config(self) -> dict:
         servers: dict = {}
@@ -478,17 +319,13 @@ class Translate:
 
         return prompt, tool_specs
 
-    def _build_proc_id(self, filter_keys: list[str], generation: int) -> str:
-        signature = build_group_signature(filter_keys)
-        return f"{signature}-g{generation}"
-
     def _process_item(
         self,
-        task: TranslateTask,
+        task: Task,
         baseline_results: dict[str, ToolResult],
     ) -> bool:
         filter_keys = task.filter_keys
-        proc_id = self._build_proc_id(filter_keys, task.generation)
+        proc_id = build_proc_id(filter_keys, task.generation)
 
         target_items = set(task.items)
 
@@ -536,8 +373,11 @@ class Translate:
                 logger.info(f"LLM response stored in {llm_out}")
 
             status_json = self.status_logs_dir / f"status-{proc_id}.json"
-            success = self._post_check_and_update(
-                target_items=target_items,
+            success = post_check_and_update(
+                git=self.git,
+                stage_participants=self.stage_participants,
+                model_id=self.agent.model_id,
+                tracker=self.tracker,
                 status_json=status_json,
                 filter_keys=filter_keys,
                 use_fix=False,
@@ -548,10 +388,10 @@ class Translate:
 
     def _process_item_in_worktree(
         self,
-        task: TranslateTask,
+        task: Task,
         baseline_results: dict[str, ToolResult],
     ) -> bool:
-        proc_id = self._build_proc_id(task.filter_keys, task.generation)
+        proc_id = build_proc_id(task.filter_keys, task.generation)
         return self._run_task_in_worktree(
             proc_id,
             lambda: self._process_item(task, baseline_results),
@@ -559,18 +399,20 @@ class Translate:
 
     def _process_machine_applicable_items(
         self,
-        task: TranslateTask,
+        task: Task,
         baseline_results: dict[str, ToolResult],
     ) -> bool:
         self.mappl_calls += 1
         logger.info(f"#{self.mappl_calls} Processing machine_applicable items")
 
         filter_keys = task.filter_keys
-        target_items = set(task.items)
 
         status_json = self.status_logs_dir / f"status-mappl-{self.mappl_calls}.json"
-        return self._post_check_and_update(
-            target_items=target_items,
+        return post_check_and_update(
+            git=self.git,
+            stage_participants=self.stage_participants,
+            model_id=self.agent.model_id,
+            tracker=self.tracker,
             status_json=status_json,
             filter_keys=filter_keys,
             use_fix=True,
@@ -579,10 +421,10 @@ class Translate:
 
     def _process_machine_applicable_items_in_worktree(
         self,
-        task: TranslateTask,
+        task: Task,
         baseline_results: dict[str, ToolResult],
     ) -> bool:
-        proc_id = self._build_proc_id(task.filter_keys, task.generation)
+        proc_id = build_proc_id(task.filter_keys, task.generation)
         return self._run_task_in_worktree(
             proc_id,
             lambda: self._process_machine_applicable_items(task, baseline_results),
@@ -590,7 +432,7 @@ class Translate:
 
     def _dispatch_task(
         self,
-        task: TranslateTask,
+        task: Task,
         baseline_results: dict[str, ToolResult],
     ) -> bool:
         if task.source not in self.stage_participants:
@@ -606,33 +448,9 @@ class Translate:
             )
         return self._process_item_in_worktree(task, baseline_results)
 
-    def _is_task_eligible(self, task: TranslateTask) -> bool:
-        if not task.items:
-            logger.info("Empty task items")
-            return False
-
-        with self.processed_lock:
-            for item in task.items:
-                info_dct = self.processed_items.get(item, {})
-                if info_dct.get("attempts", inf) >= self.max_attempts:
-                    logger.warning(
-                        f"Item exceeded {self.max_attempts} max_attempts: {item}"
-                    )
-                    return False
-        return True
-
-    def _increment_attempts(self, task: TranslateTask):
-        with self.processed_lock:
-            for item in task.items:
-                info = self.processed_items.setdefault(
-                    item,
-                    {"attempts": 0, "solved": False},
-                )
-                info["attempts"] += 1
-
     def _mark_solved_from_results(
         self,
-        task: TranslateTask,
+        task: Task,
         refreshed_results: dict[str, ToolResult],
     ):
         new_result_data: set[CargoResultItemLint] = set()
@@ -642,181 +460,97 @@ class Translate:
                 if isinstance(result, CargoResult):
                     new_result_data.update(result.res_data_lint)
 
-        with self.processed_lock:
-            for item in task.items:
-                info = self.processed_items.setdefault(
-                    item,
-                    {"attempts": 0, "solved": False},
-                )
-                info["solved"] = item not in new_result_data
+        self.tracker.mark_solved(task.items, new_result_data)
+
+    def _process_single_task(self, worker_id: int, task: Task):
+        current_gen = self.tracker.get_generation()
+        if task.generation < current_gen:
+            self.queue_manager.put(task)
+            self.tracker.increment_metric("stale_dropped")
+            return
+
+        if not self.tracker.try_acquire_in_flight(task.group_signature):
+            self.queue_manager.put(task)
+            self.tracker.increment_metric("inflight_collision")
+            return
+
+        try:
+            if not task.items or not self.tracker.is_task_eligible(task):
+                return
+
+            baseline = self.tracker.get_current_results_snapshot()
+            self.tracker.increment_metric("dispatched")
+
+            success = self._dispatch_task(task, baseline)
+            if not success:
+                self.tracker.increment_attempts(task)
+                self.tracker.increment_metric("retryable_failure")
+
+                should_requeue = False
+                with self.tracker.processed_lock:
+                    for item in task.items:
+                        info = self.tracker.processed_items.get(item, {})
+                        if info.get("attempts", 0) < self.max_attempts:
+                            should_requeue = True
+                            break
+
+                if should_requeue:
+                    self.queue_manager.put(task)
+                return
+
+            merge_success = False
+            refreshed_results: dict[str, ToolResult] | None = None
+            with self.merge_lock:
+                try:
+                    refreshed_results = self._refresh_state_from_main()
+                    merge_success = True
+                except Exception as e:
+                    logger.error(
+                        f"Merge refresh failed in worker {worker_id}",
+                        exc_info=e,
+                    )
+
+            if not merge_success or refreshed_results is None:
+                self.tracker.increment_attempts(task)
+                self.tracker.increment_metric("retryable_failure")
+                self.queue_manager.put(task)
+                return
+
+            self.tracker.set_current_results(refreshed_results)
+
+            previous_generation = self.tracker.get_generation()
+            new_generation = self.tracker.increment_generation()
+            logger.info(
+                f"Generation advanced after successful integration: "
+                f"{previous_generation} -> {new_generation}"
+            )
+
+            self._enqueue_generation_tasks()
+            self._mark_solved_from_results(task, refreshed_results)
+
+            self.tracker.increment_metric("success")
+            self.queue_manager.reset_idle()
+        finally:
+            self.tracker.release_in_flight(task.group_signature)
+
+    def _worker_loop(self, worker_id: int):
+        while True:
+            task = self.queue_manager.get()
+            if task is None:
+                break
+            self._process_single_task(worker_id, task)
 
     def run(self):
         proceed = self._setup()
         if not proceed:
-            self._log_worker_metrics(PerTaskMetrics())
+            self._log_worker_metrics(self.tracker.get_metrics_dict())
             return
 
         logger.info(f"Starting {self.project_id}")
-        metrics = PerTaskMetrics()
 
-        def worker_loop(worker_id: int):
-            nonlocal metrics
-            while True:
-                try:
-                    if not self.agent_queue.empty():
-                        task = self.agent_queue.get_nowait()
-                    elif not self.mappl_queue.empty():
-                        task = self.mappl_queue.get_nowait()
-                    else:
-                        raise Empty
-                except Empty:
-                    with self.idle_lock:
-                        self.idle_workers += 1
-                        if self.idle_workers >= self.workers:
-                            if (
-                                not self.mappl_queue.empty()
-                                and self.agent_queue.empty()
-                            ):
-                                try:
-                                    mappl_task = self.mappl_queue.get_nowait()
-                                except Empty:
-                                    self.idle_workers -= 1
-                                    continue
-                                regrouped = group_lints_by_filter_keys(
-                                    mappl_task.items,
-                                    "agent",
-                                    self.filter_key_opts,
-                                )
-                                for group_items in regrouped.values():
-                                    sample = next(iter(group_items))
-                                    filter_keys = CargoResult.filter_keys_from_opts(
-                                        sample,
-                                        self.filter_key_opts,
-                                    )
-                                    agent_task = TranslateTask(
-                                        source=mappl_task.source,
-                                        mode="agent",
-                                        items=set(group_items),
-                                        filter_keys=filter_keys,
-                                        group_signature=build_group_signature(
-                                            filter_keys
-                                        ),
-                                        generation=mappl_task.generation,
-                                    )
-                                    self.agent_queue.put(agent_task)
-                                self.idle_workers -= 1
-                                continue
-                            self.idle_workers -= 1
-                            break
-                        self.idle_workers -= 1
-                    continue
-
-                with self.generation_lock:
-                    current_gen = self.generation
-                if task.generation < current_gen:
-                    if task.mode == "agent":
-                        self.agent_queue.put(task)
-                    else:
-                        self.mappl_queue.put(task)
-                    with self.metrics_lock:
-                        metrics.stale_dropped += 1
-                    continue
-
-                with self.in_flight_lock:
-                    if task.group_signature in self.in_flight_groups:
-                        if task.mode == "agent":
-                            self.agent_queue.put(task)
-                        else:
-                            self.mappl_queue.put(task)
-                        with self.metrics_lock:
-                            metrics.inflight_collision += 1
-                        continue
-                    self.in_flight_groups.add(task.group_signature)
-
-                try:
-                    if not self._is_task_eligible(task):
-                        with self.in_flight_lock:
-                            self.in_flight_groups.discard(task.group_signature)
-                        continue
-
-                    with self._results_read_lock():
-                        baseline = dict(self.current_results)
-
-                    with self.metrics_lock:
-                        metrics.dispatched += 1
-
-                    success = self._dispatch_task(task, baseline)
-                    if not success:
-                        self._increment_attempts(task)
-                        with self.metrics_lock:
-                            metrics.retryable_failure += 1
-
-                        should_requeue = False
-                        with self.processed_lock:
-                            for item in task.items:
-                                if (
-                                    self.processed_items.get(item, {}).get(
-                                        "attempts",
-                                        0,
-                                    )
-                                    < self.max_attempts
-                                ):
-                                    should_requeue = True
-                                    break
-
-                        if should_requeue:
-                            if task.mode == "agent":
-                                self.agent_queue.put(task)
-                            else:
-                                self.mappl_queue.put(task)
-                        continue
-
-                    merge_success = False
-                    refreshed_results: dict[str, ToolResult] | None = None
-                    with self.merge_lock:
-                        try:
-                            refreshed_results = self._refresh_state_from_main()
-                            merge_success = True
-                        except Exception as e:
-                            logger.error(
-                                f"Merge refresh failed in worker {worker_id}",
-                                exc_info=e,
-                            )
-
-                    if not merge_success or refreshed_results is None:
-                        self._increment_attempts(task)
-                        with self.metrics_lock:
-                            metrics.retryable_failure += 1
-                        if task.mode == "agent":
-                            self.agent_queue.put(task)
-                        else:
-                            self.mappl_queue.put(task)
-                        continue
-
-                    with self._results_write_lock():
-                        self.current_results = refreshed_results
-
-                    with self.generation_lock:
-                        previous_generation = self.generation
-                        self.generation += 1
-                        logger.info(
-                            "Generation advanced after successful integration: "
-                            f"{previous_generation} -> {self.generation}"
-                        )
-
-                    self._enqueue_generation_tasks()
-                    self._mark_solved_from_results(task, refreshed_results)
-
-                    with self.metrics_lock:
-                        metrics.success += 1
-
-                    with self.idle_lock:
-                        self.idle_workers = 0
-                finally:
-                    with self.in_flight_lock:
-                        self.in_flight_groups.discard(task.group_signature)
-
-        workers = [Thread(target=worker_loop, args=(i,)) for i in range(self.workers)]
+        workers = [
+            Thread(target=self._worker_loop, args=(i,)) for i in range(self.workers)
+        ]
         for worker in workers:
             worker.start()
 
@@ -824,7 +558,7 @@ class Translate:
             worker.join()
 
         self._log_processed_items()
-        self._log_worker_metrics(metrics)
+        self._log_worker_metrics(self.tracker.get_metrics_dict())
 
 
 def get_parser() -> ArgumentParser:
