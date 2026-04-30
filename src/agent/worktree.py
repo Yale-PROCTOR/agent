@@ -67,18 +67,22 @@ class WorktreeTaskRunner:
 
     def integrate_branch(self, branch: str, worktree_path: Path):
         with self.merge_lock:
-            self.main_git.git_rebase_worktree_onto_main(worktree_path, branch)
-            self.main_git.git_merge_branch_to_main_ff(branch)
+            msg = self.main_git.git_rebase_worktree_onto_main(worktree_path, branch)
+            logger.info(msg)
+            msg = self.main_git.git_merge_branch_to_main_ff(branch)
+            logger.info(msg)
 
     def cleanup_worktree(self, branch: str, worktree_path: Path):
         errors = []
         try:
-            self.main_git.git_worktree_remove(worktree_path)
+            msg = self.main_git.git_worktree_remove(worktree_path)
+            logger.info(msg)
         except Exception as e:
             errors.append(e)
 
         try:
-            self.main_git.git_branch_delete(branch)
+            msg = self.main_git.git_branch_delete(branch)
+            logger.info(msg)
         except Exception as e:
             errors.append(e)
 
@@ -100,9 +104,9 @@ class WorktreeTaskRunner:
         created = False
 
         try:
-            self.main_git.git_worktree_add(branch, worktree_path)
+            msg = self.main_git.git_worktree_add(branch, worktree_path)
+            logger.info(msg)
             created = True
-            logger.info(f"Created worktree at {worktree_path}")
 
         except Exception as e:
             reason = "worktree_create_failed"

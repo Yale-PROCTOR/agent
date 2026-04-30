@@ -6,7 +6,7 @@ from typing import Any, TextIO
 from rich.logging import RichHandler
 
 _default_logging_format = (
-    "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
+    "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(threadName)s | %(message)s"
 )
 _empty_logging_format = "%(message)s"
 
