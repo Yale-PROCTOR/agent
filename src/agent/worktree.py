@@ -42,12 +42,18 @@ def safe_ref_part(raw: str) -> str:
 
 
 def build_branch_name(proc_id: str) -> str:
-    return f"orch-{safe_ref_part(proc_id)}"
+    return f"br-{safe_ref_part(proc_id)}"
 
 
-def build_worktree_path(proc_id: str) -> Path:
+def build_worktree_path(
+    proc_id: str,
+    parent: Path | None = None,
+    hidden: bool = False,
+) -> Path:
     safe = safe_ref_part(proc_id)
-    return Path(gettempdir()) / f"agent-{safe}-{time_ns()}"
+    parent = parent or Path(gettempdir())
+    prefix = "." if hidden else ""
+    return parent / f"{prefix}wt-{safe}-{time_ns()}"
 
 
 class WorktreeTaskRunner:
@@ -56,8 +62,8 @@ class WorktreeTaskRunner:
         main_git: Git,
         merge_lock: Lock,
     ):
-        self.main_git = main_git
-        self.merge_lock = merge_lock
+        self.main_git: Git = main_git
+        self.merge_lock: Lock = merge_lock
 
     def integrate_branch(self, branch: str, worktree_path: Path):
         with self.merge_lock:
@@ -86,7 +92,11 @@ class WorktreeTaskRunner:
         worktree_scope_factory: Callable[[Path], AbstractContextManager[None]],
     ) -> TaskOutcome:
         branch = build_branch_name(proc_id)
-        worktree_path = build_worktree_path(proc_id)
+        worktree_path = build_worktree_path(
+            proc_id,
+            parent=self.main_git.project_dir.parent,
+            hidden=True,
+        )
         created = False
 
         try:

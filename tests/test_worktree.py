@@ -40,9 +40,9 @@ class TestSafeRefPart:
 
 
 class TestBuildBranchName:
-    def test_prefixes_with_orch(self):
+    def test_prefixes_with_br(self):
         branch = build_branch_name("some-proc-id")
-        assert branch.startswith("orch-")
+        assert branch.startswith("br-")
 
     def test_sanitizes_proc_id(self):
         branch = build_branch_name("clippy-style-lint(src/lib.rs)-a2")
@@ -64,11 +64,23 @@ class TestBuildWorktreePath:
 
     def test_includes_agent_prefix(self):
         path = build_worktree_path("my-proc-id")
-        assert "agent-" in path.name
+        assert "wt-" in path.name
 
     def test_includes_proc_id_in_name(self):
         path = build_worktree_path("clippy-style-needless-return-a1")
         assert "clippy-style-needless-return-a1" in path.name
+
+    def test_uses_explicit_parent(self, tmp_path: Path):
+        path = build_worktree_path("proc-abc", parent=tmp_path)
+        assert path.parent == tmp_path
+
+    def test_prefixes_with_dot_when_hidden(self, tmp_path: Path):
+        path = build_worktree_path("proc-abc", parent=tmp_path, hidden=True)
+        assert path.name.startswith(".wt-")
+
+    def test_no_dot_prefix_when_not_hidden(self, tmp_path: Path):
+        path = build_worktree_path("proc-abc", parent=tmp_path, hidden=False)
+        assert not path.name.startswith(".")
 
 
 class TestIntegrateBranch:
@@ -96,11 +108,11 @@ class TestIntegrateBranch:
             merge_lock=DummyLock(),  # type: ignore[arg-type]
         )
         worktree_path = tmp_path / "wt"
-        runner.integrate_branch("orch-proc-1", worktree_path)
+        runner.integrate_branch("br-proc-1", worktree_path)
 
         assert lock_calls == ["enter", "exit"]
-        assert "rebase:orch-proc-1" in calls
-        assert "merge:orch-proc-1" in calls
+        assert "rebase:br-proc-1" in calls
+        assert "merge:br-proc-1" in calls
 
 
 class TestCleanupWorktree:
@@ -114,7 +126,7 @@ class TestCleanupWorktree:
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=Lock(),
         )
-        runner.cleanup_worktree("orch-proc-1", tmp_path / "wt")
+        runner.cleanup_worktree("br-proc-1", tmp_path / "wt")
 
         assert "remove" in calls
         assert "delete" in calls
@@ -129,7 +141,7 @@ class TestCleanupWorktree:
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=Lock(),
         )
-        runner.cleanup_worktree("orch-proc-1", tmp_path / "wt")
+        runner.cleanup_worktree("br-proc-1", tmp_path / "wt")
 
         assert order == ["remove", "delete"]
 
@@ -145,7 +157,7 @@ class TestCleanupWorktree:
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=Lock(),
         )
-        runner.cleanup_worktree("orch-proc-1", tmp_path / "wt")
+        runner.cleanup_worktree("br-proc-1", tmp_path / "wt")
 
         assert "delete" in order
 
@@ -161,7 +173,7 @@ class TestCleanupWorktree:
             main_git=main_git,  # type: ignore[arg-type]
             merge_lock=Lock(),
         )
-        runner.cleanup_worktree("orch-proc-1", tmp_path / "wt")
+        runner.cleanup_worktree("br-proc-1", tmp_path / "wt")
 
         assert "remove" in order
 
@@ -173,8 +185,12 @@ def _make_main_git(
     git_merge_fn: Any = None,
     git_remove_fn: Any = None,
     git_delete_fn: Any = None,
+    project_dir: Path = Path("/tmp/fake-repo"),
 ) -> Any:
     class M:
+        def __init__(self, project_dir: Path):
+            self.project_dir = project_dir
+
         def git_worktree_add(self, branch: str, path: Path) -> str:
             if git_worktree_add_fn:
                 return git_worktree_add_fn(branch, path)
@@ -201,7 +217,7 @@ def _make_main_git(
                 return git_delete_fn(branch)
             return "ok"
 
-    return M()
+    return M(project_dir)
 
 
 def _failing_main_git(
@@ -210,6 +226,7 @@ def _failing_main_git(
     git_remove_fn: Any = None,
     git_delete_fn: Any = None,
     git_merge_fn: Any = None,
+    project_dir: Path = Path("/tmp/fake-repo"),
 ) -> Any:
     def _make(method_name: str, fallback: Any) -> Any:
         def fn(*args: object, **kwargs: object) -> Any:
@@ -220,6 +237,7 @@ def _failing_main_git(
         return fn
 
     return SimpleNamespace(
+        project_dir=project_dir,
         git_worktree_add=_make(
             "git_worktree_add",
             lambda b, p: p.mkdir(parents=True, exist_ok=True) or "ok",
@@ -256,7 +274,7 @@ class TestRunTaskSuccess:
         assert outcome.success is True
         assert outcome.reason == "success"
         assert outcome.proc_id == "sig-a1"
-        assert outcome.branch == "orch-sig-a1"
+        assert outcome.branch == "br-sig-a1"
 
     def test_cleanup_called_on_success(self):
         calls: list[str] = []
@@ -386,9 +404,11 @@ class TestRunTaskFailure:
 
 
 class TestGitOpsIntegration:
-    def test_worktree_add_called_with_orch_branch(self):
+    def test_worktree_add_called_with_br_branch(self):
         received: dict[str, Any] = {}
+        project_dir = Path("/tmp/my-project")
         main_git = _make_main_git(
+            project_dir=project_dir,
             git_worktree_add_fn=lambda b, p: (
                 received.__setitem__("branch", b),
                 received.__setitem__("path", p),
@@ -398,29 +418,37 @@ class TestGitOpsIntegration:
         )
         runner = _make_runner(main_git)
         runner.run_task("my-proc-id", lambda: True, lambda path: _null_scope())
-        assert received["branch"] == "orch-my-proc-id"
-        assert "agent-" in received["path"].name
+
+        assert received["branch"] == "br-my-proc-id"
+        path = received["path"]
+        assert path.parent == project_dir.parent
+        assert path.name.startswith(".wt-my-proc-id-")
 
     def test_integration_rebase_receives_worktree_path_and_branch(self):
         received: dict[str, Any] = {}
+        project_dir = Path("/tmp/my-project")
         main_git = _make_main_git(
+            project_dir=project_dir,
             git_rebase_fn=lambda p, b: (
                 received.update({"path": p, "branch": b}) or "ok"
             ),
         )
         runner = _make_runner(main_git)
         runner.run_task("proc-abc", lambda: True, lambda path: _null_scope())
-        assert received["branch"] == "orch-proc-abc"
-        assert "agent-" in received["path"].name
 
-    def test_integration_merge_receives_orch_branch(self):
+        assert received["branch"] == "br-proc-abc"
+        path = received["path"]
+        assert path.parent == project_dir.parent
+        assert path.name.startswith(".wt-proc-abc-")
+
+    def test_integration_merge_receives_br_branch(self):
         received_branch: list[str] = []
         main_git = _make_main_git(
             git_merge_fn=lambda b: received_branch.append(b) or "ok",
         )
         runner = _make_runner(main_git)
         runner.run_task("proc-x", lambda: True, lambda path: _null_scope())
-        assert received_branch == ["orch-proc-x"]
+        assert received_branch == ["br-proc-x"]
 
     def test_cleanup_remove_receives_worktree_path(self):
         received_path: list[Path] = []
@@ -431,11 +459,11 @@ class TestGitOpsIntegration:
         runner.run_task("proc-y", lambda: True, lambda path: _null_scope())
         assert len(received_path) == 1
 
-    def test_cleanup_delete_receives_orch_branch(self):
+    def test_cleanup_delete_receives_br_branch(self):
         received_branch: list[str] = []
         main_git = _make_main_git(
             git_delete_fn=lambda b: received_branch.append(b) or "ok",
         )
         runner = _make_runner(main_git)
         runner.run_task("proc-z", lambda: True, lambda path: _null_scope())
-        assert received_branch == ["orch-proc-z"]
+        assert received_branch == ["br-proc-z"]
