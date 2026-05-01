@@ -105,7 +105,7 @@ class TestIntegrateBranch:
 
         runner = WorktreeTaskRunner(
             main_git=main_git,  # type: ignore[arg-type]
-            merge_lock=DummyLock(),  # type: ignore[arg-type]
+            merge_lock=DummyLock(),
         )
         worktree_path = tmp_path / "wt"
         runner.integrate_branch("br-proc-1", worktree_path)

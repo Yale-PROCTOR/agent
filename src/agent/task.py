@@ -2,10 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from threading import Lock
-from typing import Any, ClassVar, Literal, cast
+from typing import Any, ClassVar, Literal, Protocol, cast
 
-from prwlock import RWLock
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.representation import (
@@ -16,6 +14,11 @@ from agent.representation import (
 )
 
 TASK_MODE = Literal["mappl", "agent"]
+
+
+class LockLike(Protocol):
+    def __enter__(self) -> Any: ...
+    def __exit__(self, exc_type, exc_val, exc_tb) -> Any: ...
 
 
 class Task(BaseModel):
@@ -39,47 +42,46 @@ class PerTaskMetrics:
 
 
 class TaskTracker:
-    def __init__(self, max_attempts: int):
+    def __init__(
+        self,
+        max_attempts: int,
+        manager: Any,
+    ):
         self.max_attempts = max_attempts
-        self.processed_items: dict[CargoResultItemLint, dict] = {}
-        self.processed_lock = Lock()
-        self.in_flight_groups: set[str] = set()
-        self.in_flight_lock = Lock()
-        self.generation = 0
-        self.generation_lock = Lock()
-        self.auto_attempted_generations: set[int] = set()
-        self.metrics = PerTaskMetrics()
-        self.metrics_lock = Lock()
-
-        self.current_results: dict[str, ToolResult] = {}
-        self.current_results_lock = RWLock()
+        self.processed_items = manager.dict()
+        self.processed_lock = manager.Lock()
+        self.in_flight_groups = manager.dict()
+        self.in_flight_lock = manager.Lock()
+        self.generation_val = manager.Value("i", 0)
+        self.generation_lock = manager.Lock()
+        self.auto_attempted_generations = manager.dict()
+        self.metrics_dict = manager.dict(asdict(PerTaskMetrics()))
+        self.metrics_lock = manager.Lock()
+        self.current_results = manager.dict()
+        self.current_results_lock = manager.Lock()
 
     def get_generation(self) -> int:
         with self.generation_lock:
-            return self.generation
+            return self.generation_val.value
 
     def increment_generation(self) -> int:
         with self.generation_lock:
-            self.generation += 1
-            return self.generation
+            self.generation_val.value += 1
+            return self.generation_val.value
 
     def is_generation_auto_attempted(self, generation: int) -> bool:
         with self.generation_lock:
-            return generation in self.auto_attempted_generations
+            return generation in cast(Any, self.auto_attempted_generations)
 
     def mark_generation_auto_attempted(self, generation: int):
         with self.generation_lock:
-            self.auto_attempted_generations.add(generation)
+            cast(Any, self.auto_attempted_generations)[generation] = True
 
-    def results_read_lock(self):
-        lock = cast(Any, self.current_results_lock)
-        reader = getattr(lock, "reader_lock", None) or lock.read_lock
-        return reader()
+    def results_read_lock(self) -> LockLike:
+        return cast(LockLike, self.current_results_lock)
 
-    def results_write_lock(self):
-        lock = cast(Any, self.current_results_lock)
-        writer = getattr(lock, "writer_lock", None) or lock.write_lock
-        return writer()
+    def results_write_lock(self) -> LockLike:
+        return cast(LockLike, self.current_results_lock)
 
     def get_current_results_snapshot(self) -> dict[str, ToolResult]:
         with self.results_read_lock():
@@ -87,7 +89,8 @@ class TaskTracker:
 
     def set_current_results(self, results: dict[str, ToolResult]):
         with self.results_write_lock():
-            self.current_results = results
+            self.current_results.clear()
+            self.current_results.update(results)
 
     def is_task_eligible(self, task: Task) -> bool:
         with self.processed_lock:
@@ -102,42 +105,39 @@ class TaskTracker:
     def increment_attempts(self, task: Task):
         with self.processed_lock:
             for item in task.items:
-                info = self.processed_items.setdefault(
-                    item,
-                    {"attempts": 0, "solved": False},
-                )
+                info = self.processed_items.get(item, {"attempts": 0, "solved": False})
+                info = info.copy()
                 info["attempts"] += 1
+                self.processed_items[item] = info
 
     def mark_solved(
         self, items: set[CargoResultItemLint], unsolved_items: set[CargoResultItemLint]
     ):
         with self.processed_lock:
             for item in items:
-                info = self.processed_items.setdefault(
-                    item,
-                    {"attempts": 0, "solved": False},
-                )
+                info = self.processed_items.get(item, {"attempts": 0, "solved": False})
+                info = info.copy()
                 info["solved"] = item not in unsolved_items
+                self.processed_items[item] = info
 
     def try_acquire_in_flight(self, group_signature: str) -> bool:
         with self.in_flight_lock:
-            if group_signature in self.in_flight_groups:
+            if group_signature in cast(Any, self.in_flight_groups):
                 return False
-            self.in_flight_groups.add(group_signature)
+            cast(Any, self.in_flight_groups)[group_signature] = True
             return True
 
     def release_in_flight(self, group_signature: str):
         with self.in_flight_lock:
-            self.in_flight_groups.discard(group_signature)
+            cast(Any, self.in_flight_groups).pop(group_signature, None)
 
     def increment_metric(self, metric_name: str):
         with self.metrics_lock:
-            val = getattr(self.metrics, metric_name)
-            setattr(self.metrics, metric_name, val + 1)
+            self.metrics_dict[metric_name] += 1
 
     def get_metrics_dict(self) -> dict[str, int]:
         with self.metrics_lock:
-            return asdict(self.metrics)
+            return dict(self.metrics_dict)
 
 
 def get_filter_keys(

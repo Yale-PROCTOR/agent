@@ -1,6 +1,5 @@
-from queue import Empty, Queue
-from threading import Condition, Lock
-from typing import TYPE_CHECKING
+from queue import Empty
+from typing import TYPE_CHECKING, Any
 
 from agent.representation import (
     FILTER_KEY_OPT,
@@ -72,19 +71,40 @@ def build_generation_tasks(
 
 
 class QueueManager:
-    def __init__(self, workers: int, filter_key_opts: list[FILTER_KEY_OPT]):
-        self.agent_queue: Queue[Task] = Queue()
-        self.mappl_queue: Queue[Task] = Queue()
+    def __init__(
+        self,
+        workers: int,
+        filter_key_opts: list[FILTER_KEY_OPT],
+        manager: Any,
+    ):
         self.workers = workers
         self.filter_key_opts = filter_key_opts
-        self.idle_workers = 0
-        self.lock = Lock()
-        self.condition = Condition(self.lock)
-        self.shutdown = False
+        self.agent_queue = manager.Queue()
+        self.mappl_queue = manager.Queue()
+        self.lock = manager.Lock()
+        self.condition = manager.Condition(self.lock)
+        self.idle_workers_val = manager.Value("i", 0)
+        self.shutdown_val = manager.Value("b", False)
+
+    @property
+    def idle_workers_count(self) -> int:
+        return self.idle_workers_val.value
+
+    @idle_workers_count.setter
+    def idle_workers_count(self, value: int):
+        self.idle_workers_val.value = value
+
+    @property
+    def is_shutdown(self) -> bool:
+        return self.shutdown_val.value
+
+    @is_shutdown.setter
+    def is_shutdown(self, value: bool):
+        self.shutdown_val.value = value
 
     def reset_idle(self):
         with self.lock:
-            self.idle_workers = 0
+            self.idle_workers_count = 0
 
     def put(self, task: Task):
         if task.mode == "agent":
@@ -99,43 +119,39 @@ class QueueManager:
 
     def get(self) -> Task | None:
         with self.lock:
-            while not self.shutdown:
+            while not self.is_shutdown:
                 # 1. Try agent queue
                 try:
                     return self.agent_queue.get_nowait()
-                    # self.idle_workers -= 1
-                    # return task
                 except Empty:
                     pass
 
                 # 2. Try mappl queue
                 try:
                     return self.mappl_queue.get_nowait()
-                    # self.idle_workers -= 1
-                    # return task
                 except Empty:
                     pass
 
                 # 3. Both empty, increment idle_workers
-                self.idle_workers += 1
-                if self.idle_workers >= self.workers:
+                self.idle_workers_count += 1
+                if self.idle_workers_count >= self.workers:
                     # All workers idle. Check if we can transform mappl to agent.
                     if not self.mappl_queue.empty():
                         try:
                             self._drain_mappl_to_agent_queue()
-                            self.idle_workers -= 1
+                            self.idle_workers_count -= 1
                             self.condition.notify_all()
                             continue
 
                         except Empty:
                             pass
 
-                    self.shutdown = True
+                    self.is_shutdown = True
                     self.condition.notify_all()
                     return None
 
                 self.condition.wait()
-                self.idle_workers -= 1
+                self.idle_workers_count -= 1
 
         return None
 

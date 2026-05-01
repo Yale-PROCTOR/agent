@@ -4,9 +4,8 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from tempfile import gettempdir
-from threading import Lock
 from time import time_ns
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -60,10 +59,10 @@ class WorktreeTaskRunner:
     def __init__(
         self,
         main_git: Git,
-        merge_lock: Lock,
+        merge_lock: Any,
     ):
         self.main_git: Git = main_git
-        self.merge_lock: Lock = merge_lock
+        self.merge_lock: Any = merge_lock
 
     def integrate_branch(self, branch: str, worktree_path: Path):
         with self.merge_lock:

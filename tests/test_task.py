@@ -1,3 +1,5 @@
+import multiprocessing
+
 from agent.representation import CargoResultItemLint
 from agent.task import (
     Task,
@@ -67,68 +69,72 @@ def test_group_lints_by_filter_keys():
 
 
 def test_task_tracker_eligibility():
-    tracker = TaskTracker(max_attempts=3)
-    item = make_item("c::s::l", "src/main.rs")
-    task = Task(
-        source="p1",
-        mode="agent",
-        items={item},
-        filter_keys=[],
-        group_signature="all",
-        generation=0,
-    )
+    with multiprocessing.Manager() as manager:
+        tracker = TaskTracker(max_attempts=3, manager=manager)
+        item = make_item("c::s::l", "src/main.rs")
+        task = Task(
+            source="p1",
+            mode="agent",
+            items={item},
+            filter_keys=[],
+            group_signature="all",
+            generation=0,
+        )
 
-    assert tracker.is_task_eligible(task) is True
+        assert tracker.is_task_eligible(task) is True
 
-    # Increment attempts
-    tracker.increment_attempts(task)
-    assert tracker.is_task_eligible(task) is True
+        # Increment attempts
+        tracker.increment_attempts(task)
+        assert tracker.is_task_eligible(task) is True
 
-    tracker.increment_attempts(task)
-    assert tracker.is_task_eligible(task) is True
+        tracker.increment_attempts(task)
+        assert tracker.is_task_eligible(task) is True
 
-    tracker.increment_attempts(task)
-    # Now attempts = 3, which is max_attempts
-    assert tracker.is_task_eligible(task) is False
+        tracker.increment_attempts(task)
+        # Now attempts = 3, which is max_attempts
+        assert tracker.is_task_eligible(task) is False
 
 
 def test_task_tracker_solved():
-    tracker = TaskTracker(max_attempts=3)
-    item = make_item("c::s::l", "src/main.rs")
-    task = Task(
-        source="p1",
-        mode="agent",
-        items={item},
-        filter_keys=[],
-        group_signature="all",
-        generation=0,
-    )
+    with multiprocessing.Manager() as manager:
+        tracker = TaskTracker(max_attempts=3, manager=manager)
+        item = make_item("c::s::l", "src/main.rs")
+        task = Task(
+            source="p1",
+            mode="agent",
+            items={item},
+            filter_keys=[],
+            group_signature="all",
+            generation=0,
+        )
 
-    assert tracker.is_task_eligible(task) is True
+        assert tracker.is_task_eligible(task) is True
 
-    # Mark as solved
-    tracker.mark_solved(task.items, unsolved_items=set())
-    assert tracker.is_task_eligible(task) is False
+        # Mark as solved
+        tracker.mark_solved(task.items, unsolved_items=set())
+        assert tracker.is_task_eligible(task) is False
 
 
 def test_task_tracker_in_flight():
-    tracker = TaskTracker(max_attempts=3)
+    with multiprocessing.Manager() as manager:
+        tracker = TaskTracker(max_attempts=3, manager=manager)
 
-    sig = "group1"
-    assert tracker.try_acquire_in_flight(sig) is True
-    assert tracker.try_acquire_in_flight(sig) is False
+        sig = "group1"
+        assert tracker.try_acquire_in_flight(sig) is True
+        assert tracker.try_acquire_in_flight(sig) is False
 
-    tracker.release_in_flight(sig)
-    assert tracker.try_acquire_in_flight(sig) is True
+        tracker.release_in_flight(sig)
+        assert tracker.try_acquire_in_flight(sig) is True
 
 
 def test_task_tracker_metrics():
-    tracker = TaskTracker(max_attempts=3)
-    tracker.increment_metric("success")
-    tracker.increment_metric("success")
-    tracker.increment_metric("dispatched")
+    with multiprocessing.Manager() as manager:
+        tracker = TaskTracker(max_attempts=3, manager=manager)
+        tracker.increment_metric("success")
+        tracker.increment_metric("success")
+        tracker.increment_metric("dispatched")
 
-    metrics = tracker.get_metrics_dict()
-    assert metrics["success"] == 2
-    assert metrics["dispatched"] == 1
-    assert metrics["retryable_failure"] == 0
+        metrics = tracker.get_metrics_dict()
+        assert metrics["success"] == 2
+        assert metrics["dispatched"] == 1
+        assert metrics["retryable_failure"] == 0

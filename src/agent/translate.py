@@ -1,9 +1,9 @@
 import json
+import multiprocessing
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
 from contextlib import contextmanager
 from os import chdir, cpu_count, environ
 from pathlib import Path
-from threading import Lock, Thread
 from time import time
 from typing import get_args
 
@@ -70,14 +70,16 @@ class Translate:
         self.release = release
         self.disable_participants = disable_participants
         self.max_attempts = max_attempts
-        self.mappl_calls = 0
+        self.manager = multiprocessing.Manager()
+        self.mappl_calls_val = self.manager.Value("i", 0)
+        self.mappl_calls_lock = self.manager.Lock()
 
         self.llm_file_log_dir = res_dir / "llm_response_logs"
         self.status_logs_dir = res_dir / "status_logs"
 
         self.git: Git
         self.main_git: Git
-        self.merge_lock = Lock()
+        self.merge_lock = self.manager.Lock()
 
         self.stage_participants: dict[str, StageParticipant] = init_stage_participants(
             release=release,
@@ -86,28 +88,30 @@ class Translate:
             disable_participants=disable_participants,
         )
 
-        self.tracker = TaskTracker(max_attempts=max_attempts)
+        self.tracker = TaskTracker(max_attempts=max_attempts, manager=self.manager)
         self.queue_manager = QueueManager(
             workers=workers,
             filter_key_opts=filter_key_opts,
+            manager=self.manager,
         )
         self.workers = workers
         self.worktree_runner: WorktreeTaskRunner | None = None
 
     @contextmanager
     def _worktree_scope(self, worktree_path: Path):
-        previous_cwd = Path.cwd()
         previous_project_dir = self.project_dir
         previous_project_id = self.project_id
         previous_git = self.git
         try:
             chdir(worktree_path)
+            logger.info(f"{previous_project_dir} -> {worktree_path}")
             self.project_dir = worktree_path.resolve()
             self.project_id = self.project_dir.as_posix()
             self.git = Git(self.project_dir)
             yield
         finally:
-            chdir(previous_cwd)
+            chdir(previous_project_dir)
+            logger.info(f"{previous_project_dir} <- {worktree_path}")
             self.project_dir = previous_project_dir
             self.project_id = previous_project_id
             self.git = previous_git
@@ -403,12 +407,15 @@ class Translate:
         task: Task,
         baseline_results: dict[str, ToolResult],
     ) -> bool:
-        self.mappl_calls += 1
-        logger.info(f"#{self.mappl_calls} Processing machine_applicable items")
+        with self.mappl_calls_lock:
+            self.mappl_calls_val.value += 1
+            mappl_calls = self.mappl_calls_val.value
+
+        logger.info(f"#{mappl_calls} Processing machine_applicable items")
 
         filter_keys = task.filter_keys
 
-        status_json = self.status_logs_dir / f"status-mappl-{self.mappl_calls}.json"
+        status_json = self.status_logs_dir / f"status-mappl-{mappl_calls}.json"
         return post_check_and_update(
             git=self.git,
             stage_participants=self.stage_participants,
@@ -547,24 +554,29 @@ class Translate:
                 logger.error("Exception found during processing", exc_info=e)
 
     def run(self):
-        proceed = self._setup()
-        if not proceed:
+        try:
+            proceed = self._setup()
+            if not proceed:
+                self._log_worker_metrics()
+                return
+
+            logger.info(f"Starting {self.project_id}")
+
+            workers = [
+                multiprocessing.Process(target=self._worker_loop, args=(i,))
+                for i in range(self.workers)
+            ]
+            for worker in workers:
+                worker.start()
+
+            for worker in workers:
+                worker.join()
+
+            self._log_processed_items()
             self._log_worker_metrics()
-            return
 
-        logger.info(f"Starting {self.project_id}")
-
-        workers = [
-            Thread(target=self._worker_loop, args=(i,)) for i in range(self.workers)
-        ]
-        for worker in workers:
-            worker.start()
-
-        for worker in workers:
-            worker.join()
-
-        self._log_processed_items()
-        self._log_worker_metrics()
+        finally:
+            self.manager.shutdown()
 
 
 def get_parser() -> ArgumentParser:

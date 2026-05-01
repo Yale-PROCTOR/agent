@@ -14,7 +14,6 @@ dependencies = [
     { name = "mcp" },
     { name = "openhands-sdk" },
     { name = "openhands-tools" },
-    { name = "prwlock" },
     { name = "tabulate" },
 ]
 
@@ -37,7 +36,6 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.0.0" },
     { name = "openhands-sdk", specifier = ">=1.11.5" },
     { name = "openhands-tools", specifier = ">=1.11.5" },
-    { name = "prwlock", specifier = ">=0.4.1" },
     { name = "tabulate", specifier = ">=0.9.0" },
 ]
 
@@ -2311,15 +2309,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c5/f5/65d838092fd01c44d16037953fd4c2cc851e783de9b8f02b27ec4ffd906f/protobuf-6.33.5-cp39-abi3-manylinux2014_s390x.whl", hash = "sha256:8afa18e1d6d20af15b417e728e9f60f3aa108ee76f23c3b2c07a2c3b546d3afd", size = 339411, upload-time = "2026-01-29T21:51:27.446Z" },
     { url = "https://files.pythonhosted.org/packages/9b/53/a9443aa3ca9ba8724fdfa02dd1887c1bcd8e89556b715cfbacca6b63dbec/protobuf-6.33.5-cp39-abi3-manylinux2014_x86_64.whl", hash = "sha256:cbf16ba3350fb7b889fca858fb215967792dc125b35c7976ca4818bee3521cf0", size = 323465, upload-time = "2026-01-29T21:51:28.925Z" },
     { url = "https://files.pythonhosted.org/packages/57/bf/2086963c69bdac3d7cff1cc7ff79b8ce5ea0bec6797a017e1be338a46248/protobuf-6.33.5-py3-none-any.whl", hash = "sha256:69915a973dd0f60f31a08b8318b73eab2bd6a392c79184b3612226b0a3f8ec02", size = 170687, upload-time = "2026-01-29T21:51:32.557Z" },
-]
-
-[[package]]
-name = "prwlock"
-version = "0.4.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/6d/16/b1a4ef26eb3842b113d4e6e203374ef74827c053c43c438c86ec7dc7a762/prwlock-0.4.1.tar.gz", hash = "sha256:a2fa773cb877207ae5b54c7cf5d224b0215c9f7b9ef16a88d33eadc5c9e1466e", size = 12320, upload-time = "2020-05-28T13:37:08.186Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/d1/de4285f150a66ed3fb281560c0d249fe38356730f5ecbaf2847696e3bac1/prwlock-0.4.1-py3-none-any.whl", hash = "sha256:a12339f729f69985581e68628336446f8abf6c99aadc9fde622ed201024dd37d", size = 15582, upload-time = "2020-05-28T13:37:06.854Z" },
 ]
 
 [[package]]
