@@ -102,17 +102,17 @@ class QueueManager:
             while not self.shutdown:
                 # 1. Try agent queue
                 try:
-                    task = self.agent_queue.get_nowait()
-                    self.idle_workers = 0
-                    return task
+                    return self.agent_queue.get_nowait()
+                    # self.idle_workers -= 1
+                    # return task
                 except Empty:
                     pass
 
                 # 2. Try mappl queue
                 try:
-                    task = self.mappl_queue.get_nowait()
-                    self.idle_workers = 0
-                    return task
+                    return self.mappl_queue.get_nowait()
+                    # self.idle_workers -= 1
+                    # return task
                 except Empty:
                     pass
 

@@ -466,12 +466,12 @@ class Translate:
     def _process_single_task(self, worker_id: int, task: Task):
         current_gen = self.tracker.get_generation()
         if task.generation < current_gen:
-            self.queue_manager.put(task)
+            # self.queue_manager.put(task)
             self.tracker.increment_metric("stale_dropped")
             return
 
         if not self.tracker.try_acquire_in_flight(task.group_signature):
-            self.queue_manager.put(task)
+            # self.queue_manager.put(task)
             self.tracker.increment_metric("inflight_collision")
             return
 
