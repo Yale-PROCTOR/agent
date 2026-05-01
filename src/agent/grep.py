@@ -49,6 +49,7 @@ class CustomGrepExecutor(GrepExecutor):
             timeout=30,
             check=False,
             env=sanitized_env(),
+            cwd=self.working_dir,
         )
 
         # Parse output into matches
@@ -111,6 +112,7 @@ class CustomGrepExecutor(GrepExecutor):
             timeout=30,
             check=False,
             env=sanitized_env(),
+            cwd=self.working_dir,
         )
 
         # Parse output into matches

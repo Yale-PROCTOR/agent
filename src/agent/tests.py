@@ -84,7 +84,11 @@ class Tests:
 
         return TestsResultItem(**ret_dct)
 
-    def run_tests(self, timeout: float | None = None) -> tuple[TestsResult, str]:
+    def run_tests(
+        self,
+        timeout: float | None = None,
+        cwd: Path | None = None,
+    ) -> tuple[TestsResult, str]:
         timeout = timeout or self.timeout
 
         script = "run_tests"
@@ -95,8 +99,10 @@ class Tests:
             logger.error(msg)
             return TestsResult(res_data=TestsResultItem()), msg
 
-        test_vectors_path = "../test_vectors"
+        cwd_path = cwd if cwd else Path.cwd()
+        test_vectors_path = cwd_path / "../test_vectors"
         res_xml = ".tests.xml"
+        res_xml_path = cwd_path / res_xml
         args = [script_path, ".", res_xml, "--verbose"]
 
         try:
@@ -106,8 +112,9 @@ class Tests:
                 check=True,
                 capture_output=True,
                 text=True,
+                cwd=cwd,
             )
-            res_item = self._parse_xml(Path(res_xml), Path(test_vectors_path))
+            res_item = self._parse_xml(res_xml_path, test_vectors_path)
             error = ""
 
         except subprocess.CalledProcessError as e:
@@ -121,7 +128,7 @@ class Tests:
             error = str(e)
 
         finally:
-            Path(res_xml).unlink(missing_ok=True)
+            res_xml_path.unlink(missing_ok=True)
 
         return TestsResult(res_data=res_item), error
 
@@ -242,7 +249,6 @@ def get_parser():
 
 
 def main():
-    from os import chdir
 
     from agent.representation import print_exit_on_error
     from agent.utils import setLevel
@@ -254,9 +260,8 @@ def main():
         setLevel(logger, "DEBUG")
 
     tests = Tests(args.timeout)
-    chdir(args.project_dir)
 
-    res_tests, err = tests.run_tests()
+    res_tests, err = tests.run_tests(cwd=args.project_dir)
     print_exit_on_error(res_tests, err)
 
     print(res_tests.format_readable())
