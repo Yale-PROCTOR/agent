@@ -473,71 +473,60 @@ class Translate:
     def _process_single_task(self, worker_id: int, task: Task):
         current_gen = self.tracker.get_generation()
         if task.generation < current_gen:
-            # self.queue_manager.put(task)
             self.tracker.increment_metric("stale_dropped")
+            logger.info("Skipping stale task")
             return
 
         if not self.tracker.try_acquire_in_flight(task.group_signature):
-            # self.queue_manager.put(task)
             self.tracker.increment_metric("inflight_collision")
+            logger.info("Skipping inflight_collision task")
             return
 
         try:
-            if not task.items or not self.tracker.is_task_eligible(task):
+            # Initial filter to avoid starting work on already solved/exhausted lints
+            eligible_items = self.tracker.filter_eligible_items(task.items)
+            if not eligible_items:
                 return
 
+            task = task.model_copy(update={"items": eligible_items})
             baseline = self.tracker.get_current_results_snapshot()
             self.tracker.increment_metric("dispatched")
 
             success = self._dispatch_task(task, baseline)
-            if not success:
-                self.tracker.increment_attempts(task)
-                self.tracker.increment_metric("retryable_failure")
+            if success:
+                # Refresh the global state from the main branch
+                refresh_success = False
+                refreshed_results: dict[str, ToolResult] | None = None
+                with self.merge_lock:
+                    try:
+                        refreshed_results = self._refresh_state_from_main()
+                        refresh_success = True
+                    except Exception as e:
+                        logger.error(
+                            f"State refresh from main failed in worker {worker_id}",
+                            exc_info=e,
+                        )
 
-                should_requeue = False
-                with self.tracker.processed_lock:
-                    for item in task.items:
-                        info = self.tracker.processed_items.get(item, {})
-                        if info.get("attempts", 0) < self.max_attempts:
-                            should_requeue = True
-                            break
-
-                if should_requeue:
-                    self.queue_manager.put(task)
-                return
-
-            merge_success = False
-            refreshed_results: dict[str, ToolResult] | None = None
-            with self.merge_lock:
-                try:
-                    refreshed_results = self._refresh_state_from_main()
-                    merge_success = True
-                except Exception as e:
-                    logger.error(
-                        f"Merge refresh failed in worker {worker_id}",
-                        exc_info=e,
+                if refresh_success and refreshed_results is not None:
+                    self.tracker.set_current_results(refreshed_results)
+                    previous_generation = self.tracker.get_generation()
+                    new_generation = self.tracker.increment_generation()
+                    logger.info(
+                        f"Generation advanced after successful integration: "
+                        f"{previous_generation} -> {new_generation}"
                     )
 
-            if not merge_success or refreshed_results is None:
-                self.tracker.increment_attempts(task)
-                self.tracker.increment_metric("retryable_failure")
-                self.queue_manager.put(task)
-                return
+                    self._enqueue_generation_tasks()
+                    self._mark_solved_from_results(task, refreshed_results)
+                    self.tracker.increment_metric("success")
+                    self.queue_manager.reset_idle()
+                    return
 
-            self.tracker.set_current_results(refreshed_results)
+            # Failure Path (either dispatch failed or state refresh failed)
+            self.tracker.increment_attempts(task)
+            self.tracker.increment_metric("retryable_failure")
+            self.queue_manager.put(task)
 
-            previous_generation = self.tracker.get_generation()
-            new_generation = self.tracker.increment_generation()
-            logger.info(
-                f"Generation advanced after successful integration: "
-                f"{previous_generation} -> {new_generation}"
-            )
-
-            self._enqueue_generation_tasks()
-            self._mark_solved_from_results(task, refreshed_results)
-
-            self.tracker.increment_metric("success")
-            self.queue_manager.reset_idle()
         finally:
             self.tracker.release_in_flight(task.group_signature)
 

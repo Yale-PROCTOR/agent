@@ -81,18 +81,18 @@ def test_task_tracker_eligibility():
             generation=0,
         )
 
-        assert tracker.is_task_eligible(task) is True
+        assert len(tracker.filter_eligible_items(task.items)) == 1
 
         # Increment attempts
         tracker.increment_attempts(task)
-        assert tracker.is_task_eligible(task) is True
+        assert len(tracker.filter_eligible_items(task.items)) == 1
 
         tracker.increment_attempts(task)
-        assert tracker.is_task_eligible(task) is True
+        assert len(tracker.filter_eligible_items(task.items)) == 1
 
         tracker.increment_attempts(task)
         # Now attempts = 3, which is max_attempts
-        assert tracker.is_task_eligible(task) is False
+        assert len(tracker.filter_eligible_items(task.items)) == 0
 
 
 def test_task_tracker_solved():
@@ -108,11 +108,11 @@ def test_task_tracker_solved():
             generation=0,
         )
 
-        assert tracker.is_task_eligible(task) is True
+        assert len(tracker.filter_eligible_items(task.items)) == 1
 
         # Mark as solved
         tracker.mark_solved(task.items, unsolved_items=set())
-        assert tracker.is_task_eligible(task) is False
+        assert len(tracker.filter_eligible_items(task.items)) == 0
 
 
 def test_task_tracker_in_flight():

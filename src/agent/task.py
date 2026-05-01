@@ -92,15 +92,19 @@ class TaskTracker:
             self.current_results.clear()
             self.current_results.update(results)
 
-    def is_task_eligible(self, task: Task) -> bool:
+    def filter_eligible_items(
+        self, items: Iterable[CargoResultItemLint]
+    ) -> set[CargoResultItemLint]:
+        eligible = set()
         with self.processed_lock:
-            for item in task.items:
+            for item in items:
                 info = self.processed_items.get(item, {})
-                if info.get("solved", False):
-                    return False
-                if info.get("attempts", 0) >= self.max_attempts:
-                    return False
-        return True
+                if (
+                    not info.get("solved", False)
+                    and info.get("attempts", 0) < self.max_attempts
+                ):
+                    eligible.add(item)
+        return eligible
 
     def increment_attempts(self, task: Task):
         with self.processed_lock:
