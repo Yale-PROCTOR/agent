@@ -249,8 +249,9 @@ class Translate:
 
         self.tracker.mark_generation_auto_attempted(generation)
 
-    def _log_worker_metrics(self, metrics_dict: dict):
-        logger.info(f"PerTaskMetrics:\n{json.dumps(metrics_dict, indent=2)}")
+    def _log_worker_metrics(self):
+        metrics_dct = self.tracker.get_metrics_dict()
+        logger.info(f"PerTaskMetrics:\n{json.dumps(metrics_dct, indent=2)}")
 
     def _log_processed_items(self):
         solved = []
@@ -535,15 +536,20 @@ class Translate:
 
     def _worker_loop(self, worker_id: int):
         while True:
-            task = self.queue_manager.get()
-            if task is None:
-                break
-            self._process_single_task(worker_id, task)
+            try:
+                task = self.queue_manager.get()
+                if task is None:
+                    break
+
+                self._process_single_task(worker_id, task)
+
+            except Exception as e:
+                logger.error("Exception found during processing", exc_info=e)
 
     def run(self):
         proceed = self._setup()
         if not proceed:
-            self._log_worker_metrics(self.tracker.get_metrics_dict())
+            self._log_worker_metrics()
             return
 
         logger.info(f"Starting {self.project_id}")
@@ -558,7 +564,7 @@ class Translate:
             worker.join()
 
         self._log_processed_items()
-        self._log_worker_metrics(self.tracker.get_metrics_dict())
+        self._log_worker_metrics()
 
 
 def get_parser() -> ArgumentParser:
