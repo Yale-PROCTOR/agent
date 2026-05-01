@@ -93,7 +93,8 @@ class TaskTracker:
             self.current_results.update(results)
 
     def filter_eligible_items(
-        self, items: Iterable[CargoResultItemLint]
+        self,
+        items: Iterable[CargoResultItemLint],
     ) -> set[CargoResultItemLint]:
         eligible = set()
         with self.processed_lock:
