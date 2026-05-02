@@ -197,11 +197,17 @@ class Translate:
             )
         return self.worktree_runner
 
-    def _run_task_in_worktree(self, proc_id: str, task_fn) -> bool:
+    def _run_task_in_worktree(
+        self,
+        proc_id: str,
+        task_fn,
+        post_rebase_check_fn=None,
+    ) -> bool:
         outcome = self._ensure_worktree_runner().run_task(
             proc_id=proc_id,
             task_fn=task_fn,
             worktree_scope_factory=self._worktree_scope,
+            post_rebase_check_fn=post_rebase_check_fn,
         )
         return outcome.success
 
@@ -324,6 +330,24 @@ class Translate:
 
         return prompt, tool_specs
 
+    def _post_check(
+        self,
+        status_json: Path,
+        filter_keys: list[str],
+        use_fix: bool,
+        baseline_results: dict[str, ToolResult],
+    ) -> bool:
+        return post_check_and_update(
+            git=self.git,
+            stage_participants=self.stage_participants,
+            model_id=self.agent.model_id,
+            tracker=self.tracker,
+            status_json=status_json,
+            filter_keys=filter_keys,
+            use_fix=use_fix,
+            baseline_results=baseline_results,
+        )
+
     def _process_item(
         self,
         task: Task,
@@ -378,11 +402,7 @@ class Translate:
                 logger.info(f"LLM response stored in {llm_out}")
 
             status_json = self.status_logs_dir / f"status-{proc_id}.json"
-            success = post_check_and_update(
-                git=self.git,
-                stage_participants=self.stage_participants,
-                model_id=self.agent.model_id,
-                tracker=self.tracker,
+            success = self._post_check(
                 status_json=status_json,
                 filter_keys=filter_keys,
                 use_fix=False,
@@ -397,9 +417,21 @@ class Translate:
         baseline_results: dict[str, ToolResult],
     ) -> bool:
         proc_id = build_proc_id(task.filter_keys, task.generation)
+        filter_keys = task.filter_keys
+        status_json = self.status_logs_dir / f"status-rebase-{proc_id}.json"
+
+        def post_rebase_check():
+            return self._post_check(
+                status_json=status_json,
+                filter_keys=filter_keys,
+                use_fix=False,
+                baseline_results=baseline_results,
+            )
+
         return self._run_task_in_worktree(
             proc_id,
             lambda: self._process_item(task, baseline_results),
+            post_rebase_check_fn=post_rebase_check,
         )
 
     def _process_machine_applicable_items(
@@ -416,11 +448,7 @@ class Translate:
         filter_keys = task.filter_keys
 
         status_json = self.status_logs_dir / f"status-mappl-{mappl_calls}.json"
-        return post_check_and_update(
-            git=self.git,
-            stage_participants=self.stage_participants,
-            model_id=self.agent.model_id,
-            tracker=self.tracker,
+        return self._post_check(
             status_json=status_json,
             filter_keys=filter_keys,
             use_fix=True,
@@ -433,9 +461,24 @@ class Translate:
         baseline_results: dict[str, ToolResult],
     ) -> bool:
         proc_id = build_proc_id(task.filter_keys, task.generation)
+        filter_keys = task.filter_keys
+
+        def post_rebase_check():
+            # For machine applicable items, we use a unique name for the
+            # rebase status log. We don't have easy access to mappl_calls
+            # here, so we use proc_id.
+            status_json = self.status_logs_dir / f"status-rebase-mappl-{proc_id}.json"
+            return self._post_check(
+                status_json=status_json,
+                filter_keys=filter_keys,
+                use_fix=True,
+                baseline_results=baseline_results,
+            )
+
         return self._run_task_in_worktree(
             proc_id,
             lambda: self._process_machine_applicable_items(task, baseline_results),
+            post_rebase_check_fn=post_rebase_check,
         )
 
     def _dispatch_task(

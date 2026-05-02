@@ -64,10 +64,21 @@ class WorktreeTaskRunner:
         self.main_git: Git = main_git
         self.merge_lock: Any = merge_lock
 
-    def integrate_branch(self, branch: str, worktree_path: Path):
+    def integrate_branch(
+        self,
+        branch: str,
+        worktree_path: Path,
+        check_fn: Callable[[], bool] | None = None,
+    ):
         with self.merge_lock:
             msg = self.main_git.git_rebase_worktree_onto_main(worktree_path, branch)
             logger.info(msg)
+
+            if check_fn:
+                logger.info(f"Running post-rebase check for {branch}")
+                if not check_fn():
+                    raise RuntimeError(f"Post-rebase check failed for {branch}")
+
             msg = self.main_git.git_merge_branch_to_main_ff(branch)
             logger.info(msg)
 
@@ -93,6 +104,7 @@ class WorktreeTaskRunner:
         proc_id: str,
         task_fn: Callable[[], bool],
         worktree_scope_factory: Callable[[Path], AbstractContextManager[None]],
+        post_rebase_check_fn: Callable[[], bool] | None = None,
     ) -> TaskOutcome:
         branch = build_branch_name(proc_id)
         worktree_path = build_worktree_path(
@@ -144,7 +156,19 @@ class WorktreeTaskRunner:
                 )
 
             try:
-                self.integrate_branch(branch, worktree_path)
+
+                def integration_check_fn() -> bool:
+                    if post_rebase_check_fn is None:
+                        return True
+
+                    with worktree_scope_factory(worktree_path):
+                        return post_rebase_check_fn()
+
+                self.integrate_branch(
+                    branch,
+                    worktree_path,
+                    check_fn=integration_check_fn,
+                )
             except Exception as e:
                 reason = "integrate_failed"
                 logger.error(f"Worktree task failed: {proc_id=}, {reason=}", exc_info=e)
