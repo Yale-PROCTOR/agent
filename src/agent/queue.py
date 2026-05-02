@@ -99,10 +99,6 @@ class QueueManager:
     def is_shutdown(self, value: bool):
         self.shutdown_val.value = value
 
-    def reset_idle(self):
-        with self.condition:
-            self.idle_workers_count = 0
-
     def put(self, task: Task):
         if task.mode == "agent":
             self.agent_queue.put(task)

@@ -562,7 +562,6 @@ class Translate:
                     self._enqueue_generation_tasks()
                     self._mark_solved_from_results(task, refreshed_results)
                     self.tracker.increment_metric("success")
-                    self.queue_manager.reset_idle()
                     return
 
             # Failure Path (either dispatch failed or state refresh failed)

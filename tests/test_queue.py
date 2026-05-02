@@ -342,3 +342,48 @@ def test_queue_manager_drain_on_idle():
         # Cleanup idle worker
         queue_manager.put(mappl_task)  # wake it up
         p_idle.join(timeout=2)
+
+
+def test_queue_manager_idle_count_consistency():
+    """Verify that idle_workers_count remains consistent during idle/wake cycles."""
+    num_workers = 5
+    workers_to_idle = 3
+    with multiprocessing.Manager() as manager:
+        queue_manager = QueueManager(
+            workers=num_workers,
+            filter_key_opts=[],
+            manager=manager,
+        )
+
+        # 1. Put some workers into idle wait
+        def worker_idle(qm):
+            qm.get()
+
+        procs = []
+        for _ in range(workers_to_idle):
+            p = multiprocessing.Process(target=worker_idle, args=(queue_manager,))
+            p.start()
+            procs.append(p)
+
+        # Give them time to increment and wait
+        import time
+
+        start_wait = time.time()
+        while (
+            queue_manager.idle_workers_count < workers_to_idle
+            and time.time() - start_wait < 5
+        ):
+            time.sleep(0.1)
+
+        assert queue_manager.idle_workers_count == workers_to_idle
+
+        # 2. Shutdown and notify to wake them up
+        with queue_manager.condition:
+            queue_manager.is_shutdown = True
+            queue_manager.condition.notify_all()
+
+        for p in procs:
+            p.join(timeout=2)
+
+        # 3. Check if count is zero (it should be, as they all decremented)
+        assert queue_manager.idle_workers_count == 0
