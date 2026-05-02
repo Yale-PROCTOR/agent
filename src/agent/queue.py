@@ -79,8 +79,7 @@ class QueueManager:
         self.filter_key_opts = filter_key_opts
         self.agent_queue = manager.Queue()
         self.mappl_queue = manager.Queue()
-        self.lock = manager.Lock()
-        self.condition = manager.Condition(self.lock)
+        self.condition = manager.Condition()
         self.idle_workers_val = manager.Value("i", 0)
         self.shutdown_val = manager.Value("b", False)
 
@@ -101,7 +100,7 @@ class QueueManager:
         self.shutdown_val.value = value
 
     def reset_idle(self):
-        with self.lock:
+        with self.condition:
             self.idle_workers_count = 0
 
     def put(self, task: Task):
@@ -112,11 +111,11 @@ class QueueManager:
         else:
             raise ValueError(f"Unknown task mode: {task.mode}")
 
-        with self.lock:
+        with self.condition:
             self.condition.notify_all()
 
     def get(self) -> Task | None:
-        with self.lock:
+        with self.condition:
             while not self.is_shutdown:
                 # 1. Try agent queue
                 try:
@@ -132,24 +131,24 @@ class QueueManager:
 
                 # 3. Both empty, increment idle_workers
                 self.idle_workers_count += 1
-                if self.idle_workers_count >= self.workers:
-                    # All workers idle. Check if we can transform mappl to agent.
-                    if not self.mappl_queue.empty():
+                try:
+                    if self.idle_workers_count >= self.workers:
+                        # All workers idle. Check if we can transform mappl to agent.
                         try:
                             self._drain_mappl_to_agent_queue()
-                            self.idle_workers_count -= 1
                             self.condition.notify_all()
+                            # Loop again to pick up the newly created agent task
                             continue
-
                         except Empty:
                             pass
 
-                    self.is_shutdown = True
-                    self.condition.notify_all()
-                    return None
+                        self.is_shutdown = True
+                        self.condition.notify_all()
+                        return None
 
-                self.condition.wait()
-                self.idle_workers_count -= 1
+                    self.condition.wait(timeout=1.0)
+                finally:
+                    self.idle_workers_count -= 1
 
         return None
 

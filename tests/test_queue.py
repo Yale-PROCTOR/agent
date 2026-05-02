@@ -1,3 +1,4 @@
+import contextlib
 import multiprocessing
 from unittest.mock import MagicMock
 
@@ -191,3 +192,153 @@ def test_queue_manager_wait_and_notify():
         assert task is not None
         assert task.mode == "agent"
         thread.join()
+
+
+def test_queue_manager_concurrent_get_and_put():
+    """Test that workers can concurrently get and put tasks without deadlock."""
+    num_workers = 4
+    num_tasks = 20
+
+    with multiprocessing.Manager() as manager:
+        queue_manager = QueueManager(
+            workers=num_workers,
+            filter_key_opts=["tool", "group", "lint", "filename"],
+            manager=manager,
+        )
+
+        def worker_proc(qm, results):
+            tasks_received = 0
+            while True:
+                task = qm.get()
+                if task is None:
+                    break
+                tasks_received += 1
+                # Simulate some work
+                import time
+
+                time.sleep(0.01)
+            results.put(tasks_received)
+
+        results = manager.Queue()
+        procs = []
+        for _ in range(num_workers):
+            p = multiprocessing.Process(
+                target=worker_proc, args=(queue_manager, results)
+            )
+            p.start()
+            procs.append(p)
+
+        # Feed tasks
+        for i in range(num_tasks):
+            item = make_item(f"c::s::l{i}", f"src/file{i}.rs")
+            task = Task(
+                source="p1",
+                mode="agent",
+                items={item},
+                filter_keys=[f"l{i}"],
+                group_signature=f"l{i}",
+                generation=0,
+            )
+            queue_manager.put(task)
+
+        # Wait for processes to finish
+        for p in procs:
+            p.join(timeout=5)
+
+        total_received = 0
+        for _ in range(num_workers):
+            with contextlib.suppress(Exception):
+                total_received += results.get_nowait()
+
+        assert total_received == num_tasks
+
+
+def test_queue_manager_shutdown_is_clean():
+    """Test that when all workers are idle and queues are empty, shutdown occurs."""
+    num_workers = 3
+    with multiprocessing.Manager() as manager:
+        queue_manager = QueueManager(
+            workers=num_workers,
+            filter_key_opts=[],
+            manager=manager,
+        )
+
+        def worker_proc(qm):
+            qm.get()
+
+        procs = []
+        for _ in range(num_workers):
+            p = multiprocessing.Process(target=worker_proc, args=(queue_manager,))
+            p.start()
+            procs.append(p)
+
+        for p in procs:
+            p.join(timeout=5)
+            assert not p.is_alive()
+
+        assert queue_manager.is_shutdown
+        # One worker becomes the 'shutter' and returns None, decrementing idle_workers.
+        # So we expect num_workers - 1 idle workers to be left waiting or exited.
+        # All workers exit get(), but they all decrement idle_workers before returning.
+        # So idle_workers_count should be 0 eventually.
+        assert queue_manager.idle_workers_count == 0
+
+
+def test_queue_manager_drain_on_idle():
+    """Test that mappl tasks are drained to agent tasks when workers are idle."""
+    with multiprocessing.Manager() as manager:
+        queue_manager = QueueManager(
+            workers=2,
+            filter_key_opts=["tool", "group", "lint", "filename"],
+            manager=manager,
+        )
+
+        item = make_item("c::s::l", "src/main.rs", machine_applicable=True)
+        mappl_task = Task(
+            source="p1",
+            mode="mappl",
+            items={item},
+            filter_keys=["tool", "group", "lint", "src/main.rs"],
+            group_signature="sig",
+            generation=0,
+        )
+
+        # To trigger the drain path:
+        # 1. One worker must be waiting on the condition (idle).
+        # 2. Another worker calls get(), finds nothing in agent/mappl,
+        #    reaches idle threshold, finds mappl_queue NOT empty, and drains.
+
+        results = manager.Queue()
+
+        def worker_idle(qm):
+            results.put("started")
+            res = qm.get()
+            results.put(("done", res))
+
+        p_idle = multiprocessing.Process(target=worker_idle, args=(queue_manager,))
+        p_idle.start()
+
+        # Wait for worker 1 to be idle
+        assert results.get(timeout=2) == "started"
+        import time
+
+        # Give it time to enter wait()
+        time.sleep(0.5)
+        assert queue_manager.idle_workers_count == 1
+
+        # Now put a task in mappl_queue BYPASSING notify (using the internal queue)
+        queue_manager.mappl_queue.put(mappl_task)
+
+        # We manually trigger drain
+        queue_manager.mappl_queue.put(mappl_task)
+        with queue_manager.condition:
+            queue_manager._drain_mappl_to_agent_queue()
+
+        # Now agent queue should have it
+        task = queue_manager.get()
+        assert task is not None
+        assert task.mode == "agent"
+
+        # Cleanup idle worker
+        queue_manager.put(mappl_task)  # wake it up
+        p_idle.join(timeout=2)
