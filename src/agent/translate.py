@@ -28,11 +28,9 @@ from agent.representation import (
     ToolResult,
 )
 from agent.task import (
-    TASK_MODE,
     Task,
     TaskTracker,
     build_proc_id,
-    build_tasks_from_lints,
 )
 from agent.utils import getLogger, setLevelOH
 from agent.worktree import WorktreeTaskRunner
@@ -218,23 +216,6 @@ class Translate:
                 for name, p in self.stage_participants.items()
                 if p.schedulable and name not in self.tracker.current_results
             ]
-
-    def _enqueue_tasks_from_lints(
-        self,
-        source: str,
-        items: set[CargoResultItemLint],
-        mode: TASK_MODE,
-        generation: int,
-    ):
-        tasks = build_tasks_from_lints(
-            source=source,
-            items=items,
-            mode=mode,
-            generation=generation,
-            filter_key_opts=self.filter_key_opts,
-        )
-        for task in tasks:
-            self.queue_manager.put(task)
 
     def _enqueue_generation_tasks(self):
         missing_sources = self._missing_required_sources()
