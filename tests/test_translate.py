@@ -434,15 +434,17 @@ def test_process_single_task_drops_if_generation_bumps_during_processing(
         with patch.object(t, "_dispatch_task", side_effect=mock_dispatch):
             t._process_single_task(0, task)
 
-        # Task should be requeued with gen 0
+        # Task should be requeued with gen 1 (bumped)
         requeued = t.queue_manager.get()
         assert requeued is not None
-        assert requeued.generation == 0
+        assert requeued.generation == 1
 
-        # Next worker picks it up and drops it
-        t._process_single_task(1, requeued)
+        # Next worker picks it up and does NOT drop it
+        with patch.object(t, "_dispatch_task", return_value=True):
+            t._process_single_task(1, requeued)
+
         metrics = t.tracker.get_metrics_dict()
-        assert metrics["stale_dropped"] == 1
+        assert metrics.get("stale_dropped", 0) == 0
 
 
 def test_process_single_task_respects_max_attempts(tmp_path: Path):

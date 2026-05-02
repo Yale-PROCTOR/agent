@@ -568,6 +568,9 @@ class Translate:
             # Failure Path (either dispatch failed or state refresh failed)
             self.tracker.increment_attempts(task)
             self.tracker.increment_metric("retryable_failure")
+            # Update the task's generation to the current global generation
+            # before requeuing so it isn't dropped as stale by the next worker.
+            task = task.model_copy(update={"generation": self.tracker.get_generation()})
             self.queue_manager.put(task)
 
         finally:
