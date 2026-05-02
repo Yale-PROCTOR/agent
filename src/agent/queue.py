@@ -1,6 +1,7 @@
 from queue import Empty
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from agent.participants import StageParticipant
 from agent.representation import (
     FILTER_KEY_OPT,
     CargoResult,
@@ -14,12 +15,9 @@ from agent.task import (
     group_lints_by_filter_keys,
 )
 
-if TYPE_CHECKING:
-    from agent.participants import StageParticipant
-
 
 def build_generation_tasks(
-    stage_participants: dict[str, "StageParticipant"],
+    stage_participants: dict[str, StageParticipant],
     current_results: dict[str, ToolResult],
     generation: int,
     is_auto_attempted: bool,

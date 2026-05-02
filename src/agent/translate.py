@@ -34,7 +34,7 @@ from agent.task import (
     build_proc_id,
     build_tasks_from_lints,
 )
-from agent.utils import getLogger
+from agent.utils import getLogger, setLevelOH
 from agent.worktree import WorktreeTaskRunner
 
 logger = getLogger(__name__)
@@ -474,12 +474,12 @@ class Translate:
         current_gen = self.tracker.get_generation()
         if task.generation < current_gen:
             self.tracker.increment_metric("stale_dropped")
-            logger.info("Skipping stale task")
+            logger.info(f"Skipping stale task: {task}")
             return
 
         if not self.tracker.try_acquire_in_flight(task.group_signature):
             self.tracker.increment_metric("inflight_collision")
-            logger.info("Skipping inflight_collision task")
+            logger.info(f"Skipping inflight_collision task: {task}")
             return
 
         try:
@@ -725,6 +725,7 @@ def main(args: Namespace | None = None):
         parser = get_parser()
         args = parser.parse_args()
 
+    setLevelOH("WARNING")
     agent = get_agent_from_args(args)
 
     project_dir = args.project_dir

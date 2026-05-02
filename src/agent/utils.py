@@ -48,6 +48,14 @@ def setLevel(
         hdl.setLevel(level)
 
 
+def setLevelOH(level: str):
+    root_logger = logging.root
+    if root_logger.hasHandlers():
+        handler = logging.root.handlers[0]
+        if isinstance(handler, RichHandler):
+            handler.setLevel(level)
+
+
 def addFileHandler(
     logger: logging.Logger,
     file: str,
