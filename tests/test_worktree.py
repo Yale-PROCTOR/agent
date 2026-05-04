@@ -7,6 +7,9 @@ from tempfile import gettempdir
 from threading import Lock
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
 
 from agent.worktree import (
     WorktreeTaskRunner,
@@ -467,3 +470,45 @@ class TestGitOpsIntegration:
         runner = _make_runner(main_git)
         runner.run_task("proc-z", lambda: True, lambda path: _null_scope())
         assert received_branch == ["br-proc-z"]
+
+
+class TestConflictResolution:
+    def test_worktree_runner_uses_conflict_resolution_fn(self):
+        mock_git = MagicMock()
+        resolve_conflict_fn = MagicMock(return_value=True)
+        runner = WorktreeTaskRunner(main_git=mock_git, merge_lock=Lock())
+
+        # Simulate rebase failure
+        mock_git.git_rebase_worktree_onto_main.side_effect = Exception("Conflict!")
+
+        worktree_path = Path("/tmp/wt")
+        branch = "my-branch"
+
+        runner.integrate_branch(
+            branch, worktree_path, conflict_resolution_fn=resolve_conflict_fn
+        )
+
+        assert mock_git.git_rebase_worktree_onto_main.called
+        assert resolve_conflict_fn.called
+        assert resolve_conflict_fn.call_args[0][0] == worktree_path
+        assert mock_git.git_merge_branch_to_main_ff.called
+        # Rebase abort should NOT be called if resolution succeeded
+        assert not mock_git.git_rebase_abort.called
+
+    def test_worktree_runner_aborts_on_resolution_failure(self):
+        mock_git = MagicMock()
+        resolve_conflict_fn = MagicMock(return_value=False)
+        runner = WorktreeTaskRunner(main_git=mock_git, merge_lock=Lock())
+
+        mock_git.git_rebase_worktree_onto_main.side_effect = Exception("Conflict!")
+
+        worktree_path = Path("/tmp/wt")
+        branch = "my-branch"
+
+        with pytest.raises(RuntimeError, match="Conflict resolution failed"):
+            runner.integrate_branch(
+                branch, worktree_path, conflict_resolution_fn=resolve_conflict_fn
+            )
+
+        assert mock_git.git_rebase_abort.called
+        assert not mock_git.git_merge_branch_to_main_ff.called

@@ -124,6 +124,7 @@ class DummyAgent(BaseAgent):
         tool_specs: list[tuple[str, dict]] | None = None,
         mcp_config: dict | None = None,
         timeout_sec: float | None = None,
+        workspace: str | Path | None = None,
         **kwargs,
     ) -> AgentResponse:
         return AgentResponse.create_partial_response(content="dummy")

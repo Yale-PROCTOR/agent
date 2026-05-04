@@ -16,7 +16,7 @@ def commit_changes(git: Git, target: str):
         logger.info(f"Status:\n{msg}")
         git.git_add(["."])
         files = ", ".join([fstr.strip().split(" ")[-1] for fstr in msg.splitlines()])
-        commit_msg = f"Add changes for {target}\nfiles modified: {files}"
+        commit_msg = f"Add changes for {target}\nFiles modified: {files}"
         msg = git.git_commit(commit_msg)
         logger.info(f"{commit_msg}\n{msg}")
 

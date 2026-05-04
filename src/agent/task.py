@@ -36,7 +36,8 @@ class Task(BaseModel):
 class PerTaskMetrics:
     dispatched: int = 0
     success: int = 0
-    retryable_failure: int = 0
+    semantic_failure: int = 0
+    integration_failure: int = 0
     stale_dropped: int = 0
     inflight_collision: int = 0
 

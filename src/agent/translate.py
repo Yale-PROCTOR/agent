@@ -19,7 +19,7 @@ from agent.participants import (
     init_stage_participants,
 )
 from agent.post_check import post_check_and_update
-from agent.prompts import create_instructions_prompt
+from agent.prompts import create_conflict_resolution_prompt, create_instructions_prompt
 from agent.queue import QueueManager, build_generation_tasks
 from agent.representation import (
     FILTER_KEY_OPT,
@@ -33,7 +33,7 @@ from agent.task import (
     build_proc_id,
 )
 from agent.utils import getLogger, setLevelOH
-from agent.worktree import WorktreeTaskRunner
+from agent.worktree import TaskOutcome, WorktreeTaskRunner
 
 logger = getLogger(__name__)
 
@@ -199,15 +199,16 @@ class Translate:
         self,
         proc_id: str,
         task_fn,
+        conflict_resolution_fn=None,
         post_rebase_check_fn=None,
-    ) -> bool:
-        outcome = self._ensure_worktree_runner().run_task(
+    ) -> TaskOutcome:
+        return self._ensure_worktree_runner().run_task(
             proc_id=proc_id,
             task_fn=task_fn,
             worktree_scope_factory=self._worktree_scope,
+            conflict_resolution_fn=conflict_resolution_fn,
             post_rebase_check_fn=post_rebase_check_fn,
         )
-        return outcome.success
 
     def _missing_required_sources(self) -> list[str]:
         with self._results_read_lock():
@@ -279,11 +280,12 @@ class Translate:
 
     def _get_prompt_and_tools_specs(
         self,
-        filename: str,
-        filter_keys: list[str],
+        filter_keys: list[str] | None = None,
+        is_conflict_resolution: bool = False,
     ) -> tuple[str, list[tuple[str, dict]]]:
 
         available_tool_specs: dict[str, dict] = {}
+        filter_keys = filter_keys or []
 
         for participant in self.stage_participants.values():
             spec = participant.get_tool_spec(filter_keys)
@@ -307,7 +309,10 @@ class Translate:
             custom_tool_names.append(name)
             tool_specs.append((name, available_tool_specs[name]))
 
-        prompt = create_instructions_prompt(custom_tool_names)
+        if is_conflict_resolution:
+            prompt = create_conflict_resolution_prompt()
+        else:
+            prompt = create_instructions_prompt(custom_tool_names)
 
         return prompt, tool_specs
 
@@ -329,6 +334,86 @@ class Translate:
             baseline_results=baseline_results,
         )
 
+    def _resolve_conflict(
+        self,
+        worktree_path: Path,
+        proc_id: str,
+        filter_keys: list[str] | None = None,
+    ) -> bool:
+        logger.info(f"Resolving rebase conflict in {worktree_path}")
+
+        unmerged_files = self.git.git_get_unmerged_files()
+        if not unmerged_files:
+            logger.info("No unmerged files found, assuming conflict already resolved.")
+            return True
+
+        logger.info(f"Unmerged files to resolve: {unmerged_files}")
+
+        prompt, tool_specs = self._get_prompt_and_tools_specs(
+            filter_keys=filter_keys,
+            is_conflict_resolution=True,
+        )
+
+        mcp_config = self._build_mcp_config()
+
+        st = time()
+        response_str = "No response"
+        try:
+            response_str = self.agent.query(
+                prompt=prompt,
+                tool_specs=tool_specs,
+                mcp_config=mcp_config,
+                workspace=worktree_path,
+                timeout_sec=self.llm_timeout,
+                temperature=0,
+            ).to_string()
+
+        except RuntimeError as e:
+            # do not log the traceback for the runtime error
+            logger.error(
+                f"RuntimeError during conflict resolution for {self.project_id}: {e}"
+            )
+
+        except Exception as e:
+            logger.error(
+                f"Exception found during conflict resolution for {self.project_id}",
+                exc_info=e,
+            )
+
+        finally:
+            took_time = time() - st
+            logger.info(f"Conflict resolution took time: {took_time:.2f}s")
+
+            llm_out = self.llm_file_log_dir / f"rebase-{proc_id}.txt"
+            with llm_out.open("wt") as fp:
+                fp.write(f"{response_str}\n\n")
+                fp.write(f"Took time: {took_time:.2f}s\n")
+                logger.info(f"LLM response stored in {llm_out}")
+
+        # Verify conflict markers are gone
+        conflict_markers = ["<" * 7, "=" * 7, ">" * 7]
+        still_conflicted = []
+        for file_path_str in unmerged_files:
+            file_path = worktree_path / file_path_str
+            if not file_path.exists():
+                continue
+            content = file_path.read_text(encoding="utf-8")
+            if any(marker in content for marker in conflict_markers):
+                still_conflicted.append(file_path_str)
+
+        if still_conflicted:
+            logger.error(f"Conflict markers still present in: {still_conflicted}")
+            return False
+
+        try:
+            self.git.git_add(unmerged_files)
+            self.git.git_rebase_continue(worktree_path)
+            logger.info("Conflict resolved and rebase continued successfully.")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to stage or continue rebase in {worktree_path}: {e}")
+            return False
+
     def _process_item(
         self,
         task: Task,
@@ -339,10 +424,8 @@ class Translate:
 
         target_items = set(task.items)
 
-        first_item = next(iter(target_items))
         prompt, tool_specs = self._get_prompt_and_tools_specs(
-            first_item.filename,
-            filter_keys,
+            filter_keys=filter_keys,
         )
 
         mcp_config = self._build_mcp_config()
@@ -374,9 +457,9 @@ class Translate:
 
         finally:
             took_time = time() - st
-            logger.info(f"Took time: {took_time:.2f}s")
+            logger.info(f"Processing took time: {took_time:.2f}s")
 
-            llm_out = self.llm_file_log_dir / f"llm_response-{proc_id}.txt"
+            llm_out = self.llm_file_log_dir / f"process-{proc_id}.txt"
             with llm_out.open("wt") as fp:
                 fp.write(f"{response_str}\n\n")
                 fp.write(f"Took time: {took_time:.2f}s\n")
@@ -396,7 +479,7 @@ class Translate:
         self,
         task: Task,
         baseline_results: dict[str, ToolResult],
-    ) -> bool:
+    ) -> TaskOutcome:
         proc_id = build_proc_id(task.filter_keys, task.generation)
         filter_keys = task.filter_keys
         status_json = self.status_logs_dir / f"status-rebase-{proc_id}.json"
@@ -409,9 +492,13 @@ class Translate:
                 baseline_results=baseline_results,
             )
 
+        def resolve_conflict(worktree_path: Path) -> bool:
+            return self._resolve_conflict(worktree_path, proc_id, filter_keys)
+
         return self._run_task_in_worktree(
             proc_id,
             lambda: self._process_item(task, baseline_results),
+            conflict_resolution_fn=resolve_conflict,
             post_rebase_check_fn=post_rebase_check,
         )
 
@@ -440,7 +527,7 @@ class Translate:
         self,
         task: Task,
         baseline_results: dict[str, ToolResult],
-    ) -> bool:
+    ) -> TaskOutcome:
         proc_id = build_proc_id(task.filter_keys, task.generation)
         filter_keys = task.filter_keys
 
@@ -456,9 +543,13 @@ class Translate:
                 baseline_results=baseline_results,
             )
 
+        def resolve_conflict(worktree_path: Path) -> bool:
+            return self._resolve_conflict(worktree_path, proc_id, filter_keys)
+
         return self._run_task_in_worktree(
             proc_id,
             lambda: self._process_machine_applicable_items(task, baseline_results),
+            conflict_resolution_fn=resolve_conflict,
             post_rebase_check_fn=post_rebase_check,
         )
 
@@ -466,12 +557,17 @@ class Translate:
         self,
         task: Task,
         baseline_results: dict[str, ToolResult],
-    ) -> bool:
+    ) -> TaskOutcome:
         if task.source not in self.stage_participants:
             logger.warning(
                 f"Task source is not configured in participants: {task.source}"
             )
-            return False
+            return TaskOutcome(
+                proc_id="unknown",
+                branch="unknown",
+                success=False,
+                reason="task_failed",
+            )
 
         if task.mode == "mappl":
             return self._process_machine_applicable_items_in_worktree(
@@ -516,8 +612,8 @@ class Translate:
             baseline = self.tracker.get_current_results_snapshot()
             self.tracker.increment_metric("dispatched")
 
-            success = self._dispatch_task(task, baseline)
-            if success:
+            outcome = self._dispatch_task(task, baseline)
+            if outcome.success:
                 # Refresh the global state from the main branch
                 refresh_success = False
                 refreshed_results: dict[str, ToolResult] | None = None
@@ -545,9 +641,13 @@ class Translate:
                     self.tracker.increment_metric("success")
                     return
 
-            # Failure Path (either dispatch failed or state refresh failed)
-            self.tracker.increment_attempts(task)
-            self.tracker.increment_metric("retryable_failure")
+            # Failure Path
+            if outcome.reason in ("task_failed", "task_exception"):
+                self.tracker.increment_attempts(task)
+                self.tracker.increment_metric("semantic_failure")
+            else:
+                self.tracker.increment_metric("integration_failure")
+
             # Update the task's generation to the current global generation
             # before requeuing so it isn't dropped as stale by the next worker.
             task = task.model_copy(update={"generation": self.tracker.get_generation()})

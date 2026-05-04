@@ -41,7 +41,12 @@ class Git:
             self.repo.git.commit(["-m", "Initial Commit"])
             logger.info(f"Created new repo in {project_dir}")
 
-        self.main_branch = self.repo.active_branch.name
+        if self.repo.head.is_detached:
+            self.main_branch = ""
+            logger.debug(f"Git repo in {project_dir} has detached HEAD")
+        else:
+            self.main_branch = self.repo.active_branch.name
+
         logger.debug(f"Git repo found in {project_dir}")
 
     def _comma_join(self, files: list[str]) -> str:
@@ -94,7 +99,9 @@ class Git:
         return f"Worktree rebased onto main: branch={branch}, path={worktree_path}"
 
     def git_rebase_branch_onto_main(self, branch: str) -> str:
-        previous_branch = self.repo.active_branch.name
+        previous_branch = None
+        if not self.repo.head.is_detached:
+            previous_branch = self.repo.active_branch.name
         try:
             self.repo.git.checkout([branch])
             self.repo.git.rebase([self.main_branch])
@@ -104,7 +111,9 @@ class Git:
                 self.repo.git.checkout([previous_branch])
 
     def git_merge_branch_to_main_ff(self, branch: str) -> str:
-        previous_branch = self.repo.active_branch.name
+        previous_branch = None
+        if not self.repo.head.is_detached:
+            previous_branch = self.repo.active_branch.name
         try:
             self.repo.git.checkout([self.main_branch])
             self.repo.git.merge(["--ff-only", branch])
@@ -112,6 +121,20 @@ class Git:
         finally:
             if previous_branch and previous_branch != self.main_branch:
                 self.repo.git.checkout([previous_branch])
+
+    def git_rebase_continue(self, worktree_path: Path | None = None) -> str:
+        repo = Repo(worktree_path) if worktree_path else self.repo
+        repo.git.rebase(["--continue"], env={"GIT_EDITOR": "true"})
+        return "Rebase continued successfully"
+
+    def git_rebase_abort(self, worktree_path: Path | None = None) -> str:
+        repo = Repo(worktree_path) if worktree_path else self.repo
+        repo.git.rebase(["--abort"])
+        return "Rebase aborted"
+
+    def git_get_unmerged_files(self) -> list[str]:
+        output = self.repo.git.diff(["--name-only", "--diff-filter=U"])
+        return output.splitlines() if output else []
 
 
 class GitAction(Action):
@@ -280,6 +303,36 @@ class GitCommitTool(GitTool):
     pass
 
 
+# git rebase --continue
+class GitRebaseContinueAction(GitAction):
+    pass
+
+
+class GitRebaseContinueExecutor(GitExecutor[GitRebaseContinueAction]):
+    @override
+    def get_message(self, action: GitRebaseContinueAction):
+        return self.git.git_rebase_continue()
+
+
+class GitRebaseContinueTool(GitTool):
+    pass
+
+
+# git rebase --abort
+class GitRebaseAbortAction(GitAction):
+    pass
+
+
+class GitRebaseAbortExecutor(GitExecutor[GitRebaseAbortAction]):
+    @override
+    def get_message(self, action: GitRebaseAbortAction):
+        return self.git.git_rebase_abort()
+
+
+class GitRebaseAbortTool(GitTool):
+    pass
+
+
 _TOOL_INFO: dict[type[GitTool], tuple[type[GitAction], type[GitExecutor], str]] = {
     GitStatusTool: (
         GitStatusAction,
@@ -317,6 +370,16 @@ _TOOL_INFO: dict[type[GitTool], tuple[type[GitAction], type[GitExecutor], str]] 
         GitCommitAction,
         GitCommitExecutor,
         "Commits the current staged changes with the given message.",
+    ),
+    GitRebaseContinueTool: (
+        GitRebaseContinueAction,
+        GitRebaseContinueExecutor,
+        "Continues a rebase after conflicts have been resolved and added to the index.",
+    ),
+    GitRebaseAbortTool: (
+        GitRebaseAbortAction,
+        GitRebaseAbortExecutor,
+        "Aborts an in-progress rebase.",
     ),
 }
 

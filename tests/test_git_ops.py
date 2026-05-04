@@ -9,10 +9,8 @@ from agent.git_ops import (
     Git,
     GitAddAction,
     GitAddExecutor,
-    GitAddTool,
     GitCommitAction,
     GitCommitExecutor,
-    GitCommitTool,
     GitDiffUnstagedAction,
     GitDiffUnstagedExecutor,
     GitObservation,
@@ -48,6 +46,135 @@ def match_log_line(commit_msg: str, line_msg: str) -> bool:
 def test_Git_init(tmpdir):
     git = Git(tmpdir)
     assert git.repo is not None
+
+
+def test_Git_init_detached_head(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+
+    # Commit something to have a hash to checkout
+    tmp = write_to_tmpfile(1, "content")
+    git.git_add([tmp.as_posix()])
+    git.git_commit("Initial Commit")
+
+    # Detach HEAD
+    commit_hash = git.repo.head.commit.hexsha
+    git.repo.git.checkout(commit_hash)
+    assert git.repo.head.is_detached
+
+    # Re-initialize Git class in detached HEAD state
+    git_detached = Git(Path(tmpdir))
+    assert git_detached.repo is not None
+    assert git_detached.main_branch == ""
+
+
+def test_Git_detached_head_operations(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+
+    # Setup repo with some history
+    tmp = write_to_tmpfile(1, "initial")
+    git.git_add([tmp.as_posix()])
+    git.git_commit("Initial Commit")
+
+    # Detach HEAD
+    commit_hash = git.repo.head.commit.hexsha
+    git.repo.git.checkout(commit_hash)
+    assert git.repo.head.is_detached
+
+    # 1. Test git_status
+    tmp.write_text("modified")
+    status = git.git_status()
+    assert f"M {tmp}" in status
+
+    # 2. Test git_add
+    add_msg = git.git_add([tmp.as_posix()])
+    assert f"Files staged: {tmp}" in add_msg
+    assert f"M  {tmp}" in git.repo.git.status("--porcelain")
+
+    # 3. Test git_log
+    log = git.git_log()
+    assert "Initial Commit" in log
+
+    # 4. Test git_diff_unstaged
+    tmp.write_text("modified again")
+    diff = git.git_diff_unstaged()
+    assert "+modified again" in diff
+
+
+def test_Git_rebase_continue_detached(tmpdir):
+    git_wrapper = Git(tmpdir)
+    chdir(tmpdir)
+
+    # 1. Setup base commit
+    tmp = write_to_tmpfile(1, "base content\n")
+    git_wrapper.git_add([tmp.as_posix()])
+    git_wrapper.git_commit("Base Commit")
+
+    # 2. Setup main change
+    tmp.write_text("main change\n")
+    git_wrapper.git_add([tmp.as_posix()])
+    git_wrapper.git_commit("Main Commit")
+
+    # 3. Setup feature change from base
+    git_wrapper.repo.git.checkout("HEAD~1", b="feature")
+    tmp.write_text("feature change\n")
+    git_wrapper.git_add([tmp.as_posix()])
+    git_wrapper.git_commit("Feature Commit")
+
+    # 4. Attempt rebase main onto feature -> Conflict
+    import contextlib
+
+    import git.exc
+
+    with contextlib.suppress(git.exc.GitCommandError):
+        git_wrapper.repo.git.rebase("main")
+
+    assert git_wrapper.repo.head.is_detached
+    assert "<<<<<<< HEAD" in tmp.read_text()
+
+    # 5. Resolve conflict and continue
+    tmp.write_text("resolved content\n")
+    git_wrapper.git_add([tmp.as_posix()])
+
+    msg = git_wrapper.git_rebase_continue()
+    assert "continued successfully" in msg
+    assert not git_wrapper.repo.head.is_detached
+    assert git_wrapper.repo.active_branch.name == "feature"
+    assert tmp.read_text() == "resolved content\n"
+
+
+def test_Git_get_unmerged_files(tmpdir):
+    git_wrapper = Git(tmpdir)
+    chdir(tmpdir)
+
+    # Setup base commit
+    tmp1 = write_to_tmpfile(1, "base 1\n")
+    tmp2 = write_to_tmpfile(2, "base 2\n")
+    git_wrapper.git_add([tmp1.as_posix(), tmp2.as_posix()])
+    git_wrapper.git_commit("Base Commit")
+
+    # Change in main
+    tmp1.write_text("main 1\n")
+    git_wrapper.git_add([tmp1.as_posix()])
+    git_wrapper.git_commit("Main Commit")
+
+    # Change in feature
+    git_wrapper.repo.git.checkout("HEAD~1", b="feature")
+    tmp1.write_text("feature 1\n")
+    git_wrapper.git_add([tmp1.as_posix()])
+    git_wrapper.git_commit("Feature Commit")
+
+    # Rebase main onto feature -> Conflict in tmp1
+    import contextlib
+
+    import git.exc
+
+    with contextlib.suppress(git.exc.GitCommandError):
+        git_wrapper.repo.git.rebase("main")
+
+    unmerged = git_wrapper.git_get_unmerged_files()
+    assert unmerged == ["tmp_1"]
 
 
 def test_Git_status(tmpdir):
@@ -260,12 +387,30 @@ def test_GitTools_create_default(tmpdir):
         assert type(tool) is tool_ty
 
 
-def test_GitTools_create_custom_enabled(tmpdir):
-    enabled_tools = (GitAddTool, GitCommitTool)
-    tools = _make_git_tools(None, project_dir=Path(tmpdir), tool_classes=enabled_tools)
-    assert len(tools) == 2
-    assert tools[0].action_type is GitAddAction
-    assert tools[1].action_type is GitCommitAction
+def test_GitTools_create_detached_head(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+
+    # Setup detached HEAD
+    tmp = write_to_tmpfile(1, "content")
+    git.git_add([tmp.as_posix()])
+    git.git_commit("Initial Commit")
+    commit_hash = git.repo.head.commit.hexsha
+    git.repo.git.checkout(commit_hash)
+    assert git.repo.head.is_detached
+
+    # This should not raise TypeError anymore
+    tools = _make_git_tools(None, project_dir=Path(tmpdir))
+    assert len(tools) > 0
+    # Verify that the executor was initialized correctly
+    # The first tool in _DEFAULT_ENABLED is GitStatusTool
+    status_tool = tools[0]
+    # We can check if the executor's git object is initialized
+    # OpenHands tools wrap the executor, we need to get it back
+    executor = status_tool.executor
+    assert executor is not None and isinstance(executor, GitStatusExecutor)
+    assert executor.git.repo is not None
+    assert executor.git.main_branch == ""
 
 
 def test_GitObservation_to_llm_content(tmpdir):
@@ -392,3 +537,68 @@ def test_Git_rebase_and_merge_ff(tmpdir):
 
     git.git_worktree_remove(worktree_path)
     git.git_branch_delete(branch)
+
+
+def test_Git_rebase_branch_onto_main_detached(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+
+    # Initial setup
+    tmp = write_to_tmpfile(1, "initial")
+    git.git_add([tmp.as_posix()])
+    git.git_commit("Initial Commit")
+
+    # Create a branch
+    branch = "feature"
+    git.repo.git.checkout("-b", branch)
+    tmp.write_text("feature change")
+    git.git_add([tmp.as_posix()])
+    git.git_commit("Feature Commit")
+
+    # Detach HEAD on main repo
+    git.repo.git.checkout("HEAD~1")
+    assert git.repo.head.is_detached
+
+    # Re-init Git wrapper
+    git_detached = Git(Path(tmpdir))
+
+    # Calling git_rebase_branch_onto_main should not raise TypeError
+    # It might fail with GitCommandError because main_branch is "", but not TypeError
+    import contextlib
+
+    import git.exc
+
+    with contextlib.suppress(git.exc.GitCommandError, ValueError):
+        git_detached.git_rebase_branch_onto_main(branch)
+
+
+def test_Git_merge_branch_to_main_ff_detached(tmpdir):
+    git = Git(tmpdir)
+    chdir(tmpdir)
+
+    # Initial setup
+    tmp = write_to_tmpfile(1, "initial")
+    git.git_add([tmp.as_posix()])
+    git.git_commit("Initial Commit")
+
+    # Create a branch
+    branch = "feature"
+    git.repo.git.checkout("-b", branch)
+    tmp.write_text("feature change")
+    git.git_add([tmp.as_posix()])
+    git.git_commit("Feature Commit")
+
+    # Detach HEAD
+    git.repo.git.checkout("HEAD~1")
+    assert git.repo.head.is_detached
+
+    # Re-init Git wrapper
+    git_detached = Git(Path(tmpdir))
+
+    # Calling git_merge_branch_to_main_ff should not raise TypeError
+    import contextlib
+
+    import git.exc
+
+    with contextlib.suppress(git.exc.GitCommandError, ValueError):
+        git_detached.git_merge_branch_to_main_ff(branch)

@@ -137,4 +137,5 @@ def test_task_tracker_metrics():
         metrics = tracker.get_metrics_dict()
         assert metrics["success"] == 2
         assert metrics["dispatched"] == 1
-        assert metrics["retryable_failure"] == 0
+        assert metrics["semantic_failure"] == 0
+        assert metrics["integration_failure"] == 0

@@ -18,6 +18,32 @@ issues. Using #[allow(clippy::*)] attributes to suppress lints is **PROHIBITED**
 resolve the underlying issue instead."""
 
 
+CONFLICT_RESOLUTION_PROMPT = """
+<context>
+You are a Conflict Resolution Agent.
+Your task is to resolve Git rebase conflicts in a Rust project.
+
+We are rebasing our new changes onto a changed main branch. The main branch
+might contain changes that conflict with ours, which means our changes might be
+slightly outdated. Both sides of the conflict likely contain useful information.
+</context>
+
+<instructions>
+1. Identify files with conflict markers (e.g., `<<<<<<< HEAD`).
+2. Use the Editor tools to read these files and understand the conflicting changes.
+3. Resolve the conflicts by integrating both sides nicely. Ensure semantic
+   correctness and that the resulting code conforms to the project's requirements.
+4. Verify your resolution by running compilation and lint tools
+   (e.g., `refresh_clippy_lints`).
+5. **CRITICAL**: Your responsibility is only to edit the files to remove
+   all conflict markers and ensure the code is correct. The orchestrator will
+   verify your work and handle the Git state once you are finished.
+
+When you have resolved all conflicts and verified the code compiles, simply stop.
+If you cannot resolve a conflict, explain why and stop.
+</instructions>"""
+
+
 TOOL_USAGE_PROMPT_TEMPLATE = """\
 <tool_usage>
 You are given a series of tools, which you need to strategically call.
@@ -110,3 +136,7 @@ def create_tool_usage_prompt(tool_names: list[str]):
 def create_instructions_prompt(tool_names: list[str]):
     tool_usage_prompt = create_tool_usage_prompt(tool_names)
     return INSTRUCTION_PROMPT_TEMPLATE.format(tool_usage_prompt=tool_usage_prompt)
+
+
+def create_conflict_resolution_prompt():
+    return CONFLICT_RESOLUTION_PROMPT

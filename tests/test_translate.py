@@ -9,6 +9,7 @@ from agent.participants import StageParticipant
 from agent.representation import CargoResult, CargoResultItemLint
 from agent.task import TASK_MODE, Task, TaskTracker, build_proc_id
 from agent.translate import Translate
+from agent.worktree import TaskOutcome
 from tests.conftest import DummyAgent
 
 
@@ -304,7 +305,8 @@ def test_Translate_dispatch_task_fails_for_source_not_in_descriptors(tmp_path: P
         )
 
         baseline = {"compile": CargoResult(res_data_lint=[])}
-        assert translate._dispatch_task(task, baseline) is False
+        assert translate._dispatch_task(task, baseline).success is False
+
     finally:
         translate.manager.shutdown()
 
@@ -368,12 +370,15 @@ def test_process_single_task_requeues_on_failure(tmp_path: Path):
             generation=0,
         )
 
-        with patch.object(t, "_dispatch_task", return_value=False):
+        outcome = TaskOutcome(
+            proc_id="p", branch="b", success=False, reason="task_failed"
+        )
+        with patch.object(t, "_dispatch_task", return_value=outcome):
             t._process_single_task(0, task)
 
         metrics = t.tracker.get_metrics_dict()
         assert metrics["dispatched"] == 1
-        assert metrics["retryable_failure"] == 1
+        assert metrics["semantic_failure"] == 1
 
         # Should be back in the queue
         requeued = t.queue_manager.get()
@@ -399,8 +404,9 @@ def test_process_single_task_filters_exhausted_lints(tmp_path: Path):
         # Mark item1 as solved
         t.tracker.mark_solved({item1}, unsolved_items=set())
 
+        outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
         with (
-            patch.object(t, "_dispatch_task", return_value=True) as mock_dispatch,
+            patch.object(t, "_dispatch_task", return_value=outcome) as mock_dispatch,
             patch.object(t, "_refresh_state_from_main", return_value={}),
         ):
             t._process_single_task(0, task)
@@ -429,7 +435,9 @@ def test_process_single_task_drops_if_generation_bumps_during_processing(
         # Simulate generation bump during _dispatch_task
         def mock_dispatch(task, baseline):
             t.tracker.increment_generation()  # Bump to 1
-            return False
+            return TaskOutcome(
+                proc_id="p", branch="b", success=False, reason="task_failed"
+            )
 
         with patch.object(t, "_dispatch_task", side_effect=mock_dispatch):
             t._process_single_task(0, task)
@@ -440,7 +448,8 @@ def test_process_single_task_drops_if_generation_bumps_during_processing(
         assert requeued.generation == 1
 
         # Next worker picks it up and does NOT drop it
-        with patch.object(t, "_dispatch_task", return_value=True):
+        outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
+        with patch.object(t, "_dispatch_task", return_value=outcome):
             t._process_single_task(1, requeued)
 
         metrics = t.tracker.get_metrics_dict()
@@ -464,15 +473,20 @@ def test_process_single_task_respects_max_attempts(tmp_path: Path):
         with t.tracker.processed_lock:
             t.tracker.processed_items[item] = {"attempts": 2, "solved": False}
 
-        with patch.object(t, "_dispatch_task", return_value=False):
+        outcome = TaskOutcome(
+            proc_id="p", branch="b", success=False, reason="task_failed"
+        )
+        with patch.object(t, "_dispatch_task", return_value=outcome):
             t._process_single_task(0, task)
-
         # Should be back in the queue (attempts becomes 3)
         requeued = t.queue_manager.get()
         assert requeued is not None
 
         # Now it has 3 attempts
-        with patch.object(t, "_dispatch_task", return_value=False):
+        outcome = TaskOutcome(
+            proc_id="p", branch="b", success=False, reason="task_failed"
+        )
+        with patch.object(t, "_dispatch_task", return_value=outcome):
             t._process_single_task(1, requeued)
 
         # Should NOT be back in the queue (attempts becomes 4 > max)
@@ -494,7 +508,8 @@ def test_process_single_task_partial_success_filtering(tmp_path: Path):
         )
 
         # Dispatch succeeds, but merge finds only item1 solved
-        with patch.object(t, "_dispatch_task", return_value=True):
+        outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
+        with patch.object(t, "_dispatch_task", return_value=outcome):
 
             def mock_refresh():
                 # Simulate item1 solved, item2 still there
@@ -557,9 +572,10 @@ def test_process_mappl_task(tmp_path: Path):
             generation=0,
         )
 
+        outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
         with (
             patch.object(
-                t, "_process_machine_applicable_items_in_worktree", return_value=True
+                t, "_process_machine_applicable_items_in_worktree", return_value=outcome
             ) as mock_mappl,
             patch.object(t, "_refresh_state_from_main", return_value={}),
         ):
@@ -579,8 +595,9 @@ def test_process_single_task_requeues_on_refresh_failure(tmp_path: Path):
             group_signature="sig",
             generation=0,
         )
+        outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
         with (
-            patch.object(t, "_dispatch_task", return_value=True),
+            patch.object(t, "_dispatch_task", return_value=outcome),
             # Refresh fails (throws exception)
             patch.object(
                 t, "_refresh_state_from_main", side_effect=Exception("refresh error")
@@ -589,7 +606,7 @@ def test_process_single_task_requeues_on_refresh_failure(tmp_path: Path):
             t._process_single_task(0, task)
 
         metrics = t.tracker.get_metrics_dict()
-        assert metrics["retryable_failure"] == 1
+        assert metrics["integration_failure"] == 1
 
         # Task should be requeued
         requeued = t.queue_manager.get()

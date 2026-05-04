@@ -68,11 +68,26 @@ class WorktreeTaskRunner:
         self,
         branch: str,
         worktree_path: Path,
+        conflict_resolution_fn: Callable[[Path], bool] | None = None,
         check_fn: Callable[[], bool] | None = None,
     ):
         with self.merge_lock:
-            msg = self.main_git.git_rebase_worktree_onto_main(worktree_path, branch)
-            logger.info(msg)
+            try:
+                msg = self.main_git.git_rebase_worktree_onto_main(worktree_path, branch)
+                logger.info(msg)
+            except Exception as e:
+                logger.warning(f"Rebase conflict detected for {branch}: {e}")
+                if conflict_resolution_fn:
+                    success = conflict_resolution_fn(worktree_path)
+                    if not success:
+                        self.main_git.git_rebase_abort(worktree_path)
+                        raise RuntimeError(
+                            f"Conflict resolution failed for {branch}"
+                        ) from e
+                    logger.info(f"Conflict resolution succeeded for {branch}")
+                else:
+                    self.main_git.git_rebase_abort(worktree_path)
+                    raise e
 
             if check_fn:
                 logger.info(f"Running post-rebase check for {branch}")
@@ -104,6 +119,7 @@ class WorktreeTaskRunner:
         proc_id: str,
         task_fn: Callable[[], bool],
         worktree_scope_factory: Callable[[Path], AbstractContextManager[None]],
+        conflict_resolution_fn: Callable[[Path], bool] | None = None,
         post_rebase_check_fn: Callable[[], bool] | None = None,
     ) -> TaskOutcome:
         branch = build_branch_name(proc_id)
@@ -145,39 +161,34 @@ class WorktreeTaskRunner:
                         reason=reason,
                     )
 
-            if not success:
-                reason = "task_failed"
-                logger.warning(f"Worktree task failed: {proc_id=}, {reason=}")
-                return TaskOutcome(
-                    proc_id=proc_id,
-                    branch=branch,
-                    success=False,
-                    reason=reason,
-                )
+                if not success:
+                    reason = "task_failed"
+                    logger.warning(f"Worktree task failed: {proc_id=}, {reason=}")
+                    return TaskOutcome(
+                        proc_id=proc_id,
+                        branch=branch,
+                        success=False,
+                        reason=reason,
+                    )
 
-            try:
-
-                def integration_check_fn() -> bool:
-                    if post_rebase_check_fn is None:
-                        return True
-
-                    with worktree_scope_factory(worktree_path):
-                        return post_rebase_check_fn()
-
-                self.integrate_branch(
-                    branch,
-                    worktree_path,
-                    check_fn=integration_check_fn,
-                )
-            except Exception as e:
-                reason = "integrate_failed"
-                logger.error(f"Worktree task failed: {proc_id=}, {reason=}", exc_info=e)
-                return TaskOutcome(
-                    proc_id=proc_id,
-                    branch=branch,
-                    success=False,
-                    reason=reason,
-                )
+                try:
+                    self.integrate_branch(
+                        branch,
+                        worktree_path,
+                        conflict_resolution_fn=conflict_resolution_fn,
+                        check_fn=post_rebase_check_fn,
+                    )
+                except Exception as e:
+                    reason = "integrate_failed"
+                    logger.error(
+                        f"Worktree task failed: {proc_id=}, {reason=}", exc_info=e
+                    )
+                    return TaskOutcome(
+                        proc_id=proc_id,
+                        branch=branch,
+                        success=False,
+                        reason=reason,
+                    )
 
             return TaskOutcome(
                 proc_id=proc_id,

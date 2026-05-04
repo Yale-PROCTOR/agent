@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from abc import abstractmethod
 from os import environ
+from pathlib import Path
 from typing import Any
 
 from openhands.sdk import (
@@ -131,5 +132,6 @@ class BaseAgent:
         tool_specs: list[tuple[str, dict]] | None = None,
         mcp_config: dict | None = None,
         timeout_sec: float | None = None,
+        workspace: str | Path | None = None,
         **kwargs,
     ) -> AgentResponse: ...

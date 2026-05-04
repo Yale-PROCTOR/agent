@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from func_timeout import FunctionTimedOut, func_timeout
 from openhands.sdk import (
     LLM,
@@ -38,6 +40,7 @@ class OpenAIAgent(BaseAgent):
         tool_specs: list[tuple[str, dict]] | None = None,
         mcp_config: dict | None = None,
         timeout_sec: float | None = None,
+        workspace: str | Path | None = None,
         **params,
     ) -> AgentResponse:
         tool_specs = tool_specs or []
@@ -72,7 +75,7 @@ class OpenAIAgent(BaseAgent):
 
         conv = LocalConversation(
             agent=agent,
-            workspace=".",
+            workspace=str(workspace) if workspace else ".",
             persistence_dir=None,
         )
         conv.set_security_analyzer(None)
