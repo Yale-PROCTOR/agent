@@ -2,8 +2,7 @@ import logging
 import sys
 from contextlib import contextmanager
 from typing import Any, TextIO
-
-from rich.logging import RichHandler
+from warnings import filterwarnings
 
 _default_logging_format = (
     "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | "
@@ -17,6 +16,8 @@ _main_sh.set_name("main")
 
 _common_sh = logging.StreamHandler(sys.stderr)
 _common_sh.set_name("common")
+
+filterwarnings("ignore", message="Cost calculation failed")
 
 
 def getLogger(
@@ -49,6 +50,8 @@ def setLevel(
 
 
 def setLevelOH(level: str):
+    from rich.logging import RichHandler
+
     root_logger = logging.root
     if root_logger.hasHandlers():
         handler = logging.root.handlers[0]
@@ -82,6 +85,8 @@ def redirectStream(
     new_err_stream: TextIO | Any,
     is_main: bool = False,
 ):
+    from rich.logging import RichHandler
+
     sh = _main_sh if is_main else _common_sh
     old_sh_stream = None
     redirect_sh_stream = isinstance(sh, logging.StreamHandler)
