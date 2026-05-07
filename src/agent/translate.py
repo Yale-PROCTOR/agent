@@ -403,15 +403,18 @@ class Translate:
 
         if still_conflicted:
             logger.error(f"Conflict markers still present in: {still_conflicted}")
+            self.tracker.increment_metric("conflict_failed")
             return False
 
         try:
             self.git.git_add(unmerged_files)
             self.git.git_rebase_continue(worktree_path)
             logger.info("Conflict resolved and rebase continued successfully.")
+            self.tracker.increment_metric("conflict_resolved")
             return True
         except Exception as e:
             logger.error(f"Failed to stage or continue rebase in {worktree_path}: {e}")
+            self.tracker.increment_metric("conflict_failed")
             return False
 
     def _process_item(
@@ -594,12 +597,12 @@ class Translate:
         current_gen = self.tracker.get_generation()
         if task.generation < current_gen:
             self.tracker.increment_metric("stale_dropped")
-            logger.info(f"Skipping stale task: {task}")
+            logger.info(f"Skipping stale task: {task!r}")
             return
 
         if not self.tracker.try_acquire_in_flight(task.group_signature):
             self.tracker.increment_metric("inflight_collision")
-            logger.info(f"Skipping inflight_collision task: {task}")
+            logger.info(f"Skipping inflight_collision task: {task!r}")
             return
 
         try:

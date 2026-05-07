@@ -3,7 +3,7 @@ from __future__ import annotations
 import multiprocessing
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from agent.participants import StageParticipant
 from agent.representation import CargoResult, CargoResultItemLint
@@ -612,3 +612,80 @@ def test_process_single_task_requeues_on_refresh_failure(tmp_path: Path):
         requeued = t.queue_manager.get()
         assert requeued is not None
         assert requeued.items == {item}
+
+
+def test_resolve_conflict_success_increments_metric(tmp_path: Path):
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        t.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
+        t.status_logs_dir.mkdir(parents=True, exist_ok=True)
+
+        # Mock git and agent behavior
+        t.git = MagicMock()
+        t.git.git_get_unmerged_files.return_value = ["src/lib.rs"]
+        t.agent = MagicMock()
+
+        # Mock reading file content to not find conflict markers
+        with (
+            patch("pathlib.Path.read_text", return_value="no markers here"),
+            patch("pathlib.Path.exists", return_value=True),
+        ):
+            success = t._resolve_conflict(tmp_path, "proc_id", ["key"])
+
+            assert success is True
+            metrics = t.tracker.get_metrics_dict()
+            assert metrics["conflict_resolved"] == 1
+            assert metrics["conflict_failed"] == 0
+
+
+def test_resolve_conflict_failure_increments_metric(tmp_path: Path):
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        t.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
+        t.status_logs_dir.mkdir(parents=True, exist_ok=True)
+
+        # Mock git and agent behavior
+        t.git = MagicMock()
+        t.git.git_get_unmerged_files.return_value = ["src/lib.rs"]
+        t.agent = MagicMock()
+
+        # Mock reading file content to FIND conflict markers
+        with (
+            patch(
+                "pathlib.Path.read_text",
+                return_value="<<<<<<< HEAD\n=======\n>>>>>>> branch",
+            ),
+            patch("pathlib.Path.exists", return_value=True),
+        ):
+            success = t._resolve_conflict(tmp_path, "proc_id", ["key"])
+
+            assert success is False
+            metrics = t.tracker.get_metrics_dict()
+            assert metrics["conflict_resolved"] == 0
+            assert metrics["conflict_failed"] == 1
+
+
+def test_resolve_conflict_exception_increments_metric(tmp_path: Path):
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        t.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
+        t.status_logs_dir.mkdir(parents=True, exist_ok=True)
+
+        # Mock git and agent behavior
+        t.git = MagicMock()
+        t.git.git_get_unmerged_files.return_value = ["src/lib.rs"]
+        # git_rebase_continue raises exception
+        t.git.git_rebase_continue.side_effect = Exception("rebase error")
+        t.agent = MagicMock()
+
+        # Mock reading file content to not find conflict markers
+        with (
+            patch("pathlib.Path.read_text", return_value="no markers here"),
+            patch("pathlib.Path.exists", return_value=True),
+        ):
+            success = t._resolve_conflict(tmp_path, "proc_id", ["key"])
+
+            assert success is False
+            metrics = t.tracker.get_metrics_dict()
+            assert metrics["conflict_resolved"] == 0
+            assert metrics["conflict_failed"] == 1

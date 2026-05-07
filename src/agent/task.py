@@ -26,8 +26,8 @@ class Task(BaseModel):
 
     source: str
     mode: TASK_MODE
-    items: set[CargoResultItemLint]
-    filter_keys: list[str] = Field(default_factory=list)
+    items: set[CargoResultItemLint] = Field(default_factory=set, repr=False)
+    filter_keys: list[str] = Field(default_factory=list, repr=False)
     group_signature: str
     generation: int = 0
 
@@ -40,6 +40,8 @@ class PerTaskMetrics:
     integration_failure: int = 0
     stale_dropped: int = 0
     inflight_collision: int = 0
+    conflict_resolved: int = 0
+    conflict_failed: int = 0
 
 
 class TaskTracker:

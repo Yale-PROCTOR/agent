@@ -111,7 +111,7 @@ def post_check_and_update(
     filter_keys: list[str],
     use_fix: bool,
     baseline_results: dict[str, ToolResult],
-):
+) -> bool:
     status_dct = status_check(
         git=git,
         stage_participants=stage_participants,
