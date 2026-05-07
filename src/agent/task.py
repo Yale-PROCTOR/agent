@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from typing import Any, ClassVar, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,6 +12,9 @@ from agent.representation import (
     CargoResultItemLint,
     ToolResult,
 )
+
+if TYPE_CHECKING:
+    from agent.participants import StageParticipant
 
 TASK_MODE = Literal["mappl", "agent"]
 
@@ -24,7 +27,6 @@ class LockLike(Protocol):
 class Task(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
-    source: str
     mode: TASK_MODE
     items: set[CargoResultItemLint] = Field(default_factory=set, repr=False)
     filter_keys: list[str] = Field(default_factory=list, repr=False)
@@ -57,7 +59,6 @@ class TaskTracker:
         self.in_flight_lock = manager.Lock()
         self.generation_val = manager.Value("i", 0)
         self.generation_lock = manager.Lock()
-        self.auto_attempted_generations = manager.dict()
         self.metrics_dict = manager.dict(asdict(PerTaskMetrics()))
         self.metrics_lock = manager.Lock()
         self.current_results = manager.dict()
@@ -71,14 +72,6 @@ class TaskTracker:
         with self.generation_lock:
             self.generation_val.value += 1
             return self.generation_val.value
-
-    def is_generation_auto_attempted(self, generation: int) -> bool:
-        with self.generation_lock:
-            return generation in cast(Any, self.auto_attempted_generations)
-
-    def mark_generation_auto_attempted(self, generation: int):
-        with self.generation_lock:
-            cast(Any, self.auto_attempted_generations)[generation] = True
 
     def results_read_lock(self) -> LockLike:
         return cast(LockLike, self.current_results_lock)
@@ -119,7 +112,9 @@ class TaskTracker:
                 self.processed_items[item] = info
 
     def mark_solved(
-        self, items: set[CargoResultItemLint], unsolved_items: set[CargoResultItemLint]
+        self,
+        items: set[CargoResultItemLint],
+        unsolved_items: set[CargoResultItemLint],
     ):
         with self.processed_lock:
             for item in items:
@@ -187,7 +182,6 @@ def group_lints_by_filter_keys(
 
 def build_tasks_from_lints(
     *,
-    source: str,
     items: Iterable[CargoResultItemLint],
     mode: TASK_MODE,
     generation: int,
@@ -200,12 +194,78 @@ def build_tasks_from_lints(
         group_signature = build_group_signature(filter_keys)
         tasks.append(
             Task(
-                source=source,
                 mode=mode,
                 items=set(grouped_items),
                 filter_keys=filter_keys,
                 group_signature=group_signature,
                 generation=generation,
+            )
+        )
+
+    return tasks
+
+
+def transform_mappl_to_agent_tasks(
+    mappl_task: Task,
+    filter_key_opts: list[FILTER_KEY_OPT],
+) -> list[Task]:
+    return build_tasks_from_lints(
+        items=mappl_task.items,
+        mode="agent",
+        generation=mappl_task.generation,
+        filter_key_opts=filter_key_opts,
+    )
+
+
+def build_generation_tasks(
+    stage_participants: dict[str, StageParticipant],
+    current_results: dict[str, ToolResult],
+    generation: int,
+    filter_key_opts: list[FILTER_KEY_OPT],
+) -> list[Task]:
+    schedulable_participants = [
+        (name, p) for name, p in stage_participants.items() if p.schedulable
+    ]
+
+    # Check for missing sources
+    for name, _ in schedulable_participants:
+        if name not in current_results:
+            return []  # Cannot enqueue yet
+
+    deduped_lints: set[CargoResultItemLint] = set()
+    mappl_enabled_sources: list[str] = []
+    for name, participant in schedulable_participants:
+        if "mappl" in participant.enqueue_modes:
+            mappl_enabled_sources.append(name)
+        result = current_results.get(name)
+        if isinstance(result, CargoResult):
+            deduped_lints.update(result.res_data_lint)
+
+    tasks: list[Task] = []
+
+    should_build_mappl = bool(mappl_enabled_sources)
+    if should_build_mappl:
+        mappl_lints = {item for item in deduped_lints if item.machine_applicable}
+        agent_lints = {item for item in deduped_lints if not item.machine_applicable}
+
+        tasks.extend(
+            build_tasks_from_lints(
+                items=mappl_lints,
+                mode="mappl",
+                generation=generation,
+                filter_key_opts=filter_key_opts,
+            )
+        )
+    else:
+        agent_lints = deduped_lints
+
+    if schedulable_participants:
+        tasks.extend(
+            build_tasks_from_lints(
+                items=agent_lints,
+                mode="agent",
+                generation=generation,
+                filter_key_opts=filter_key_opts,
             )
         )
 

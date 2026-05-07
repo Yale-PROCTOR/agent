@@ -20,7 +20,7 @@ from agent.participants import (
 )
 from agent.post_check import post_check_and_update
 from agent.prompts import create_conflict_resolution_prompt, create_instructions_prompt
-from agent.queue import QueueManager, build_generation_tasks
+from agent.queue import QueueManager
 from agent.representation import (
     FILTER_KEY_OPT,
     CargoResult,
@@ -30,7 +30,9 @@ from agent.representation import (
 from agent.task import (
     Task,
     TaskTracker,
+    build_generation_tasks,
     build_proc_id,
+    transform_mappl_to_agent_tasks,
 )
 from agent.utils import getLogger, setLevelOH
 from agent.worktree import TaskOutcome, WorktreeTaskRunner
@@ -171,21 +173,15 @@ class Translate:
 
         return True
 
-    def _refresh_state_from_main(self) -> dict[str, ToolResult]:
-        previous_cwd = Path.cwd()
-        try:
-            chdir(self.project_dir)
+    def _refresh_main_state(self) -> dict[str, ToolResult]:
+        refreshed_results: dict[str, ToolResult] = {}
+        for name, participant in self.stage_participants.items():
+            result, err = participant.refresh(fix=False)
+            if err:
+                logger.warning(f"Error refreshing {name} state: {err}")
+            refreshed_results[name] = result
 
-            refreshed_results: dict[str, ToolResult] = {}
-            for name, participant in self.stage_participants.items():
-                result, err = participant.refresh(fix=False)
-                if err:
-                    logger.warning(f"Error refreshing {name} state: {err}")
-                refreshed_results[name] = result
-
-            return refreshed_results
-        finally:
-            chdir(previous_cwd)
+        return refreshed_results
 
     def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
         if self.worktree_runner is None:
@@ -232,14 +228,11 @@ class Translate:
             stage_participants=self.stage_participants,
             current_results=self.tracker.get_current_results_snapshot(),
             generation=generation,
-            is_auto_attempted=self.tracker.is_generation_auto_attempted(generation),
             filter_key_opts=self.filter_key_opts,
         )
 
         for task in tasks:
             self.queue_manager.put(task)
-
-        self.tracker.mark_generation_auto_attempted(generation)
 
     def _log_worker_metrics(self):
         metrics_dct = self.tracker.get_metrics_dict()
@@ -561,17 +554,6 @@ class Translate:
         task: Task,
         baseline_results: dict[str, ToolResult],
     ) -> TaskOutcome:
-        if task.source not in self.stage_participants:
-            logger.warning(
-                f"Task source is not configured in participants: {task.source}"
-            )
-            return TaskOutcome(
-                proc_id="unknown",
-                branch="unknown",
-                success=False,
-                reason="task_failed",
-            )
-
         if task.mode == "mappl":
             return self._process_machine_applicable_items_in_worktree(
                 task,
@@ -622,30 +604,42 @@ class Translate:
                 refreshed_results: dict[str, ToolResult] | None = None
                 with self.merge_lock:
                     try:
-                        refreshed_results = self._refresh_state_from_main()
+                        refreshed_results = self._refresh_main_state()
                         refresh_success = True
                     except Exception as e:
                         logger.error(
-                            f"State refresh from main failed in worker {worker_id}",
+                            f"Refresh main state failed in worker {worker_id}",
                             exc_info=e,
                         )
 
-                if refresh_success and refreshed_results is not None:
-                    self.tracker.set_current_results(refreshed_results)
-                    previous_generation = self.tracker.get_generation()
-                    new_generation = self.tracker.increment_generation()
-                    logger.info(
-                        f"Generation advanced after successful integration: "
-                        f"{previous_generation} -> {new_generation}"
-                    )
+                    if refresh_success and refreshed_results is not None:
+                        self.tracker.set_current_results(refreshed_results)
+                        previous_generation = self.tracker.get_generation()
+                        new_generation = self.tracker.increment_generation()
+                        logger.info(
+                            f"Generation advanced after successful integration: "
+                            f"{previous_generation} -> {new_generation}"
+                        )
 
-                    self._enqueue_generation_tasks()
-                    self._mark_solved_from_results(task, refreshed_results)
-                    self.tracker.increment_metric("success")
-                    return
+                        self._enqueue_generation_tasks()
+                        self._mark_solved_from_results(task, refreshed_results)
+                        self.tracker.increment_metric("success")
+                        return
 
             # Failure Path
             if outcome.reason in ("task_failed", "task_exception"):
+                if task.mode == "mappl":
+                    # Instant fallback: transform failing mappl task into agent tasks
+                    logger.warning(
+                        f"Mappl task failed, transforming into agent tasks: {task}"
+                    )
+                    fallback_tasks = transform_mappl_to_agent_tasks(
+                        task, self.filter_key_opts
+                    )
+                    for fallback_task in fallback_tasks:
+                        self.queue_manager.put(fallback_task)
+                    return
+
                 self.tracker.increment_attempts(task)
                 self.tracker.increment_metric("semantic_failure")
             else:

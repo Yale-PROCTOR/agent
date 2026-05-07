@@ -3,9 +3,9 @@ import multiprocessing
 from unittest.mock import MagicMock
 
 from agent.participants import StageParticipant
-from agent.queue import QueueManager, build_generation_tasks
+from agent.queue import QueueManager
 from agent.representation import CargoResult, CargoResultItemLint
-from agent.task import Task
+from agent.task import Task, build_generation_tasks
 
 
 def make_item(
@@ -40,7 +40,6 @@ def test_build_generation_tasks_dedupes_lints():
         stage_participants=stage_participants,
         current_results=current_results,
         generation=0,
-        is_auto_attempted=True,
         filter_key_opts=["tool", "group", "lint", "filename"],
     )
 
@@ -63,7 +62,6 @@ def test_build_generation_tasks_empty_filter_keys():
         stage_participants=stage_participants,
         current_results=current_results,
         generation=0,
-        is_auto_attempted=True,
         filter_key_opts=[],  # Empty opts
     )
 
@@ -86,7 +84,6 @@ def test_build_generation_tasks_mappl_mode():
         stage_participants=stage_participants,
         current_results=current_results,
         generation=0,
-        is_auto_attempted=False,
         filter_key_opts=["tool", "group", "lint", "filename"],
     )
 
@@ -98,8 +95,9 @@ def test_build_generation_tasks_mappl_mode():
     assert len(mappl_tasks[0].items) == 1
     assert next(iter(mappl_tasks[0].items)) == item1
 
-    # Agent tasks should include all items
-    assert len(agent_tasks) == 2
+    # Agent tasks should only include non-machine_applicable item
+    assert len(agent_tasks) == 1
+    assert next(iter(agent_tasks[0].items)) == item2
 
 
 def test_queue_manager_transform():
@@ -112,7 +110,6 @@ def test_queue_manager_transform():
 
         item = make_item("c::s::l", "src/main.rs", machine_applicable=True)
         mappl_task = Task(
-            source="p1",
             mode="mappl",
             items={item},
             filter_keys=["machine_applicable"],
@@ -146,7 +143,6 @@ def test_queue_manager_transform_with_mappl_remaining():
 
         item = make_item("c::s::l", "src/main.rs", machine_applicable=True)
         mappl_task = Task(
-            source="p1",
             mode="mappl",
             items={item},
             filter_keys=["machine_applicable"],
@@ -176,7 +172,6 @@ def test_queue_manager_wait_and_notify():
             time.sleep(0.1)
             item = make_item("c::s::l", "src/main.rs")
             task = Task(
-                source="p1",
                 mode="agent",
                 items={item},
                 filter_keys=[],
@@ -232,7 +227,6 @@ def test_queue_manager_concurrent_get_and_put():
         for i in range(num_tasks):
             item = make_item(f"c::s::l{i}", f"src/file{i}.rs")
             task = Task(
-                source="p1",
                 mode="agent",
                 items={item},
                 filter_keys=[f"l{i}"],
@@ -282,66 +276,6 @@ def test_queue_manager_shutdown_is_clean():
         # All workers exit get(), but they all decrement idle_workers before returning.
         # So idle_workers_count should be 0 eventually.
         assert queue_manager.idle_workers_count == 0
-
-
-def test_queue_manager_drain_on_idle():
-    """Test that mappl tasks are drained to agent tasks when workers are idle."""
-    with multiprocessing.Manager() as manager:
-        queue_manager = QueueManager(
-            workers=2,
-            filter_key_opts=["tool", "group", "lint", "filename"],
-            manager=manager,
-        )
-
-        item = make_item("c::s::l", "src/main.rs", machine_applicable=True)
-        mappl_task = Task(
-            source="p1",
-            mode="mappl",
-            items={item},
-            filter_keys=["tool", "group", "lint", "src/main.rs"],
-            group_signature="sig",
-            generation=0,
-        )
-
-        # To trigger the drain path:
-        # 1. One worker must be waiting on the condition (idle).
-        # 2. Another worker calls get(), finds nothing in agent/mappl,
-        #    reaches idle threshold, finds mappl_queue NOT empty, and drains.
-
-        results = manager.Queue()
-
-        def worker_idle(qm):
-            results.put("started")
-            res = qm.get()
-            results.put(("done", res))
-
-        p_idle = multiprocessing.Process(target=worker_idle, args=(queue_manager,))
-        p_idle.start()
-
-        # Wait for worker 1 to be idle
-        assert results.get(timeout=2) == "started"
-        import time
-
-        # Give it time to enter wait()
-        time.sleep(0.5)
-        assert queue_manager.idle_workers_count == 1
-
-        # Now put a task in mappl_queue BYPASSING notify (using the internal queue)
-        queue_manager.mappl_queue.put(mappl_task)
-
-        # We manually trigger drain
-        queue_manager.mappl_queue.put(mappl_task)
-        with queue_manager.condition:
-            queue_manager._drain_mappl_to_agent_queue()
-
-        # Now agent queue should have it
-        task = queue_manager.get()
-        assert task is not None
-        assert task.mode == "agent"
-
-        # Cleanup idle worker
-        queue_manager.put(mappl_task)  # wake it up
-        p_idle.join(timeout=2)
 
 
 def test_queue_manager_idle_count_consistency():

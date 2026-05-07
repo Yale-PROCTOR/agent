@@ -73,7 +73,6 @@ def test_task_tracker_eligibility():
         tracker = TaskTracker(max_attempts=3, manager=manager)
         item = make_item("c::s::l", "src/main.rs")
         task = Task(
-            source="p1",
             mode="agent",
             items={item},
             filter_keys=[],
@@ -100,7 +99,6 @@ def test_task_tracker_solved():
         tracker = TaskTracker(max_attempts=3, manager=manager)
         item = make_item("c::s::l", "src/main.rs")
         task = Task(
-            source="p1",
             mode="agent",
             items={item},
             filter_keys=[],

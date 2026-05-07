@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
-from agent.participants import StageParticipant
 from agent.representation import CargoResult, CargoResultItemLint
 from agent.task import TASK_MODE, Task, TaskTracker, build_proc_id
 from agent.translate import Translate
@@ -57,7 +56,6 @@ def make_task(
     item: CargoResultItemLint,
     *,
     mode: TASK_MODE = "agent",
-    source: str = "compile",
     generation: int = 0,
 ) -> Task:
     filter_keys = (
@@ -71,7 +69,6 @@ def make_task(
         else f"clippy-style-needless_return-{item.filename.replace('/', '.')}"
     )
     return Task(
-        source=source,
         mode=mode,
         items={item},
         filter_keys=filter_keys,
@@ -180,26 +177,15 @@ def test_Translate_enqueue_generation_uses_descriptor_modes(tmp_path: Path):
         first_pass = []
         while not translate.queue_manager.agent_queue.empty():
             task = translate.queue_manager.agent_queue.get_nowait()
-            first_pass.append((task.source, task.mode))
+            first_pass.append(task.mode)
 
         mappl_pass = []
         while not translate.queue_manager.mappl_queue.empty():
             task = translate.queue_manager.mappl_queue.get_nowait()
-            mappl_pass.append((task.source, task.mode))
+            mappl_pass.append(task.mode)
 
-        assert first_pass.count(("compile", "agent")) == 2
-        assert first_pass.count(("clippy", "agent")) == 0
-        assert mappl_pass.count(("compile", "mappl")) == 1
-        assert mappl_pass.count(("clippy", "mappl")) == 0
-
-        translate._enqueue_generation_tasks()
-        second_pass = []
-        while not translate.queue_manager.agent_queue.empty():
-            task = translate.queue_manager.agent_queue.get_nowait()
-            second_pass.append((task.source, task.mode))
-
-        assert second_pass.count(("compile", "agent")) == 2
-        assert second_pass.count(("clippy", "agent")) == 0
+        assert first_pass.count("agent") == 0
+        assert mappl_pass.count("mappl") == 1
     finally:
         translate.manager.shutdown()
 
@@ -226,14 +212,14 @@ def test_Translate_enqueue_generation_allows_compile_mappl_only(tmp_path: Path):
         tasks = []
         while not translate.queue_manager.mappl_queue.empty():
             task = translate.queue_manager.mappl_queue.get_nowait()
-            tasks.append((task.source, task.mode))
+            tasks.append(task.mode)
 
-        assert ("compile", "mappl") in tasks
+        assert "mappl" in tasks
     finally:
         translate.manager.shutdown()
 
 
-def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Path):
+def test_Translate_refresh_main_state_uses_source_descriptors(tmp_path: Path):
     from tests.conftest import make_participant_pair
 
     translate = make_translate(tmp_path)
@@ -267,7 +253,7 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
             clippy_modes=("mappl", "agent"),
         )
 
-        refreshed = translate._refresh_state_from_main()
+        refreshed = translate._refresh_main_state()
 
         assert calls == {"compile": 1, "clippy": 1}
         compile_result = refreshed.get("compile")
@@ -280,43 +266,11 @@ def test_Translate_refresh_state_from_main_uses_source_descriptors(tmp_path: Pat
         translate.manager.shutdown()
 
 
-def test_Translate_dispatch_task_fails_for_source_not_in_descriptors(tmp_path: Path):
-    translate = make_translate(tmp_path)
-    try:
-        item = make_item()
-        task = make_task(item, source="clippy")
-
-        translate.stage_participants = {
-            "compile": StageParticipant(
-                name="compile",
-                schedulable=True,
-                enqueue_modes=("agent",),
-                result_key="compile_lints_success",
-                result_type="cargo",
-                setup_fn=lambda: (CargoResult(), ""),
-                refresh_fn=lambda _fix: (CargoResult(res_data_lint=[]), ""),
-                check_fn=lambda _: (CargoResult(), ""),
-                post_process_fn=None,
-                exit_early_fn=None,
-            )
-        }
-        translate.tracker.set_current_results(
-            {"clippy": CargoResult(res_data_lint=[item])}
-        )
-
-        baseline = {"compile": CargoResult(res_data_lint=[])}
-        assert translate._dispatch_task(task, baseline).success is False
-
-    finally:
-        translate.manager.shutdown()
-
-
 def test_process_single_task_drops_stale(tmp_path: Path):
     with multiprocessing.Manager() as manager:
         t = make_translate(tmp_path, manager)
         item = make_item()
         task = Task(
-            source="compile",
             mode="agent",
             items={item},
             filter_keys=["k"],
@@ -339,7 +293,6 @@ def test_process_single_task_drops_on_collision(tmp_path: Path):
         t = make_translate(tmp_path, manager)
         item = make_item()
         task = Task(
-            source="compile",
             mode="agent",
             items={item},
             filter_keys=["k"],
@@ -362,7 +315,6 @@ def test_process_single_task_requeues_on_failure(tmp_path: Path):
         t = make_translate(tmp_path, manager)
         item = make_item()
         task = Task(
-            source="compile",
             mode="agent",
             items={item},
             filter_keys=["k"],
@@ -393,7 +345,6 @@ def test_process_single_task_filters_exhausted_lints(tmp_path: Path):
         item1 = make_item("src/1.rs")
         item2 = make_item("src/2.rs")
         task = Task(
-            source="compile",
             mode="agent",
             items={item1, item2},
             filter_keys=["k"],
@@ -407,7 +358,7 @@ def test_process_single_task_filters_exhausted_lints(tmp_path: Path):
         outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
         with (
             patch.object(t, "_dispatch_task", return_value=outcome) as mock_dispatch,
-            patch.object(t, "_refresh_state_from_main", return_value={}),
+            patch.object(t, "_refresh_main_state", return_value={}),
         ):
             t._process_single_task(0, task)
 
@@ -424,7 +375,6 @@ def test_process_single_task_drops_if_generation_bumps_during_processing(
         t = make_translate(tmp_path, manager)
         item = make_item()
         task = Task(
-            source="compile",
             mode="agent",
             items={item},
             filter_keys=["k"],
@@ -461,7 +411,6 @@ def test_process_single_task_respects_max_attempts(tmp_path: Path):
         t = make_translate(tmp_path, manager)
         item = make_item()
         task = Task(
-            source="compile",
             mode="agent",
             items={item},
             filter_keys=["k"],
@@ -499,7 +448,6 @@ def test_process_single_task_partial_success_filtering(tmp_path: Path):
         item1 = make_item("src/1.rs")
         item2 = make_item("src/2.rs")
         task = Task(
-            source="compile",
             mode="agent",
             items={item1, item2},
             filter_keys=["k"],
@@ -516,7 +464,7 @@ def test_process_single_task_partial_success_filtering(tmp_path: Path):
                 t.tracker.mark_solved({item1, item2}, unsolved_items={item2})
                 return {"compile": CargoResult(res_data_lint=[item2])}
 
-            with patch.object(t, "_refresh_state_from_main", side_effect=mock_refresh):
+            with patch.object(t, "_refresh_main_state", side_effect=mock_refresh):
                 t._process_single_task(0, task)
 
         metrics = t.tracker.get_metrics_dict()
@@ -534,7 +482,6 @@ def test_mark_solved_from_results(tmp_path: Path):
         item1 = make_item("src/1.rs")
         item2 = make_item("src/2.rs")
         task = Task(
-            source="compile",
             mode="agent",
             items={item1, item2},
             filter_keys=["k"],
@@ -564,7 +511,6 @@ def test_process_mappl_task(tmp_path: Path):
             machine_applicable=True,
         )
         task = Task(
-            source="compile",
             mode="mappl",
             items={item},
             filter_keys=["machine_applicable"],
@@ -577,7 +523,7 @@ def test_process_mappl_task(tmp_path: Path):
             patch.object(
                 t, "_process_machine_applicable_items_in_worktree", return_value=outcome
             ) as mock_mappl,
-            patch.object(t, "_refresh_state_from_main", return_value={}),
+            patch.object(t, "_refresh_main_state", return_value={}),
         ):
             t._process_single_task(0, task)
             assert mock_mappl.called
@@ -588,7 +534,6 @@ def test_process_single_task_requeues_on_refresh_failure(tmp_path: Path):
         t = make_translate(tmp_path, manager)
         item = make_item()
         task = Task(
-            source="compile",
             mode="agent",
             items={item},
             filter_keys=["k"],
@@ -600,7 +545,7 @@ def test_process_single_task_requeues_on_refresh_failure(tmp_path: Path):
             patch.object(t, "_dispatch_task", return_value=outcome),
             # Refresh fails (throws exception)
             patch.object(
-                t, "_refresh_state_from_main", side_effect=Exception("refresh error")
+                t, "_refresh_main_state", side_effect=Exception("refresh error")
             ),
         ):
             t._process_single_task(0, task)
