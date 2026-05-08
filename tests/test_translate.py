@@ -352,8 +352,10 @@ def test_process_single_task_filters_exhausted_lints(tmp_path: Path):
             generation=0,
         )
 
+        t.tracker.register_items({item1, item2})
+
         # Mark item1 as solved
-        t.tracker.mark_solved({item1}, unsolved_items=set())
+        t.tracker.mark_solved(unsolved_items={item2})
 
         outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
         with (
@@ -461,7 +463,7 @@ def test_process_single_task_partial_success_filtering(tmp_path: Path):
 
             def mock_refresh():
                 # Simulate item1 solved, item2 still there
-                t.tracker.mark_solved({item1, item2}, unsolved_items={item2})
+                t.tracker.mark_solved(unsolved_items={item2})
                 return {"compile": CargoResult(res_data_lint=[item2])}
 
             with patch.object(t, "_refresh_main_state", side_effect=mock_refresh):
@@ -488,6 +490,8 @@ def test_mark_solved_from_results(tmp_path: Path):
             group_signature="sig",
             generation=0,
         )
+
+        t.tracker.register_items({item1, item2})
 
         # New results only contain item2
         refreshed = {"compile": CargoResult(res_data_lint=[item2])}

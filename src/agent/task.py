@@ -162,17 +162,23 @@ class TaskTracker:
                 info["attempts"] += 1
                 self.processed_items[item] = info
 
+    def register_items(self, items: Iterable[CargoResultItemLint]):
+        with self.processed_lock:
+            for item in items:
+                if item not in self.processed_items:
+                    self.processed_items[item] = {"attempts": 0, "solved": False}
+
     def mark_solved(
         self,
-        items: set[CargoResultItemLint],
         unsolved_items: set[CargoResultItemLint],
     ):
         with self.processed_lock:
-            for item in items:
-                info = self.processed_items.get(item, {"attempts": 0, "solved": False})
-                info = info.copy()
-                info["solved"] = item not in unsolved_items
-                self.processed_items[item] = info
+            for item, info in self.processed_items.items():
+                should_be_solved = item not in unsolved_items
+                if info.get("solved", False) != should_be_solved:
+                    info = info.copy()
+                    info["solved"] = should_be_solved
+                    self.processed_items[item] = info
 
     def try_acquire_in_flight(self, group_signature: str) -> bool:
         with self.in_flight_lock:

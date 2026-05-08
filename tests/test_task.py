@@ -108,8 +108,10 @@ def test_task_tracker_solved():
 
         assert len(tracker.filter_eligible_items(task.items)) == 1
 
+        tracker.register_items(task.items)
+
         # Mark as solved
-        tracker.mark_solved(task.items, unsolved_items=set())
+        tracker.mark_solved(unsolved_items=set())
         assert len(tracker.filter_eligible_items(task.items)) == 0
 
 

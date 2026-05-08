@@ -139,6 +139,9 @@ class Translate:
             with self._results_write_lock():
                 self.tracker.current_results[name] = result
 
+            if isinstance(result, CargoResult):
+                self.tracker.register_items(result.res_data_lint)
+
             lint_count = (
                 len(result.res_data_lint) if isinstance(result, CargoResult) else 0
             )
@@ -222,9 +225,17 @@ class Translate:
             return
 
         generation = self.tracker.get_generation()
+        current_results = self.tracker.get_current_results_snapshot()
+
+        all_lints = set()
+        for result in current_results.values():
+            if isinstance(result, CargoResult):
+                all_lints.update(result.res_data_lint)
+        self.tracker.register_items(all_lints)
+
         tasks = build_generation_tasks(
             stage_participants=self.stage_participants,
-            current_results=self.tracker.get_current_results_snapshot(),
+            current_results=current_results,
             generation=generation,
             filter_key_opts=self.filter_key_opts,
         )
@@ -570,7 +581,7 @@ class Translate:
                 if isinstance(result, CargoResult):
                     new_result_data.update(result.res_data_lint)
 
-        self.tracker.mark_solved(task.items, new_result_data)
+        self.tracker.mark_solved(new_result_data)
 
     def _process_single_task(self, worker_id: int, task: Task):
         current_gen = self.tracker.get_generation()
