@@ -54,11 +54,12 @@ class TaskMetrics:
 class LintMetrics:
     total: int = 0
     solved: int = 0
+    solved_by_mappl: int = 0
+    solved_by_agent: int = 0
     failed: int = 0
     retried: int = 0
     total_attempts: int = 0
     max_attempts_reached: int = 0
-    average_attempts_to_solve: float = 0.0
 
     @classmethod
     def from_processed(cls, processed_items: dict, max_attempts: int) -> LintMetrics:
@@ -68,23 +69,27 @@ class LintMetrics:
         retried = 0
         total_attempts = 0
         max_attempts_reached = 0
-        solve_attempts = 0
+        solved_by_mappl = 0
+        solved_by_agent = 0
 
         for info_dct in processed_items.values():
             attempts = info_dct.get("attempts", 0)
             is_solved = info_dct.get("solved", False)
+            solve_mode = info_dct.get("solve_mode", "")
+
+            is_solved_by_mappl = is_solved and solve_mode == "mappl"
+            is_solved_by_agent = is_solved and solve_mode == "agent"
             is_retried = attempts >= 2
             has_max_attempts = attempts >= max_attempts
 
-            solved += 1 if is_solved else 0
-            failed += 0 if is_solved else 1
-            retried += 1 if is_retried else 0
+            solved += int(is_solved)
+            failed += int(not is_solved)
+            retried += int(is_retried)
+            solved_by_mappl += int(is_solved_by_mappl)
+            solved_by_agent += int(is_solved_by_agent)
 
             total_attempts += attempts
-            max_attempts_reached += 1 if has_max_attempts else 0
-            solve_attempts += attempts if is_solved else 0
-
-        avg_solve_attempts = solve_attempts / solved if solved > 0 else 0.0
+            max_attempts_reached += int(has_max_attempts)
 
         return cls(
             total=total,
@@ -93,7 +98,8 @@ class LintMetrics:
             retried=retried,
             total_attempts=total_attempts,
             max_attempts_reached=max_attempts_reached,
-            average_attempts_to_solve=avg_solve_attempts,
+            solved_by_mappl=solved_by_mappl,
+            solved_by_agent=solved_by_agent,
         )
 
 
@@ -171,6 +177,7 @@ class TaskTracker:
     def mark_solved(
         self,
         unsolved_items: set[CargoResultItemLint],
+        solve_mode: TASK_MODE | None = None,
     ):
         with self.processed_lock:
             for item, info in self.processed_items.items():
@@ -178,6 +185,8 @@ class TaskTracker:
                 if info.get("solved", False) != should_be_solved:
                     info = info.copy()
                     info["solved"] = should_be_solved
+                    if should_be_solved:
+                        info["solve_mode"] = solve_mode
                     self.processed_items[item] = info
 
     def try_acquire_in_flight(self, group_signature: str) -> bool:
@@ -209,13 +218,8 @@ class TaskTracker:
             return metrics
 
     def get_lint_metrics_dict(self) -> dict[str, Any]:
-        from agent.utils import getLogger
-
-        logger = getLogger(__name__)
-
         with self.processed_lock:
             processed_copy = dict(self.processed_items)
-            logger.info(f"{processed_copy=}")
 
         metrics = LintMetrics.from_processed(processed_copy, self.max_attempts)
         return asdict(metrics)

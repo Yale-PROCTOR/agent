@@ -581,7 +581,7 @@ class Translate:
                 if isinstance(result, CargoResult):
                     new_result_data.update(result.res_data_lint)
 
-        self.tracker.mark_solved(new_result_data)
+        self.tracker.mark_solved(new_result_data, solve_mode=task.mode)
 
     def _process_single_task(self, worker_id: int, task: Task):
         current_gen = self.tracker.get_generation()
