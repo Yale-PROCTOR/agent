@@ -46,6 +46,31 @@ class PerTaskMetrics:
     conflict_failed: int = 0
 
 
+@dataclass
+class PerLintMetrics:
+    total: int = 0
+    solved: int = 0
+    failed: int = 0
+    retried: int = 0
+
+    @classmethod
+    def from_processed(cls, processed_items: dict) -> PerLintMetrics:
+        total = len(processed_items)
+        solved = 0
+        failed = 0
+        retried = 0
+
+        for info_dct in processed_items.values():
+            is_solved = info_dct.get("solved", False)
+            is_retried = info_dct.get("attempts", 0) >= 1
+
+            solved += 1 if is_solved else 0
+            failed += 0 if is_solved else 1
+            retried += 1 if is_retried else 0
+
+        return cls(total=total, solved=solved, failed=failed, retried=retried)
+
+
 class TaskTracker:
     def __init__(
         self,
@@ -141,6 +166,13 @@ class TaskTracker:
     def get_metrics_dict(self) -> dict[str, int]:
         with self.metrics_lock:
             return dict(self.metrics_dict)
+
+    def get_lint_metrics_dict(self) -> dict[str, int]:
+        with self.processed_lock:
+            processed_copy = dict(self.processed_items)
+
+        metrics = PerLintMetrics.from_processed(processed_copy)
+        return asdict(metrics)
 
 
 def get_filter_keys(

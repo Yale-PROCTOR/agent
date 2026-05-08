@@ -236,7 +236,9 @@ class Translate:
 
     def _log_worker_metrics(self):
         metrics_dct = self.tracker.get_metrics_dict()
+        lint_metrics_dct = self.tracker.get_lint_metrics_dict()
         logger.info(f"PerTaskMetrics:\n{json.dumps(metrics_dct, indent=2)}")
+        logger.info(f"PerLintMetrics:\n{json.dumps(lint_metrics_dct, indent=2)}")
 
     def _log_processed_items(self):
         solved = []
