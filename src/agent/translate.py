@@ -597,11 +597,12 @@ class Translate:
             outcome = self._dispatch_task(task, baseline)
             duration_task = monotonic() - start_task
 
-            self.tracker.increment_attempts(task)
             self.tracker.add_metric_value("total_task_duration_sec", duration_task)
             self.tracker.increment_metric("dispatched")
             if task.mode == "mappl":
                 self.tracker.increment_metric("mappl_attempts")
+            elif task.mode == "agent":
+                self.tracker.increment_attempts(task)
 
             if outcome.success:
                 # Refresh the global state from the main branch
