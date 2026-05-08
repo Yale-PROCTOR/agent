@@ -189,12 +189,20 @@ class TaskTracker:
                         info["solve_mode"] = solve_mode
                     self.processed_items[item] = info
 
-    def try_acquire_in_flight(self, group_signature: str) -> bool:
+    def try_acquire_in_flight(
+        self,
+        group_signature: str,
+        generation: int,
+    ) -> Literal["acquired", "collision_same_gen", "collision_new_gen"]:
         with self.in_flight_lock:
             if group_signature in cast(Any, self.in_flight_groups):
-                return False
-            cast(Any, self.in_flight_groups)[group_signature] = True
-            return True
+                held_gen = cast(Any, self.in_flight_groups)[group_signature]
+                if generation > held_gen:
+                    return "collision_new_gen"
+                return "collision_same_gen"
+
+            cast(Any, self.in_flight_groups)[group_signature] = generation
+            return "acquired"
 
     def release_in_flight(self, group_signature: str):
         with self.in_flight_lock:

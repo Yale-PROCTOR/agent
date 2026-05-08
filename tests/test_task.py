@@ -120,11 +120,12 @@ def test_task_tracker_in_flight():
         tracker = TaskTracker(max_attempts=3, manager=manager)
 
         sig = "group1"
-        assert tracker.try_acquire_in_flight(sig) is True
-        assert tracker.try_acquire_in_flight(sig) is False
+        assert tracker.try_acquire_in_flight(sig, generation=0) == "acquired"
+        assert tracker.try_acquire_in_flight(sig, generation=0) == "collision_same_gen"
+        assert tracker.try_acquire_in_flight(sig, generation=1) == "collision_new_gen"
 
         tracker.release_in_flight(sig)
-        assert tracker.try_acquire_in_flight(sig) is True
+        assert tracker.try_acquire_in_flight(sig, generation=1) == "acquired"
 
 
 def test_task_tracker_metrics():

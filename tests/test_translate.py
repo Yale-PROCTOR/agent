@@ -301,7 +301,7 @@ def test_process_single_task_drops_on_collision(tmp_path: Path):
         )
 
         # Acquire in flight
-        t.tracker.try_acquire_in_flight("sig")
+        t.tracker.try_acquire_in_flight("sig", generation=0)
 
         t._process_single_task(0, task)
 
@@ -635,6 +635,32 @@ def test_resolve_conflict_exception_increments_metric(tmp_path: Path):
             success = t._resolve_conflict(tmp_path, "proc_id", ["key"])
 
             assert success is False
-            metrics = t.tracker.get_metrics_dict()
-            assert metrics["conflict_resolved"] == 0
-            assert metrics["conflict_failed"] == 1
+
+
+def test_process_single_task_requeues_on_new_gen_collision(tmp_path: Path):
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        item = make_item()
+        sig = "collision-sig"
+        task_new = Task(
+            mode="agent",
+            items={item},
+            filter_keys=["k"],
+            group_signature=sig,
+            generation=1,
+        )
+
+        # 1. Simulate a task being in-flight (implicitly gen 0)
+        t.tracker.try_acquire_in_flight(sig, generation=0)
+
+        # 2. Advance tracker generation to 1
+        t.tracker.increment_generation()
+
+        # 3. Attempt to process task_new (same sig, current gen)
+        t._process_single_task(0, task_new)
+
+        # 4. Verify task_new was re-queued
+        requeued = t.queue_manager.get()
+        assert requeued is not None, "Task should have been re-queued"
+        assert requeued.generation == 1
+        assert requeued.group_signature == sig

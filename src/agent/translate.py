@@ -590,9 +590,19 @@ class Translate:
             logger.info(f"Skipping stale task: {task!r}")
             return
 
-        if not self.tracker.try_acquire_in_flight(task.group_signature):
+        collision_status = self.tracker.try_acquire_in_flight(
+            task.group_signature, task.generation
+        )
+        if collision_status != "acquired":
             self.tracker.increment_metric("inflight_collision")
-            logger.info(f"Skipping inflight_collision task: {task!r}")
+            if collision_status == "collision_new_gen":
+                logger.info(
+                    f"Re-queuing inflight_collision task (new generation): {task!r}"
+                )
+                self.queue_manager.put(task)
+            else:
+                logger.info(f"Skipping redundant inflight_collision task: {task!r}")
+
             return
 
         try:
