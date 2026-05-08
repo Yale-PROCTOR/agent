@@ -4,7 +4,7 @@ from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
 from contextlib import contextmanager
 from os import chdir, cpu_count, environ
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import get_args
 
 from agent.base_agent import BaseAgent
@@ -71,8 +71,6 @@ class Translate:
         self.disable_participants = disable_participants
         self.max_attempts = max_attempts
         self.manager = multiprocessing.Manager()
-        self.mappl_calls_val = self.manager.Value("i", 0)
-        self.mappl_calls_lock = self.manager.Lock()
 
         self.llm_file_log_dir = res_dir / "llm_response_logs"
         self.status_logs_dir = res_dir / "status_logs"
@@ -237,8 +235,8 @@ class Translate:
     def _log_worker_metrics(self):
         metrics_dct = self.tracker.get_metrics_dict()
         lint_metrics_dct = self.tracker.get_lint_metrics_dict()
-        logger.info(f"PerTaskMetrics:\n{json.dumps(metrics_dct, indent=2)}")
-        logger.info(f"PerLintMetrics:\n{json.dumps(lint_metrics_dct, indent=2)}")
+        logger.info(f"TaskMetrics:\n{json.dumps(metrics_dct, indent=2)}")
+        logger.info(f"LintMetrics:\n{json.dumps(lint_metrics_dct, indent=2)}")
 
     def _log_processed_items(self):
         solved = []
@@ -505,11 +503,8 @@ class Translate:
         task: Task,
         baseline_results: dict[str, ToolResult],
     ) -> bool:
-        with self.mappl_calls_lock:
-            self.mappl_calls_val.value += 1
-            mappl_calls = self.mappl_calls_val.value
-
-        logger.info(f"#{mappl_calls} Processing machine_applicable items")
+        mappl_calls = int(self.tracker.get_metrics_dict().get("mappl_attempts", 1))
+        logger.info(f"Processing machine_applicable items: attempt #{mappl_calls} ")
 
         filter_keys = task.filter_keys
 
@@ -597,14 +592,27 @@ class Translate:
 
             task = task.model_copy(update={"items": eligible_items})
             baseline = self.tracker.get_current_results_snapshot()
-            self.tracker.increment_metric("dispatched")
 
+            start_task = monotonic()
             outcome = self._dispatch_task(task, baseline)
+            duration_task = monotonic() - start_task
+
+            self.tracker.increment_attempts(task)
+            self.tracker.add_metric_value("total_task_duration_sec", duration_task)
+            self.tracker.increment_metric("dispatched")
+            if task.mode == "mappl":
+                self.tracker.increment_metric("mappl_attempts")
+
             if outcome.success:
                 # Refresh the global state from the main branch
                 refresh_success = False
                 refreshed_results: dict[str, ToolResult] | None = None
+                start_merge = monotonic()
                 with self.merge_lock:
+                    duration_merge_wait = monotonic() - start_merge
+                    self.tracker.add_metric_value(
+                        "total_merge_wait_sec", duration_merge_wait
+                    )
                     try:
                         refreshed_results = self._refresh_main_state()
                         refresh_success = True
@@ -633,16 +641,16 @@ class Translate:
                 if task.mode == "mappl":
                     # Instant fallback: transform failing mappl task into agent tasks
                     logger.warning(
-                        f"Mappl task failed, transforming into agent tasks: {task}"
+                        f"Mappl task failed, transforming into agent tasks: {task!r}"
                     )
-                    fallback_tasks = transform_mappl_to_agent_tasks(
+                    self.tracker.increment_metric("mappl_transformations")
+                    agent_tasks = transform_mappl_to_agent_tasks(
                         task, self.filter_key_opts
                     )
-                    for fallback_task in fallback_tasks:
-                        self.queue_manager.put(fallback_task)
+                    for agent_task in agent_tasks:
+                        self.queue_manager.put(agent_task)
                     return
 
-                self.tracker.increment_attempts(task)
                 self.tracker.increment_metric("semantic_failure")
             else:
                 self.tracker.increment_metric("integration_failure")

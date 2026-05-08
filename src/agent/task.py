@@ -35,7 +35,7 @@ class Task(BaseModel):
 
 
 @dataclass
-class PerTaskMetrics:
+class TaskMetrics:
     dispatched: int = 0
     success: int = 0
     semantic_failure: int = 0
@@ -44,31 +44,57 @@ class PerTaskMetrics:
     inflight_collision: int = 0
     conflict_resolved: int = 0
     conflict_failed: int = 0
+    mappl_attempts: int = 0
+    mappl_transformations: int = 0
+    total_task_duration_sec: float = 0.0
+    total_merge_wait_sec: float = 0.0
 
 
 @dataclass
-class PerLintMetrics:
+class LintMetrics:
     total: int = 0
     solved: int = 0
     failed: int = 0
     retried: int = 0
+    total_attempts: int = 0
+    max_attempts_reached: int = 0
+    average_attempts_to_solve: float = 0.0
 
     @classmethod
-    def from_processed(cls, processed_items: dict) -> PerLintMetrics:
+    def from_processed(cls, processed_items: dict, max_attempts: int) -> LintMetrics:
         total = len(processed_items)
         solved = 0
         failed = 0
         retried = 0
+        total_attempts = 0
+        max_attempts_reached = 0
+        solve_attempts = 0
 
         for info_dct in processed_items.values():
+            attempts = info_dct.get("attempts", 0)
             is_solved = info_dct.get("solved", False)
-            is_retried = info_dct.get("attempts", 0) >= 1
+            is_retried = attempts >= 2
+            has_max_attempts = attempts >= max_attempts
 
             solved += 1 if is_solved else 0
             failed += 0 if is_solved else 1
             retried += 1 if is_retried else 0
 
-        return cls(total=total, solved=solved, failed=failed, retried=retried)
+            total_attempts += attempts
+            max_attempts_reached += 1 if has_max_attempts else 0
+            solve_attempts += attempts if is_solved else 0
+
+        avg_solve_attempts = solve_attempts / solved if solved > 0 else 0.0
+
+        return cls(
+            total=total,
+            solved=solved,
+            failed=failed,
+            retried=retried,
+            total_attempts=total_attempts,
+            max_attempts_reached=max_attempts_reached,
+            average_attempts_to_solve=avg_solve_attempts,
+        )
 
 
 class TaskTracker:
@@ -84,7 +110,7 @@ class TaskTracker:
         self.in_flight_lock = manager.Lock()
         self.generation_val = manager.Value("i", 0)
         self.generation_lock = manager.Lock()
-        self.metrics_dict = manager.dict(asdict(PerTaskMetrics()))
+        self.metrics_dict = manager.dict(asdict(TaskMetrics()))
         self.metrics_lock = manager.Lock()
         self.current_results = manager.dict()
         self.current_results_lock = manager.Lock()
@@ -163,15 +189,29 @@ class TaskTracker:
         with self.metrics_lock:
             self.metrics_dict[metric_name] += 1
 
-    def get_metrics_dict(self) -> dict[str, int]:
+    def add_metric_value(self, metric_name: str, value: float | int):
         with self.metrics_lock:
-            return dict(self.metrics_dict)
+            self.metrics_dict[metric_name] += value
 
-    def get_lint_metrics_dict(self) -> dict[str, int]:
+    def get_metrics_dict(self) -> dict[str, int | float]:
+        with self.metrics_lock:
+            metrics = dict(self.metrics_dict)
+            dispatched = metrics.get("dispatched", 0)
+            total_duration = metrics.get("total_task_duration_sec", 0.0)
+            if isinstance(dispatched, (int, float)) and dispatched > 0:
+                metrics["avg_task_duration_sec"] = total_duration / dispatched
+            return metrics
+
+    def get_lint_metrics_dict(self) -> dict[str, Any]:
+        from agent.utils import getLogger
+
+        logger = getLogger(__name__)
+
         with self.processed_lock:
             processed_copy = dict(self.processed_items)
+            logger.info(f"{processed_copy=}")
 
-        metrics = PerLintMetrics.from_processed(processed_copy)
+        metrics = LintMetrics.from_processed(processed_copy, self.max_attempts)
         return asdict(metrics)
 
 
