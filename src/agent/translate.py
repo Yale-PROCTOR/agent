@@ -591,15 +591,14 @@ class Translate:
             return
 
         collision_status = self.tracker.try_acquire_in_flight(
-            task.group_signature, task.generation
+            task.group_signature,
+            task.generation,
         )
         if collision_status != "acquired":
             self.tracker.increment_metric("inflight_collision")
             if collision_status == "collision_new_gen":
-                logger.info(
-                    f"Re-queuing inflight_collision task (new generation): {task!r}"
-                )
-                self.queue_manager.put(task)
+                logger.info(f"Deferring items for inflight_collision task: {task!r}")
+                self.tracker.buffer_deferred_items(task.group_signature, task.items)
             else:
                 logger.info(f"Skipping redundant inflight_collision task: {task!r}")
 
@@ -679,11 +678,34 @@ class Translate:
 
             # Update the task's generation to the current global generation
             # before requeuing so it isn't dropped as stale by the next worker.
-            task = task.model_copy(update={"generation": self.tracker.get_generation()})
-            self.queue_manager.put(task)
+            # only requeue if the generation hasn't changed.
+            current_gen_after = self.tracker.get_generation()
+            if task.generation == current_gen_after:
+                self.queue_manager.put(task)
+            else:
+                logger.info(
+                    f"Not re-queuing failed task {task!r}: "
+                    "generation advanced during processing "
+                    f"({task.generation} -> {current_gen_after})"
+                )
 
         finally:
-            self.tracker.release_in_flight(task.group_signature)
+            deferred_items = self.tracker.release_in_flight(task.group_signature)
+            if deferred_items:
+                # Re-enqueue any items that collided while we were working.
+                # Use the current global generation.
+                current_gen = self.tracker.get_generation()
+                eligible = self.tracker.filter_eligible_items(deferred_items)
+                if eligible:
+                    new_task = Task(
+                        mode=task.mode,
+                        items=eligible,
+                        filter_keys=task.filter_keys,
+                        group_signature=task.group_signature,
+                        generation=current_gen,
+                    )
+                    logger.info(f"Re-queuing deferred items: {new_task!r}")
+                    self.queue_manager.put(new_task)
 
     def _worker_loop(self, worker_id: int):
         while True:

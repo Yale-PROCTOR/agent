@@ -120,6 +120,7 @@ class TaskTracker:
         self.metrics_lock = manager.Lock()
         self.current_results = manager.dict()
         self.current_results_lock = manager.Lock()
+        self.deferred_items = manager.dict()
 
     def get_generation(self) -> int:
         with self.generation_lock:
@@ -204,9 +205,17 @@ class TaskTracker:
             cast(Any, self.in_flight_groups)[group_signature] = generation
             return "acquired"
 
-    def release_in_flight(self, group_signature: str):
+    def release_in_flight(self, group_signature: str) -> set[CargoResultItemLint]:
         with self.in_flight_lock:
-            cast(Any, self.in_flight_groups).pop(group_signature, None)
+            self.in_flight_groups.pop(group_signature, None)
+            return self.deferred_items.pop(group_signature, set())
+
+    def buffer_deferred_items(
+        self, group_signature: str, items: set[CargoResultItemLint]
+    ):
+        with self.in_flight_lock:
+            current = self.deferred_items.get(group_signature, set())
+            self.deferred_items[group_signature] = current | items
 
     def increment_metric(self, metric_name: str):
         with self.metrics_lock:

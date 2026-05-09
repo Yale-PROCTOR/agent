@@ -52,28 +52,42 @@ class QueueManager:
         with self.condition:
             self.condition.notify_all()
 
+    def _try_get_any(self) -> Task | None:
+        try:
+            return self.agent_queue.get_nowait()
+        except Empty:
+            pass
+        try:
+            return self.mappl_queue.get_nowait()
+        except Empty:
+            pass
+        return None
+
     def get(self) -> Task | None:
         with self.condition:
             while not self.is_shutdown:
-                # 1. Try agent queue
-                try:
-                    return self.agent_queue.get_nowait()
-                except Empty:
-                    pass
+                task = self._try_get_any()
+                if task:
+                    return task
 
-                # 2. Try mappl queue
-                try:
-                    return self.mappl_queue.get_nowait()
-                except Empty:
-                    pass
-
-                # 3. Both empty, increment idle_workers
+                # Both empty, increment idle_workers
                 self.idle_workers_count += 1
                 try:
                     if self.idle_workers_count >= self.workers:
-                        self.is_shutdown = True
-                        self.condition.notify_all()
-                        return None
+                        # Last worker idling: wait briefly for transit tasks
+                        # or final notifications.
+                        if not self.condition.wait(timeout=0.5):
+                            # Grace period expired. Final check.
+                            task = self._try_get_any()
+                            if task:
+                                return task
+
+                            # Truly nothing left. Shut down.
+                            self.is_shutdown = True
+                            self.condition.notify_all()
+                            return None
+                        # Condition was notified during grace period
+                        continue
 
                     self.condition.wait(timeout=1.0)
                 finally:

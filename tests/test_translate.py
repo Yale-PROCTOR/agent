@@ -394,15 +394,8 @@ def test_process_single_task_drops_if_generation_bumps_during_processing(
         with patch.object(t, "_dispatch_task", side_effect=mock_dispatch):
             t._process_single_task(0, task)
 
-        # Task should be requeued with gen 1 (bumped)
-        requeued = t.queue_manager.get()
-        assert requeued is not None
-        assert requeued.generation == 1
-
-        # Next worker picks it up and does NOT drop it
-        outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
-        with patch.object(t, "_dispatch_task", return_value=outcome):
-            t._process_single_task(1, requeued)
+        # Task should NOT be requeued (it's stale now, and the optimization drops it)
+        assert t.queue_manager.agent_queue.empty()
 
         metrics = t.tracker.get_metrics_dict()
         assert metrics.get("stale_dropped", 0) == 0
@@ -659,8 +652,82 @@ def test_process_single_task_requeues_on_new_gen_collision(tmp_path: Path):
         # 3. Attempt to process task_new (same sig, current gen)
         t._process_single_task(0, task_new)
 
-        # 4. Verify task_new was re-queued
+        # 4. Verify task_new items were buffered instead of immediately re-queued
+        assert t.queue_manager.agent_queue.empty()
+        assert sig in t.tracker.deferred_items
+        assert item in t.tracker.deferred_items[sig]
+
+        # 5. Simulate the first worker finishing and releasing the lock
+        # This should trigger the re-enqueue of buffered items
+        outcome = TaskOutcome(proc_id="p", branch="b", success=True, reason="success")
+        task_old = Task(
+            mode="agent",
+            items=set(),
+            filter_keys=["k"],
+            group_signature=sig,
+            generation=1,
+        )
+        # We need to manually release and handle as _process_single_task would,
+        # or mock try_acquire to succeed for this finishing task.
+        with (
+            patch.object(t.tracker, "try_acquire_in_flight", return_value="acquired"),
+            patch.object(t, "_dispatch_task", return_value=outcome),
+            patch.object(t, "_refresh_main_state", return_value={}),
+        ):
+            t._process_single_task(1, task_old)
+
+        # 6. Now verify the deferred task was enqueued
         requeued = t.queue_manager.get()
-        assert requeued is not None, "Task should have been re-queued"
-        assert requeued.generation == 1
+        assert requeued is not None, "Task should have been enqueued"
         assert requeued.group_signature == sig
+        assert item in requeued.items
+
+
+def test_process_single_task_collision_does_not_release_lock(tmp_path: Path):
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        item = make_item()
+        sig = "collision-sig"
+        task_new = Task(
+            mode="agent",
+            items={item},
+            filter_keys=["k"],
+            group_signature=sig,
+            generation=1,
+        )
+
+        # 1. Simulate task being in-flight for Gen 0
+        t.tracker.try_acquire_in_flight(sig, generation=0)
+
+        # 2. Attempt to process task_new (collides)
+        t._process_single_task(0, task_new)
+
+        # 3. Verify lock is STILL HELD for Gen 0
+        status = t.tracker.try_acquire_in_flight(sig, generation=1)
+        assert status == "collision_new_gen"
+
+
+def test_process_single_task_drops_redundant_fail_requeue(tmp_path: Path):
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        item = make_item()
+        task = Task(
+            mode="agent",
+            items={item},
+            filter_keys=["k"],
+            group_signature="sig",
+            generation=0,
+        )
+
+        # 1. Simulate generation advance while worker is processing
+        def mock_dispatch(task, baseline):
+            t.tracker.increment_generation()  # Move to gen 1
+            return TaskOutcome(
+                proc_id="p", branch="b", success=False, reason="task_failed"
+            )
+
+        with patch.object(t, "_dispatch_task", side_effect=mock_dispatch):
+            t._process_single_task(0, task)
+
+        # 2. Verify task was NOT re-queued (because it's now stale)
+        assert t.queue_manager.agent_queue.empty()
