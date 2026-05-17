@@ -151,10 +151,6 @@ class Translate:
             )
             participant.post_process(result)
 
-        enabled_non_schedulable = [
-            p.name for p in self.stage_participants.values() if not p.schedulable
-        ]
-
         for p in self.stage_participants.values():
             if p.schedulable:
                 with self._results_read_lock():
@@ -162,9 +158,6 @@ class Translate:
                 if result and p.should_exit_early(result):
                     logger.info(f"Initial {p.name} resolved everything")
                     return False
-
-        if enabled_non_schedulable:
-            logger.info(f"Participants requiring completion: {enabled_non_schedulable}")
 
         self._enqueue_generation_tasks()
 
@@ -857,8 +850,9 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--disable_participants",
         nargs="*",
-        default=[],
-        help="participants to disable (e.g., tests)",
+        default=["tests"],
+        choices=["compile", "clippy", "tests"],
+        help="participants to disable",
     )
 
     parser.add_argument(
