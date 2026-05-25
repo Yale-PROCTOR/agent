@@ -19,7 +19,7 @@ from openhands.sdk import (
 from openhands.sdk.tool import ToolExecutor
 from pydantic import ConfigDict, Field
 
-from agent.representation import TestsResult, TestsResultItem
+from agent.representation import ImmutableTestsResult, TestsResultItem
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -33,7 +33,8 @@ class Tests:
 
     def _parse_xml(self, xml_path: Path, test_vectors_path: Path) -> TestsResultItem:
         if not xml_path.exists():
-            raise FileNotFoundError(xml_path)
+            logger.warning(f"File not found: {xml_path}")
+            return TestsResultItem()
 
         with xml_path.open("rt") as fp:
             xmlsoup = BeautifulSoup(fp, "xml")
@@ -88,7 +89,7 @@ class Tests:
         self,
         timeout: float | None = None,
         cwd: Path | None = None,
-    ) -> tuple[TestsResult, str]:
+    ) -> tuple[ImmutableTestsResult, str]:
         timeout = timeout or self.timeout
 
         script = "run_tests"
@@ -97,7 +98,7 @@ class Tests:
         if script_path is None:
             msg = f"Internal error: Script not found in PATH: {script}"
             logger.error(msg)
-            return TestsResult(res_data=TestsResultItem()), msg
+            return ImmutableTestsResult(res_data=TestsResultItem()), msg
 
         cwd_path = cwd if cwd else Path.cwd()
         test_vectors_path = cwd_path / "../test_vectors"
@@ -130,7 +131,7 @@ class Tests:
         finally:
             res_xml_path.unlink(missing_ok=True)
 
-        return TestsResult(res_data=res_item), error
+        return ImmutableTestsResult(res_data=res_item), error
 
 
 _RUN_TESTS_DESCRIPTION = """\
@@ -165,9 +166,9 @@ class RunTestsObservation(Observation):
         extra="forbid", frozen=True, arbitrary_types_allowed=True
     )
 
-    result: TestsResult = Field(
+    result: ImmutableTestsResult = Field(
         description="class containing the tests statistics",
-        default_factory=lambda: TestsResult(res_data=TestsResultItem()),
+        default_factory=lambda: ImmutableTestsResult(res_data=TestsResultItem()),
     )
     error: str = Field(
         description="optional error messages during test execution",

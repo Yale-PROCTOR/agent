@@ -246,7 +246,7 @@ class TestsResultItem(BaseModel):
     incorrect_testcases: list[dict] | None = None
 
 
-class TestsResult(ToolResult):
+class TestsResultBase(ToolResult):
     __test__ = False
     res_data: TestsResultItem = Field(default=TestsResultItem())
 
@@ -255,7 +255,7 @@ class TestsResult(ToolResult):
         exp_error_count = 0
 
         if initial_result:
-            assert isinstance(initial_result, TestsResult)
+            assert isinstance(initial_result, TestsResultBase)
             initial_res_data = initial_result.res_data
             assert isinstance(initial_res_data, TestsResultItem)
 
@@ -271,7 +271,7 @@ class TestsResult(ToolResult):
     def filter(
         self,
         *_,
-    ) -> TestsResult:
+    ) -> TestsResultBase:
         return self
 
     def format_raw(self) -> str:
@@ -279,3 +279,42 @@ class TestsResult(ToolResult):
 
     def format_readable(self, format: FORMAT = "base") -> str:
         return self.format_raw()
+
+
+class ImmutableTestsResult(TestsResultBase):
+    def is_successful(self, initial_result: ToolResult | None = None) -> bool:
+        if not super().is_successful(initial_result):
+            return False
+
+        if initial_result:
+            assert isinstance(initial_result, ImmutableTestsResult)
+            # Immutable test suite: test count must not change
+            if self.res_data.tests != initial_result.res_data.tests:
+                logger.warning(
+                    "unsuccessful: test count changed from %d to %d",
+                    initial_result.res_data.tests,
+                    self.res_data.tests,
+                )
+                return False
+
+        return True
+
+
+class MutableTestsResult(TestsResultBase):
+    def is_successful(self, initial_result: ToolResult | None = None) -> bool:
+        # Base check for errors
+        if not super().is_successful(initial_result):
+            return False
+
+        if initial_result:
+            assert isinstance(initial_result, MutableTestsResult)
+            # Agent-generated test suite: test count must not decrease
+            if self.res_data.tests < initial_result.res_data.tests:
+                logger.warning(
+                    "unsuccessful: test count decreased from %d to %d",
+                    initial_result.res_data.tests,
+                    self.res_data.tests,
+                )
+                return False
+
+        return True
