@@ -6,6 +6,7 @@ from typing import ClassVar, Literal, cast
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict
 
+from agent.cando_tests import CANDO_TESTS_TOOLS, CandoTests
 from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.compile import COMPILE_TOOLS, Compile
 from agent.representation import CargoResult, ToolResult
@@ -151,6 +152,29 @@ def create_tests_participant(
     )
 
 
+def create_cando_tests_participant(
+    timeout: float,
+) -> StageParticipant:
+    def tool_spec_fn(_filter_keys: list[str]) -> dict:
+        return {"timeout": timeout}
+
+    tests = CandoTests(timeout)
+    return StageParticipant(
+        name="cando_tests",
+        schedulable=False,
+        enqueue_modes=(),
+        result_key="tests_success",
+        result_type="tests",
+        tool_name=CANDO_TESTS_TOOLS,
+        tool_spec_fn=tool_spec_fn,
+        setup_fn=lambda: tests.run_tests(),
+        refresh_fn=lambda _: tests.run_tests(),
+        check_fn=lambda _: tests.run_tests(),
+        post_process_fn=None,
+        exit_early_fn=None,
+    )
+
+
 def init_stage_participants(
     release: bool,
     lint_to_group_dct: dict,
@@ -169,6 +193,9 @@ def init_stage_participants(
             timeout=tool_timeout,
         ),
         "tests": create_tests_participant(
+            timeout=tool_timeout,
+        ),
+        "cando_tests": create_cando_tests_participant(
             timeout=tool_timeout,
         ),
     }

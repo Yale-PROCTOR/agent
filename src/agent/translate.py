@@ -851,7 +851,7 @@ def get_parser() -> ArgumentParser:
         "--disable_participants",
         nargs="*",
         default=["tests"],
-        choices=["compile", "clippy", "tests"],
+        choices=["compile", "clippy", "tests", "cando_tests"],
         help="participants to disable",
     )
 

@@ -11,6 +11,7 @@ from openhands.sdk import (
 )
 from openhands.sdk.event import Event
 
+from agent.cando_tests import CANDO_TESTS_TOOLS
 from agent.clippy import CLIPPY_TOOLS
 from agent.compile import COMPILE_TOOLS
 from agent.editor import EDITOR_TOOLS
@@ -86,6 +87,7 @@ class BaseAgent:
     available_tool_names: list[str] = [
         COMPILE_TOOLS,
         CLIPPY_TOOLS,
+        CANDO_TESTS_TOOLS,
         TESTS_TOOLS,
         GIT_TOOLS,
         EDITOR_TOOLS,
