@@ -5,7 +5,7 @@
 name = "cando2"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.94.1"
+rust-version = "1.85.0"
 
 [lints.rust]
 unexpected_cfgs = "allow"
@@ -34,3 +34,4 @@ wait-timeout = "0.2.1"
 tempfile = "3.27.0"
 approx = "0.5.1"
 num-traits = "0.2.19"
+toml = "0.8"

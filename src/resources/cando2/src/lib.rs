@@ -77,6 +77,7 @@ pub use {
         sync::{LazyLock, OnceLock},
     },
     test_vector::TestVector,
+    toml,
 };
 
 // These are defined like so because we can't change SYMBOL or LIBRARY to OnceLocks
@@ -240,13 +241,28 @@ macro_rules! harness {
         /// Default name of the candidate/library. The name of the test_root_dir that the
         /// `harness!` macro is in
         static CANDIDATE_NAME: LazyLock<String> = LazyLock::new(|| {
-            let path = CONTEXT.test_root_dir.clone();
+            let root = CONTEXT.test_root_dir.clone();
 
-            path.file_name()
+            // Try reading Cargo.toml using the 'toml' crate
+            if let Ok(content) = std::fs::read_to_string(root.join("Cargo.toml")) {
+                if let Ok(value) = content.parse::<$crate::toml::Value>() {
+                    // [lib] name takes precedence
+                    if let Some(name) = value.get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()) {
+                        return name.replace('-', "_");
+                    }
+                    // Fallback to [package] name
+                    if let Some(name) = value.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) {
+                        return name.replace('-', "_");
+                    }
+                }
+            }
+
+            root.file_name()
                 .unwrap_or_else(|| CandoError::str_to_err("Couldn't get filename from `test_root_dir`").exit())
                 .to_os_string()
                 .into_string()
                 .unwrap_or_else(|_| CandoError::str_to_err("Couldn't convert OsStr for filename to String").exit())
+                .replace('-', "_")
         });
 
         /// Default name of the symbol/function to run. Defaults to `CANDIDATE_NAME` without the

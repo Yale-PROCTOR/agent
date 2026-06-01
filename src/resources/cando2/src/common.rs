@@ -21,7 +21,7 @@ impl HarnessContext {
     pub fn discover(test_root_dir: Option<PathBuf>) -> Result<Self, CatastrophicError> {
         let test_root_dir = Self::test_root_dir(test_root_dir)?;
         let test_case_dir = test_root_dir.join("test_case");
-        let test_vector_dir = test_root_dir.join("test_vectors");
+        let test_vector_dir = test_root_dir.join("tests").join("test_vectors");
 
         Ok(Self {
             test_root_dir,
@@ -69,7 +69,6 @@ impl HarnessContext {
     pub fn get_build_dir(&self, run_rust: bool) -> PathBuf {
         if run_rust {
             self.test_root_dir
-                .join("translated_rust")
                 .join("target")
                 .join("release")
         } else {
