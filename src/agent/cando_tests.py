@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+import tomlkit
 from openhands.sdk import (
     Action,
     Observation,
@@ -38,6 +40,7 @@ class CandoTests:
     def __init__(self, timeout: float, global_toolchain: str | None = None):
         self.timeout = timeout
         self.global_toolchain = global_toolchain
+        self._setup_completed: set[Path] = set()
 
     @staticmethod
     def get_local_cando2_path() -> Path:
@@ -76,22 +79,29 @@ class CandoTests:
             return ImmutableTestsResult(res_data=TestsResultItem()), str(e)
 
     def _setup_project_for_testing(self, cwd_path: Path) -> tuple[Path | None, Path]:
+        tests_dir = cwd_path / "tests"
+        runner_dir = tests_dir / "runner"
+        test_vectors_dir = tests_dir / "test_vectors"
+
+        if cwd_path in self._setup_completed:
+            return (
+                runner_dir if runner_dir and runner_dir.exists() else None,
+                test_vectors_dir,
+            )
+
         logger.debug(f"Setting up project in {cwd_path}")
         local_cando2 = self.get_local_cando2_path()
         if not local_cando2.exists():
             raise RuntimeError(f"Local cando2 not found at {local_cando2}.")
 
-        tests_dir = cwd_path / "tests"
         tests_dir.mkdir(exist_ok=True)
-
-        runner_dir = tests_dir / "runner"
-        test_vectors_dir = tests_dir / "test_vectors"
 
         self._sync_test_resources(cwd_path, runner_dir, test_vectors_dir)
 
         if runner_dir and runner_dir.exists():
-            self._patch_runner_dependencies(runner_dir, local_cando2)
+            self._patch_runner_dependencies(runner_dir, local_cando2, cwd_path)
 
+        self._setup_completed.add(cwd_path)
         return (
             runner_dir if runner_dir and runner_dir.exists() else None,
             test_vectors_dir,
@@ -112,32 +122,45 @@ class CandoTests:
                     f"Cannot find test_vectors directory in {cwd_path.parent}"
                 )
 
-    def _patch_runner_dependencies(self, runner_dir: Path, local_cando2: Path):
+    def _patch_runner_dependencies(
+        self, runner_dir: Path, local_cando2: Path, cwd_path: Path
+    ):
         for cargo_toml in runner_dir.rglob("Cargo.toml"):
-            content = cargo_toml.read_text()
-            if "[workspace]" not in content:
-                content = "[workspace]\n" + content
+            original_content = cargo_toml.read_text(encoding="utf-8")
+            doc = tomlkit.parse(original_content)
+            changed = False
 
-            new_content = re.sub(
-                r'cando2\s*=\s*\{\s*path\s*=\s*"[^"]+"\s*\}',
-                f'cando2 = {{ path = "{local_cando2.resolve()}" }}',
-                content,
-            )
-            if new_content != content:
-                cargo_toml.write_text(new_content)
-            elif "[workspace]\n" in content:
-                cargo_toml.write_text(content)
+            if "workspace" not in doc:
+                doc["workspace"] = tomlkit.table()
+                changed = True
 
-    def _determine_project_type(self, cwd_path: Path) -> bool:
-        """Returns True if the project is a library, False otherwise."""
-        cargo_toml_path = cwd_path / "Cargo.toml"
-        if cargo_toml_path.exists():
-            content = cargo_toml_path.read_text()
-            if "[lib]" in content:
-                return True
-            if "[[bin]]" in content:
-                return False
-        return (cwd_path / "src" / "lib.rs").exists() or (cwd_path / "lib.rs").exists()
+            # Ensure package name is unique to the worker directory
+            # to avoid overwrite races in shared CARGO_TARGET_DIR.
+            if "package" in doc and "name" in doc["package"]:
+                pkg_name = str(doc["package"]["name"])
+                hash_suffix = hashlib.md5(cwd_path.as_posix().encode()).hexdigest()[:8]
+                expected_suffix = f"_hash_{hash_suffix}"
+
+                if not pkg_name.endswith(expected_suffix):
+                    new_name = (
+                        re.sub(r"_hash_[a-f0-9]{8}$", "", pkg_name) + expected_suffix
+                    )
+                    if new_name != pkg_name:
+                        doc["package"]["name"] = new_name
+                        changed = True
+
+            expected_path = str(local_cando2.resolve())
+            for section in ["dependencies", "dev-dependencies"]:
+                if section in doc and "cando2" in doc[section]:
+                    dep = doc[section]["cando2"]
+                    if isinstance(dep, dict) and dep.get("path") != expected_path:
+                        dep["path"] = expected_path
+                        changed = True
+
+            if changed:
+                new_content = tomlkit.dumps(doc)
+                if new_content != original_content:
+                    cargo_toml.write_text(new_content, encoding="utf-8")
 
     def _build_project(self, cwd_path: Path, timeout: float):
         """Compiles the translated Rust project using its own toolchain."""
@@ -163,8 +186,11 @@ class CandoTests:
             if deps_dir.exists():
                 for so_file in deps_dir.glob("*.so"):
                     dest = release_dir / so_file.name
-                    if not dest.exists():
-                        shutil.copy(so_file, dest)
+                    if (
+                        not dest.exists()
+                        or so_file.stat().st_mtime > dest.stat().st_mtime
+                    ):
+                        shutil.copy2(so_file, dest)
 
     def _build_runner(self, runner_dir: Path | None, timeout: float) -> Path:
         if runner_dir and (runner_dir / "Cargo.toml").exists():
@@ -177,6 +203,11 @@ class CandoTests:
         if self.global_toolchain:
             env["RUSTUP_TOOLCHAIN"] = self.global_toolchain
             logger.debug(f"Overriding runner toolchain to {self.global_toolchain}")
+
+        # Use a shared target directory for all runners to cache cando2 dependencies.
+        shared_target = self.get_local_cando2_path().resolve() / "target"
+        env["CARGO_TARGET_DIR"] = str(shared_target)
+
         return env
 
     def _build_custom_runner(self, runner_dir: Path, timeout: float) -> Path:
@@ -192,17 +223,23 @@ class CandoTests:
                 timeout=timeout,
                 env=self._get_runner_env(),
             )
-            release_bin_dir = runner_dir / "target" / "release"
-            binaries = [
-                f
-                for f in release_bin_dir.glob("*")
-                if f.is_file()
-                and os.access(f, os.X_OK)
-                and not f.name.endswith((".so", ".d", ".rlib", ".rmeta", ".pdb"))
-            ]
-            if not binaries:
-                raise FileNotFoundError("No runner binary found after build")
-            return next((b for b in binaries if "cando" in b.name), binaries[0])
+
+            # Locate the binary in the shared target directory.
+            cargo_toml = runner_dir / "Cargo.toml"
+            doc = tomlkit.parse(cargo_toml.read_text(encoding="utf-8"))
+            runner_name = str(doc["package"]["name"])
+
+            shared_target = self.get_local_cando2_path().resolve() / "target"
+            release_bin_dir = shared_target / "release"
+            release_bin = release_bin_dir / runner_name
+
+            if not release_bin.exists():
+                raise FileNotFoundError(
+                    f"Runner binary {release_bin} not found after build"
+                )
+
+            return release_bin
+
         except subprocess.CalledProcessError as e:
             raise RuntimeError(f"Runner build failed:\n{e.stderr}") from e
 
