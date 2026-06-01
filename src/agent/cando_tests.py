@@ -22,7 +22,7 @@ from openhands.sdk.tool import ToolExecutor
 from pydantic import ConfigDict, Field
 
 from agent.representation import ImmutableTestsResult, TestsResultItem
-from agent.utils import getLogger
+from agent.utils import getLogger, setLevel, setLevelOH
 
 logger = getLogger(__name__)
 
@@ -54,17 +54,20 @@ class CandoTests:
         timeout = timeout or self.timeout
         cwd_path = (cwd if cwd else Path.cwd()).resolve()
 
-        logger.info(f"Preparing tests for {cwd_path}")
         try:
             runner_dir, test_vectors_dir = self._setup_project_for_testing(cwd_path)
-            is_library = self._determine_project_type(cwd_path)
-            rust_type = "lib" if is_library else "bin"
 
             self._build_project(cwd_path, timeout)
             runner_exe = self._build_runner(runner_dir, timeout)
 
+            # A custom runner implies a library test harness.
+            # Otherwise, we use the global bin runner for binary tests.
+            is_lib_test = (
+                runner_dir is not None and (runner_dir / "Cargo.toml").exists()
+            )
+
             res_item = self._execute_vectors(
-                cwd_path, runner_exe, test_vectors_dir, rust_type, timeout
+                cwd_path, runner_exe, test_vectors_dir, is_lib_test, timeout
             )
             return ImmutableTestsResult(res_data=res_item), ""
 
@@ -73,11 +76,10 @@ class CandoTests:
             return ImmutableTestsResult(res_data=TestsResultItem()), str(e)
 
     def _setup_project_for_testing(self, cwd_path: Path) -> tuple[Path | None, Path]:
+        logger.debug(f"Setting up project in {cwd_path}")
         local_cando2 = self.get_local_cando2_path()
         if not local_cando2.exists():
-            raise RuntimeError(
-                f"Local cando2 not found at {local_cando2}. Run offline setup first."
-            )
+            raise RuntimeError(f"Local cando2 not found at {local_cando2}.")
 
         tests_dir = cwd_path / "tests"
         tests_dir.mkdir(exist_ok=True)
@@ -131,15 +133,15 @@ class CandoTests:
         cargo_toml_path = cwd_path / "Cargo.toml"
         if cargo_toml_path.exists():
             content = cargo_toml_path.read_text()
-            if "[[bin]]" in content:
-                return False
             if "[lib]" in content:
                 return True
+            if "[[bin]]" in content:
+                return False
         return (cwd_path / "src" / "lib.rs").exists() or (cwd_path / "lib.rs").exists()
 
     def _build_project(self, cwd_path: Path, timeout: float):
         """Compiles the translated Rust project using its own toolchain."""
-        logger.info(f"Building project in {cwd_path}")
+        logger.debug(f"Building project in {cwd_path}")
         try:
             subprocess.run(
                 ["cargo", "build", "--release"],
@@ -227,7 +229,7 @@ class CandoTests:
         cwd_path: Path,
         runner_exe: Path,
         test_vectors_dir: Path,
-        rust_type: str,
+        is_library: bool,
         timeout: float,
     ) -> TestsResultItem:
         """Runs all test vectors and aggregates outcomes."""
@@ -244,7 +246,13 @@ class CandoTests:
         for vector in test_vectors:
             vector_name = vector.name if vector.is_dir() else vector.stem
             res = self._run_single_vector(
-                cwd_path, runner_exe, vector, rust_type, res_json_path, run_dir, timeout
+                cwd_path,
+                runner_exe,
+                vector,
+                is_library,
+                res_json_path,
+                run_dir,
+                timeout,
             )
 
             if res.error:
@@ -280,7 +288,7 @@ class CandoTests:
         cwd_path: Path,
         runner_exe: Path,
         vector: Path,
-        rust_type: str,
+        is_library: bool,
         res_json_path: Path,
         run_dir: Path,
         timeout: float,
@@ -301,8 +309,12 @@ class CandoTests:
             "-v",
             str(vector.resolve()),
             "--rust",
-            rust_type,
         ]
+
+        if is_library:
+            cmd.append("lib")
+        else:
+            cmd.append("bin")
 
         env = os.environ.copy()
         env["DEFAULT_RUN_DIR"] = str(vector_run_dir.resolve())
@@ -443,7 +455,7 @@ CANDO_TESTS_TOOLS = "cando_tests_tools"
 register_tool(CANDO_TESTS_TOOLS, _make_cando_tests_tools)
 
 
-def main():
+def get_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("project_dir", type=str)
     parser.add_argument(
@@ -457,7 +469,20 @@ def main():
         default="nightly-2025-06-23",
         help="Toolchain to use for building the harness runner",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="enable debug logging",
+    )
+    return parser
+
+
+def main():
+    args = get_parser().parse_args()
+
+    setLevelOH("WARNING")
+    if args.debug:
+        setLevel(logger, "DEBUG")
 
     project_dir = Path(args.project_dir).resolve()
     os.chdir(project_dir)
