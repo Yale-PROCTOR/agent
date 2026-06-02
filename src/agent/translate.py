@@ -814,7 +814,7 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--tool_timeout",
         type=float,
-        default=100.0,
+        default=300.0,
         help="specify the timeout (sec) of compile, clippy, tests tools",
     )
 
