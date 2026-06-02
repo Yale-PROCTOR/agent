@@ -4,6 +4,9 @@ import re
 from os import chdir
 from pathlib import Path
 
+import pytest
+from git.exc import GitCommandError
+
 from agent.git_ops import (
     _DEFAULT_ENABLED,
     Git,
@@ -123,12 +126,8 @@ def test_Git_rebase_continue_detached(tmpdir):
     git_wrapper.git_commit("Feature Commit")
 
     # 4. Attempt rebase main onto feature -> Conflict
-    import contextlib
-
-    import git.exc
-
-    with contextlib.suppress(git.exc.GitCommandError):
-        git_wrapper.repo.git.rebase("main")
+    with pytest.raises(GitCommandError):
+        git_wrapper.repo.git.rebase(git_wrapper.main_branch)
 
     assert git_wrapper.repo.head.is_detached
     assert "<<<<<<< HEAD" in tmp.read_text()
@@ -166,12 +165,8 @@ def test_Git_get_unmerged_files(tmpdir):
     git_wrapper.git_commit("Feature Commit")
 
     # Rebase main onto feature -> Conflict in tmp1
-    import contextlib
-
-    import git.exc
-
-    with contextlib.suppress(git.exc.GitCommandError):
-        git_wrapper.repo.git.rebase("main")
+    with pytest.raises(GitCommandError):
+        git_wrapper.repo.git.rebase(git_wrapper.main_branch)
 
     unmerged = git_wrapper.git_get_unmerged_files()
     assert unmerged == ["tmp_1"]
@@ -564,11 +559,7 @@ def test_Git_rebase_branch_onto_main_detached(tmpdir):
 
     # Calling git_rebase_branch_onto_main should not raise TypeError
     # It might fail with GitCommandError because main_branch is "", but not TypeError
-    import contextlib
-
-    import git.exc
-
-    with contextlib.suppress(git.exc.GitCommandError, ValueError):
+    with pytest.raises((GitCommandError, ValueError)):
         git_detached.git_rebase_branch_onto_main(branch)
 
 
@@ -596,9 +587,5 @@ def test_Git_merge_branch_to_main_ff_detached(tmpdir):
     git_detached = Git(Path(tmpdir))
 
     # Calling git_merge_branch_to_main_ff should not raise TypeError
-    import contextlib
-
-    import git.exc
-
-    with contextlib.suppress(git.exc.GitCommandError, ValueError):
+    with pytest.raises((GitCommandError, ValueError)):
         git_detached.git_merge_branch_to_main_ff(branch)
