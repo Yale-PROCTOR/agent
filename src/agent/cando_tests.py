@@ -80,7 +80,9 @@ class CandoTests:
 
     def _setup_project_for_testing(self, cwd_path: Path) -> tuple[Path | None, Path]:
         tests_dir = cwd_path / "tests"
-        runner_dir = tests_dir / "runner"
+        # We build the runner in a temporary directory inside target/ to avoid
+        # modifying files in the source tree (like Cargo.toml and Cargo.lock).
+        runner_dir = cwd_path / "target" / "cando_runner"
         test_vectors_dir = tests_dir / "test_vectors"
 
         if cwd_path in self._setup_completed:
@@ -95,6 +97,7 @@ class CandoTests:
             raise RuntimeError(f"Local cando2 not found at {local_cando2}.")
 
         tests_dir.mkdir(exist_ok=True)
+        (cwd_path / "target").mkdir(exist_ok=True)
 
         self._sync_test_resources(cwd_path, runner_dir, test_vectors_dir)
 
@@ -108,7 +111,15 @@ class CandoTests:
         )
 
     def _sync_test_resources(self, cwd_path: Path, runner_dir: Path, vectors_dir: Path):
-        if not runner_dir.exists():
+        # Always use a fresh copy of the runner in target/ to avoid modifying
+        # source tree files.
+        if runner_dir.exists():
+            shutil.rmtree(runner_dir)
+
+        local_runner = cwd_path / "tests" / "runner"
+        if local_runner.exists():
+            shutil.copytree(local_runner, runner_dir)
+        else:
             parent_runner = cwd_path.parent / "runner"
             if parent_runner.exists():
                 shutil.copytree(parent_runner, runner_dir)
