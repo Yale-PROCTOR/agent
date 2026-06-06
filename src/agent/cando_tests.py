@@ -57,17 +57,24 @@ class CandoTests:
         timeout = timeout or self.timeout
         cwd_path = (cwd if cwd else Path.cwd()).resolve()
 
+        if not (cwd_path / "Cargo.toml").exists():
+            msg = f"Cargo.toml not found in {cwd_path}"
+            logger.error(msg)
+            return ImmutableTestsResult(res_data=TestsResultItem()), msg
+
         try:
             runner_dir, test_vectors_dir = self._setup_project_for_testing(cwd_path)
 
             self._build_project(cwd_path, timeout)
-            runner_exe = self._build_runner(runner_dir, timeout)
 
             # A custom runner implies a library test harness.
-            # Otherwise, we use the global bin runner for binary tests.
             is_lib_test = (
                 runner_dir is not None and (runner_dir / "Cargo.toml").exists()
             )
+
+            runner_exe = None
+            if is_lib_test:
+                runner_exe = self._build_runner(runner_dir, timeout)
 
             res_item = self._execute_vectors(
                 cwd_path, runner_exe, test_vectors_dir, is_lib_test, timeout
@@ -203,11 +210,11 @@ class CandoTests:
                     ):
                         shutil.copy2(so_file, dest)
 
-    def _build_runner(self, runner_dir: Path | None, timeout: float) -> Path:
+    def _build_runner(self, runner_dir: Path | None, timeout: float) -> Path | None:
         if runner_dir and (runner_dir / "Cargo.toml").exists():
             return self._build_custom_runner(runner_dir, timeout)
 
-        return self._build_global_bin_runner(timeout)
+        return None
 
     def _get_runner_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -254,28 +261,10 @@ class CandoTests:
         except subprocess.CalledProcessError as e:
             raise RuntimeError(f"Runner build failed:\n{e.stderr}") from e
 
-    def _build_global_bin_runner(self, timeout: float) -> Path:
-        """Compiles the shared cando_binrunner for binary projects."""
-        logger.info("Using global cando_binrunner")
-        local_cando2 = self.get_local_cando2_path()
-        try:
-            subprocess.run(
-                ["cargo", "build", "--release", "--bin", "cando_binrunner"],
-                cwd=local_cando2,
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env=self._get_runner_env(),
-            )
-            return local_cando2 / "target" / "release" / "cando_binrunner"
-        except subprocess.CalledProcessError as e:
-            raise RuntimeError(f"Global runner build failed:\n{e.stderr}") from e
-
     def _execute_vectors(
         self,
         cwd_path: Path,
-        runner_exe: Path,
+        runner_exe: Path | None,
         test_vectors_dir: Path,
         is_library: bool,
         timeout: float,
@@ -334,7 +323,7 @@ class CandoTests:
     def _run_single_vector(
         self,
         cwd_path: Path,
-        runner_exe: Path,
+        runner_exe: Path | None,
         vector: Path,
         is_library: bool,
         res_json_path: Path,
@@ -346,71 +335,118 @@ class CandoTests:
         vector_run_dir = run_dir / vector_name
         vector_run_dir.mkdir(parents=True, exist_ok=True)
 
-        cmd = [
-            str(runner_exe.resolve()),
-            "--log-level",
-            "none",
-            "--test-root-dir",
-            str(cwd_path),
-            "--output",
-            str(res_json_path.resolve()),
-            "-v",
-            str(vector.resolve()),
-            "--rust",
-        ]
-
         if is_library:
-            cmd.append("lib")
-        else:
-            cmd.append("bin")
+            if not runner_exe:
+                return VectorExecutionResult(None, None, "Runner executable not found")
 
-        env = os.environ.copy()
-        env["DEFAULT_RUN_DIR"] = str(vector_run_dir.resolve())
+            cmd = [
+                str(runner_exe.resolve()),
+                "lib",
+                "-c",
+                vector.name,
+            ]
 
-        try:
-            res_proc = subprocess.run(
-                cmd,
-                cwd=vector_run_dir,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env=env,
-            )
+            env = os.environ.copy()
+            env["RUST_ARTIFACTS"] = "1"  # Tell old cando2 to look in target/release
+            env["CANDO_CANDIDATE_DIR"] = str(cwd_path.resolve())
+            env["CANDO_TEST_CASE_DIR"] = str(vector.parent.resolve())
 
-            if not res_json_path.exists():
-                return VectorExecutionResult(
-                    None,
-                    None,
-                    f"No JSON output.\n"
-                    f"stdout: {res_proc.stdout}\n"
-                    f"stderr: {res_proc.stderr}",
+            try:
+                res_proc = subprocess.run(
+                    cmd,
+                    cwd=cwd_path,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    env=env,
                 )
 
-            with res_json_path.open() as f:
-                res_json = json.load(f)
-            res_json_path.unlink()
+                # Old cando2 output format: "vector_name: true" or "vector_name: false"
+                stdout = res_proc.stdout
+                marker = f"{vector.name}: true"
+                if marker in stdout:
+                    return VectorExecutionResult("Pass", None, None)
 
-            if not res_json:
-                return VectorExecutionResult(None, None, "Empty JSON output")
+                return VectorExecutionResult(
+                    "Fail",
+                    f"Test failed.\nstdout: {stdout}\nstderr: {res_proc.stderr}",
+                    None,
+                )
 
-            key = list(res_json.keys())[0]
-            data = res_json[key]
-            output = data.get("output", {}) or {}
-            message = (
-                data.get("diff")
-                or output.get("stderr")
-                or output.get("stdout")
-                or "Test failed"
-            )
+            except subprocess.TimeoutExpired:
+                return VectorExecutionResult(None, None, "Timeout")
+            except Exception as e:
+                return VectorExecutionResult(None, None, str(e))
+        else:
+            # Binary project: run driver directly
+            driver_exe = cwd_path / "target" / "release" / "driver"
+            if not driver_exe.exists():
+                return VectorExecutionResult(
+                    None, None, f"Driver binary not found at {driver_exe}"
+                )
 
-            return VectorExecutionResult(data.get("result"), message, None)
+            with vector.open() as f:
+                spec = json.load(f)
 
-        except subprocess.TimeoutExpired:
-            return VectorExecutionResult(None, None, "Timeout")
+            if "has_ub" in spec:
+                return VectorExecutionResult("Skip", f"Has UB: {spec['has_ub']}", None)
 
-        except Exception as e:
-            return VectorExecutionResult(None, None, str(e))
+            cmd = [str(driver_exe.resolve())] + spec.get("argv", [])
+            stdin = spec.get("stdin")
+
+            try:
+                res_proc = subprocess.run(
+                    cmd,
+                    cwd=cwd_path,
+                    input=stdin,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+
+                expected_rc = spec.get("rc", 0)
+                if res_proc.returncode != expected_rc:
+                    return VectorExecutionResult(
+                        "Fail",
+                        f"Return code mismatch: expected {expected_rc}, "
+                        f"got {res_proc.returncode}",
+                        None,
+                    )
+
+                def check_output(actual, expected_spec):
+                    if not expected_spec:
+                        return True, None
+                    pattern = expected_spec.get("pattern", "")
+                    is_regex = expected_spec.get("is_regex", False)
+                    if is_regex:
+                        if not re.search(pattern, actual):
+                            return (
+                                False,
+                                f"Regex mismatch: '{pattern}' not in '{actual}'",
+                            )
+                    elif actual != pattern:
+                        return (
+                            False,
+                            f"Output mismatch: expected '{pattern}', got '{actual}'",
+                        )
+                    return True, None
+
+                out_ok, out_msg = check_output(res_proc.stdout, spec.get("stdout"))
+                if not out_ok:
+                    return VectorExecutionResult("Fail", out_msg, None)
+
+                err_ok, err_msg = check_output(res_proc.stderr, spec.get("stderr"))
+                if not err_ok:
+                    return VectorExecutionResult("Fail", err_msg, None)
+
+                return VectorExecutionResult("Pass", None, None)
+
+            except subprocess.TimeoutExpired:
+                return VectorExecutionResult(None, None, "Timeout")
+            except Exception as e:
+                return VectorExecutionResult(None, None, str(e))
 
 
 _RUN_CANDO_TESTS_DESCRIPTION = """\
