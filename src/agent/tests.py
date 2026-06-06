@@ -101,6 +101,12 @@ class Tests:
             return ImmutableTestsResult(res_data=TestsResultItem()), msg
 
         cwd_path = cwd if cwd else Path.cwd()
+
+        if not (cwd_path / "Cargo.toml").exists():
+            msg = f"Cargo.toml not found in {cwd_path}"
+            logger.error(msg)
+            return ImmutableTestsResult(res_data=TestsResultItem()), msg
+
         test_vectors_path = cwd_path / "../test_vectors"
         res_xml = ".tests.xml"
         res_xml_path = cwd_path / res_xml

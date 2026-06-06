@@ -120,6 +120,8 @@ class Compile:
         timeout = timeout or self.timeout
 
         params_commmon = [
+            "--manifest-path",
+            "Cargo.toml",
             "--workspace",
             "--all-targets",
             "--message-format",

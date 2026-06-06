@@ -183,6 +183,8 @@ class Clippy:
         args_common = [
             "cargo",
             "clippy",
+            "--manifest-path",
+            "Cargo.toml",
             "--message-format",
             "json",
             "--workspace",
