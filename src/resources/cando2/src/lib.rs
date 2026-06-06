@@ -57,6 +57,7 @@ pub use {
         path::{Path, PathBuf},
         sync::{LazyLock, OnceLock},
     },
+    toml,
 };
 
 #[macro_export]
@@ -368,6 +369,9 @@ macro_rules! harness {
 
         /// The directory of the current test candidate.
         pub static CANDIDATE_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+            if let Ok(p) = std::env::var("CANDO_CANDIDATE_DIR") {
+                return PathBuf::from(p);
+            }
             let mut path = RUNNER_DIR.clone();
             path.pop();
             path
@@ -375,21 +379,44 @@ macro_rules! harness {
 
         /// The directory of the current test candidate.
         pub static TEST_CASE_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+            if let Ok(p) = std::env::var("CANDO_TEST_CASE_DIR") {
+                return PathBuf::from(p);
+            }
             let mut path = CANDIDATE_DIR.clone();
+            path.push("tests");
             path.push("test_vectors");
             path
         });
 
         /// The name of the current test candidate.
         pub static CANDIDATE_NAME: LazyLock<String> = LazyLock::new(|| {
-            let path = CANDIDATE_DIR.clone();
-            let name = path.file_name().unwrap().to_os_string().into_string().unwrap();
-            name
+            let root = CANDIDATE_DIR.clone();
+
+            // Try reading Cargo.toml using the 'toml' crate
+            if let Ok(content) = std::fs::read_to_string(root.join("Cargo.toml")) {
+                if let Ok(value) = content.parse::<$crate::toml::Value>() {
+                    // [lib] name takes precedence
+                    if let Some(name) = value.get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()) {
+                        return name.replace('-', "_");
+                    }
+                    // Fallback to [package] name
+                    if let Some(name) = value.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) {
+                        return name.replace('-', "_");
+                    }
+                }
+            }
+
+            root.file_name()
+                .unwrap()
+                .to_os_string()
+                .into_string()
+                .unwrap()
+                .replace('-', "_")
         });
 
         /// The name of the symbol for the current test candidate.
         pub static CANDIDATE_SYMBOL_NAME: LazyLock<String> = LazyLock::new(|| {
-            CANDIDATE_NAME.strip_suffix("_lib").unwrap().to_string()
+            CANDIDATE_NAME.strip_suffix("_lib").unwrap_or(&CANDIDATE_NAME).to_string()
         });
 
         /// The shared library from which to load the symbol for the candidate.
@@ -398,7 +425,6 @@ macro_rules! harness {
             let mut path = match env::var("RUST_ARTIFACTS") {
                 Ok(_) => {
                     let mut rust_path = CANDIDATE_DIR.clone();
-                    rust_path.push("translated_rust");
                     rust_path.push("target");
                     rust_path.push("release");
                     rust_path

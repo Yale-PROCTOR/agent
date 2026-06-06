@@ -17,6 +17,7 @@ full = ["dep:argh", "dep:getrandom", "dep:serde", "dep:serde_json"]
 [dependencies]
 arbitrary = { version = "1.4.1", features = ["derive"] }
 libloading = "0.8.7"
+toml = "0.8"
 
 # Optional
 argh = { version = "0.1.13", optional = true }
