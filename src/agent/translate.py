@@ -669,9 +669,7 @@ class Translate:
             else:
                 self.tracker.increment_metric("integration_failure")
 
-            # Update the task's generation to the current global generation
-            # before requeuing so it isn't dropped as stale by the next worker.
-            # only requeue if the generation hasn't changed.
+            # Only requeue if the generation hasn't changed.
             current_gen_after = self.tracker.get_generation()
             if task.generation == current_gen_after:
                 self.queue_manager.put(task)
