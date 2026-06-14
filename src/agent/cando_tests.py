@@ -320,6 +320,24 @@ class CandoTests:
             incorrect_testcases=incorrect_testcases,
         )
 
+    def _check_output(self, actual, expected_spec):
+        if not expected_spec:
+            return True, None
+        pattern = expected_spec.get("pattern", "")
+        is_regex = expected_spec.get("is_regex", False)
+        if is_regex:
+            if not re.search(pattern, actual):
+                return (
+                    False,
+                    f"Regex mismatch: '{pattern}' not in '{actual}'",
+                )
+        elif actual != pattern:
+            return (
+                False,
+                f"Output mismatch: expected '{pattern}', got '{actual}'",
+            )
+        return True, None
+
     def _run_single_vector(
         self,
         cwd_path: Path,
@@ -334,6 +352,16 @@ class CandoTests:
         vector_name = vector.name if vector.is_dir() else vector.stem
         vector_run_dir = run_dir / vector_name
         vector_run_dir.mkdir(parents=True, exist_ok=True)
+
+        if vector.is_dir():
+            # Directory-based vector: no single spec file
+            spec = {}
+        else:
+            with vector.open() as f:
+                spec = json.load(f)
+
+        if "has_ub" in spec:
+            return VectorExecutionResult("Skip", f"Has UB: {spec['has_ub']}", None)
 
         if is_library:
             if not runner_exe:
@@ -362,17 +390,35 @@ class CandoTests:
                     env=env,
                 )
 
-                # Old cando2 output format: "vector_name: true" or "vector_name: false"
+                # Lib state check marker is appended in the end
+                # Format: "vector_name: true" or "vector_name: false"
                 stdout = res_proc.stdout
                 marker = f"{vector.name}: true"
-                if marker in stdout:
-                    return VectorExecutionResult("Pass", None, None)
+                if marker not in stdout:
+                    expected_state = json.dumps(spec.get("lib_state_out", "Unknown"))
+                    return VectorExecutionResult(
+                        "Fail",
+                        f"Library state mismatch or harness failure.\n"
+                        f"Expected lib_state_out: {expected_state}\n"
+                        f"stdout:\n{stdout}\n"
+                        f"stderr:\n{res_proc.stderr}",
+                        None,
+                    )
 
-                return VectorExecutionResult(
-                    "Fail",
-                    f"Test failed.\nstdout: {stdout}\nstderr: {res_proc.stderr}",
-                    None,
+                # Substitute the marker at the end with empty string.
+                cleaned_stdout = re.sub(rf"{re.escape(marker)}\n?$", "", stdout)
+
+                out_ok, out_msg = self._check_output(cleaned_stdout, spec.get("stdout"))
+                if not out_ok:
+                    return VectorExecutionResult("Fail", out_msg, None)
+
+                err_ok, err_msg = self._check_output(
+                    res_proc.stderr, spec.get("stderr")
                 )
+                if not err_ok:
+                    return VectorExecutionResult("Fail", err_msg, None)
+
+                return VectorExecutionResult("Pass", None, None)
 
             except subprocess.TimeoutExpired:
                 return VectorExecutionResult(None, None, "Timeout")
@@ -385,12 +431,6 @@ class CandoTests:
                 return VectorExecutionResult(
                     None, None, f"Driver binary not found at {driver_exe}"
                 )
-
-            with vector.open() as f:
-                spec = json.load(f)
-
-            if "has_ub" in spec:
-                return VectorExecutionResult("Skip", f"Has UB: {spec['has_ub']}", None)
 
             cmd = [str(driver_exe.resolve())] + spec.get("argv", [])
             stdin = spec.get("stdin")
@@ -415,29 +455,15 @@ class CandoTests:
                         None,
                     )
 
-                def check_output(actual, expected_spec):
-                    if not expected_spec:
-                        return True, None
-                    pattern = expected_spec.get("pattern", "")
-                    is_regex = expected_spec.get("is_regex", False)
-                    if is_regex:
-                        if not re.search(pattern, actual):
-                            return (
-                                False,
-                                f"Regex mismatch: '{pattern}' not in '{actual}'",
-                            )
-                    elif actual != pattern:
-                        return (
-                            False,
-                            f"Output mismatch: expected '{pattern}', got '{actual}'",
-                        )
-                    return True, None
-
-                out_ok, out_msg = check_output(res_proc.stdout, spec.get("stdout"))
+                out_ok, out_msg = self._check_output(
+                    res_proc.stdout, spec.get("stdout")
+                )
                 if not out_ok:
                     return VectorExecutionResult("Fail", out_msg, None)
 
-                err_ok, err_msg = check_output(res_proc.stderr, spec.get("stderr"))
+                err_ok, err_msg = self._check_output(
+                    res_proc.stderr, spec.get("stderr")
+                )
                 if not err_ok:
                     return VectorExecutionResult("Fail", err_msg, None)
 
