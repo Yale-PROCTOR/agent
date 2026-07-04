@@ -62,6 +62,11 @@ class Apptainer:
             env_args.extend(["--env", env_str])
 
         cmd = [
+            "env",
+            "-u",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "-u",
+            "XDG_RUNTIME_DIR",
             "apptainer",
             "instance",
             "start",
@@ -392,7 +397,6 @@ class Translation:
         apptainer_cmd: list[str],
     ):
         engine = None
-        translate_args.extend(("--model_id", args.model_id))
 
         if args.agent_host == "local_openai":
             engine = Translation.get_local_engine(args.model_id, args)
@@ -400,11 +404,13 @@ class Translation:
                 logger.critical("Failed to initialize engine")
                 return
 
+            translate_args.extend(("--model_id", f"hosted_vllm/{args.model_id}"))
             translate_args.extend(("--agent_type", "openai"))
             translate_args.extend(("--base_url", str(engine.base_url)))
             translate_args.extend(("--api_key", "none"))
 
         elif args.agent_host == "remote_openai":
+            translate_args.extend(("--model_id", args.model_id))
             translate_args.extend(("--agent_type", "openai"))
 
         else:
