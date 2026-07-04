@@ -546,7 +546,7 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--mcp_tools",
         nargs="*",
-        default=["rust_analyzer_mcp"],
+        default=[],
         choices=list(BaseAgent.mcp_server_configs.keys()),
         help="specify which mcp tools to use, ",
     )

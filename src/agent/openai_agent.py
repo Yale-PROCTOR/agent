@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 from func_timeout import FunctionTimedOut, func_timeout
 from openhands.sdk import (
     LLM,
@@ -45,19 +43,19 @@ class OpenAIAgent(BaseAgent):
         tool_specs = tool_specs or []
         mcp_config = mcp_config or {}
 
-        litellm_extra_body: dict[str, Any] = {
-            "chat_template_kwargs": {"enable_thinking": False},
-            "return_token_ids": False,
-        }
+        # litellm_extra_body: dict[str, Any] = {
+        #     "chat_template_kwargs": {"enable_thinking": False},
+        #     "return_token_ids": False,
+        # }
 
         llm = LLM(
             usage_id=self.name,
-            model=f"openai/{self.model_id}",
+            model=self.model_id,
             base_url=self.base_url,
             api_key=SecretStr(self.api_key),
             temperature=params.pop("temperature", 0),
             timeout=int(timeout_sec) if timeout_sec else None,
-            litellm_extra_body=litellm_extra_body,
+            # litellm_extra_body=litellm_extra_body,
         )
 
         tools = [Tool(name=name, params=params) for name, params in tool_specs]
