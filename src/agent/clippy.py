@@ -193,12 +193,8 @@ class Clippy:
 
         # fmt: off
         lint_args = [
-            "-A", "clippy::all",
+            "-W", "clippy::all",
             "-D", "clippy::correctness",
-            "-W", "clippy::suspicious",
-            "-W", "clippy::complexity",
-            "-W", "clippy::perf",
-            "-W", "clippy::style",
         ]
         # fmt: on
 
