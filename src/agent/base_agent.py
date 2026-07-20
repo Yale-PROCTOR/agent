@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from abc import abstractmethod
 from os import environ
+from pathlib import Path
 from typing import Any
 
 from openhands.sdk import (
@@ -10,6 +11,7 @@ from openhands.sdk import (
 )
 from openhands.sdk.event import Event
 
+from agent.cando_tests import CANDO_TESTS_TOOLS
 from agent.clippy import CLIPPY_TOOLS
 from agent.compile import COMPILE_TOOLS
 from agent.editor import EDITOR_TOOLS
@@ -85,6 +87,7 @@ class BaseAgent:
     available_tool_names: list[str] = [
         COMPILE_TOOLS,
         CLIPPY_TOOLS,
+        CANDO_TESTS_TOOLS,
         TESTS_TOOLS,
         GIT_TOOLS,
         EDITOR_TOOLS,
@@ -131,5 +134,6 @@ class BaseAgent:
         tool_specs: list[tuple[str, dict]] | None = None,
         mcp_config: dict | None = None,
         timeout_sec: float | None = None,
+        workspace: str | Path | None = None,
         **kwargs,
     ) -> AgentResponse: ...

@@ -5,7 +5,8 @@ import pytest
 from agent.representation import (
     CargoResult,
     CargoResultItemLint,
-    TestsResult,
+    ImmutableTestsResult,
+    MutableTestsResult,
     TestsResultItem,
 )
 from tests.conftest import make_clippy_lint, make_rustc_error, make_rustc_warning
@@ -412,12 +413,14 @@ class TestCargoResult:
 class TestTestsResult:
     def test_TestsResult_init(self, make_tests_dct):
         tests_dct = make_tests_dct(2, 2, 2, 2)
-        tr = TestsResult(res_data=tests_dct)
+        tr = ImmutableTestsResult(res_data=tests_dct)
         assert tr.res_data is tests_dct
 
+    @pytest.mark.parametrize("cls", [ImmutableTestsResult, MutableTestsResult])
     @pytest.mark.parametrize(
         ["errors", "failures", "skipped", "successes", "is_successful"],
         [
+            # Zero tests run (non-existence) should now be successful
             (0, 0, 0, 0, True),
             (0, 0, 1, 0, True),
             (0, 0, 0, 1, True),
@@ -429,6 +432,7 @@ class TestTestsResult:
     )
     def test_TestsResult_is_successful_no_initial_result(
         self,
+        cls,
         errors,
         failures,
         skipped,
@@ -437,7 +441,7 @@ class TestTestsResult:
         make_tests_dct,
     ):
         tests_dct = make_tests_dct(errors, failures, skipped, successes)
-        tr = TestsResult(res_data=tests_dct)
+        tr = cls(res_data=tests_dct)
         assert tr.is_successful() == is_successful
 
     @pytest.mark.parametrize(
@@ -452,9 +456,13 @@ class TestTestsResult:
             ((1, 1, 0, 0), (0, 1, 1, 0), True),
             ((1, 1, 0, 0), (1, 0, 0, 1), True),
             ((1, 1, 0, 0), (0, 0, 1, 1), True),
+            # Test count decrease should fail
+            ((0, 0, 0, 2), (0, 0, 0, 1), False),
+            # Test count increase should fail (immutable suite)
+            ((0, 0, 0, 1), (0, 0, 0, 2), False),
         ],
     )
-    def test_TestsResult_is_successful(
+    def test_ImmutableTestsResult_is_successful(
         self,
         initial_er_fa_sk_su_args,
         found_er_fa_sk_su_args,
@@ -462,12 +470,41 @@ class TestTestsResult:
         make_tests_dct,
     ):
         initial_tests_dct = make_tests_dct(*initial_er_fa_sk_su_args)
-        initial_tr = TestsResult(res_data=initial_tests_dct)
+        initial_tr = ImmutableTestsResult(res_data=initial_tests_dct)
 
         tests_dct = make_tests_dct(*found_er_fa_sk_su_args)
-        tr = TestsResult(res_data=tests_dct)
+        tr = ImmutableTestsResult(res_data=tests_dct)
         assert tr.is_successful(initial_tr) == is_successful
 
+    @pytest.mark.parametrize(
+        ["initial_er_fa_sk_su_args", "found_er_fa_sk_su_args", "is_successful"],
+        [
+            ((0, 0, 0, 0), (0, 0, 0, 0), True),
+            ((1, 0, 0, 0), (1, 0, 0, 0), True),
+            ((1, 0, 0, 0), (0, 0, 0, 1), True),
+            ((0, 1, 0, 0), (0, 1, 0, 0), True),
+            ((0, 1, 0, 0), (0, 0, 1, 0), True),
+            # Test count decrease should fail
+            ((0, 0, 0, 2), (0, 0, 0, 1), False),
+            # Test count increase is OK for agent-generated tests
+            ((0, 0, 0, 1), (0, 0, 0, 2), True),
+        ],
+    )
+    def test_MutableTestsResult_is_successful(
+        self,
+        initial_er_fa_sk_su_args,
+        found_er_fa_sk_su_args,
+        is_successful,
+        make_tests_dct,
+    ):
+        initial_tests_dct = make_tests_dct(*initial_er_fa_sk_su_args)
+        initial_tr = MutableTestsResult(res_data=initial_tests_dct)
+
+        tests_dct = make_tests_dct(*found_er_fa_sk_su_args)
+        tr = MutableTestsResult(res_data=tests_dct)
+        assert tr.is_successful(initial_tr) == is_successful
+
+    @pytest.mark.parametrize("cls", [ImmutableTestsResult, MutableTestsResult])
     @pytest.mark.parametrize(
         ["errors", "failures", "skipped", "successes"],
         [
@@ -482,6 +519,7 @@ class TestTestsResult:
     )
     def test_TestsResult_format_readable(
         self,
+        cls,
         errors,
         failures,
         skipped,
@@ -489,9 +527,10 @@ class TestTestsResult:
         make_tests_dct,
     ):
         tests_dct = make_tests_dct(errors, failures, skipped, successes)
-        tr = TestsResult(res_data=tests_dct)
+        tr = cls(res_data=tests_dct)
         assert json.loads(tr.format_readable()) == tests_dct.model_dump()
 
+    @pytest.mark.parametrize("cls", [ImmutableTestsResult, MutableTestsResult])
     @pytest.mark.parametrize(
         ["errors", "failures", "skipped", "successes"],
         [
@@ -506,6 +545,7 @@ class TestTestsResult:
     )
     def test_TestsResult_format_raw(
         self,
+        cls,
         errors,
         failures,
         skipped,
@@ -513,5 +553,5 @@ class TestTestsResult:
         make_tests_dct,
     ):
         tests_dct = make_tests_dct(errors, failures, skipped, successes)
-        tr = TestsResult(res_data=tests_dct)
+        tr = cls(res_data=tests_dct)
         assert json.loads(tr.format_raw()) == tests_dct.model_dump()

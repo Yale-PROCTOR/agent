@@ -1,31 +1,41 @@
 import json
+import multiprocessing
 from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser, Namespace
-from math import inf
-from os import chdir, environ
+from contextlib import contextmanager
+from os import chdir, cpu_count, environ
 from pathlib import Path
-from queue import Queue
-from time import time
+from time import monotonic, time
 from typing import get_args
 
 from agent.base_agent import BaseAgent
-from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.clippy_lint_map import ClippyLintMap
-from agent.compile import COMPILE_TOOLS, Compile
 from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS, Git
 from agent.glob import GlobTool
 from agent.grep import GrepTool
 from agent.openai_agent import OpenAIAgent
-from agent.prompts import create_instructions_prompt
+from agent.participants import (
+    StageParticipant,
+    init_stage_participants,
+)
+from agent.post_check import post_check_and_update
+from agent.prompts import create_conflict_resolution_prompt, create_instructions_prompt
+from agent.queue import QueueManager
 from agent.representation import (
     FILTER_KEY_OPT,
     CargoResult,
     CargoResultItemLint,
-    TestsResult,
     ToolResult,
 )
-from agent.tests import TESTS_TOOLS, Tests
-from agent.utils import getLogger
+from agent.task import (
+    Task,
+    TaskTracker,
+    build_generation_tasks,
+    build_proc_id,
+    transform_mappl_to_agent_tasks,
+)
+from agent.utils import getLogger, setLevelOH
+from agent.worktree import TaskOutcome, WorktreeTaskRunner
 
 logger = getLogger(__name__)
 
@@ -43,8 +53,9 @@ class Translate:
         filter_key_opts: list[FILTER_KEY_OPT],
         lint_to_group_dct: dict,
         release: bool,
-        disable_tests: bool,
+        disable_participants: list[str],
         max_attempts: int,
+        workers: int,
     ):
         self.project_id = project_dir.as_posix()
         self.project_dir = project_dir.resolve()
@@ -57,26 +68,57 @@ class Translate:
         self.filter_key_opts = filter_key_opts
         self.lint_to_group_dct = lint_to_group_dct
         self.release = release
-        self.disable_tests = disable_tests
+        self.disable_participants = disable_participants
         self.max_attempts = max_attempts
-        self.mappl_clippy_calls = 0
+        self.manager = multiprocessing.Manager()
 
         self.llm_file_log_dir = res_dir / "llm_response_logs"
         self.status_logs_dir = res_dir / "status_logs"
 
-        self.compile: Compile = Compile(release, tool_timeout)
-        self.clippy: Clippy = Clippy(lint_to_group_dct, tool_timeout)
-        self.tests: Tests = Tests(tool_timeout, disable_tests)
         self.git: Git
+        self.main_git: Git
+        self.merge_lock = self.manager.Lock()
 
-        self.current_compile_result: CargoResult
-        self.current_clippy_result: CargoResult
-        self.current_tests_result: TestsResult
+        self.stage_participants: dict[str, StageParticipant] = init_stage_participants(
+            release=release,
+            lint_to_group_dct=lint_to_group_dct,
+            tool_timeout=tool_timeout,
+            disable_participants=disable_participants,
+        )
 
-        self.compile_queue: Queue[CargoResultItemLint] = Queue()
-        self.clippy_queue: Queue[CargoResultItemLint] = Queue()
+        self.tracker = TaskTracker(max_attempts=max_attempts, manager=self.manager)
+        self.queue_manager = QueueManager(
+            workers=workers,
+            filter_key_opts=filter_key_opts,
+            manager=self.manager,
+        )
+        self.workers = workers
+        self.worktree_runner: WorktreeTaskRunner | None = None
 
-        self.processed_items: dict[CargoResultItemLint, dict] = {}
+    @contextmanager
+    def _worktree_scope(self, worktree_path: Path):
+        previous_project_dir = self.project_dir
+        previous_project_id = self.project_id
+        previous_git = self.git
+        try:
+            chdir(worktree_path)
+            logger.info(f"{previous_project_dir} -> {worktree_path}")
+            self.project_dir = worktree_path.resolve()
+            self.project_id = self.project_dir.as_posix()
+            self.git = Git(self.project_dir)
+            yield
+        finally:
+            chdir(previous_project_dir)
+            logger.info(f"{previous_project_dir} <- {worktree_path}")
+            self.project_dir = previous_project_dir
+            self.project_id = previous_project_id
+            self.git = previous_git
+
+    def _results_read_lock(self):
+        return self.tracker.results_read_lock()
+
+    def _results_write_lock(self):
+        return self.tracker.results_write_lock()
 
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
@@ -89,47 +131,133 @@ class Translate:
 
         chdir(self.project_dir)
 
-        self.current_compile_result, err = self.compile.run_compile(fix=True)
-        if err:
-            logger.warning(f"Error during initial compile: {err}")
+        for name, participant in self.stage_participants.items():
+            result, err = participant.setup()
+            if err:
+                logger.warning(f"Error during initial {name}: {err}")
 
-        logger.info(
-            f"Initial compile result: "
-            f"({len(self.current_compile_result.res_data_lint)})\n"
-            + self.current_compile_result.format_readable("file_count")
-        )
+            with self._results_write_lock():
+                self.tracker.current_results[name] = result
 
-        self.clippy.rustup_add_clippy()
-        self.current_clippy_result, err = self.clippy.run_clippy(fix=True)
-        if err:
-            logger.warning(f"Error during initial clippy fix: {err}")
+            if isinstance(result, CargoResult):
+                self.tracker.register_items(result.res_data_lint)
 
-        self.current_clippy_result.sort_by_file()
-        logger.info(
-            f"Initial clippy result: "
-            f"({len(self.current_clippy_result.res_data_lint)})\n"
-            + self.current_clippy_result.format_readable("file_count")
-        )
+            lint_count = (
+                len(result.res_data_lint) if isinstance(result, CargoResult) else 0
+            )
+            logger.info(
+                f"Initial {name} result ({lint_count}):\n"
+                f"{result.format_readable('file_count')}"
+            )
+            participant.post_process(result)
 
-        if self.current_clippy_result.is_successful():
-            logger.info("Initial clippy fix resolved everything")
-            return False
+        for p in self.stage_participants.values():
+            if p.schedulable:
+                with self._results_read_lock():
+                    result = self.tracker.current_results.get(p.name)
+                if result and p.should_exit_early(result):
+                    logger.info(f"Initial {p.name} resolved everything")
+                    return False
 
-        self.current_tests_result, err = self.tests.run_tests()
-        if err:
-            logger.warning(f"Error during initial tests: {err}")
+        self._enqueue_generation_tasks()
 
-        logger.info(
-            "Initial tests result:\n" + self.current_tests_result.format_readable()
-        )
-
-        self.compile_queue = self.current_compile_result.to_queue()
-        self.clippy_queue = self.current_clippy_result.to_queue()
-
-        # create the git repo now after possible automatic fixes
         self.git = Git(self.project_dir)
+        self.main_git = self.git
+        self._ensure_worktree_runner()
 
         return True
+
+    def _refresh_main_state(self) -> dict[str, ToolResult]:
+        refreshed_results: dict[str, ToolResult] = {}
+        for name, participant in self.stage_participants.items():
+            result, err = participant.refresh(fix=False)
+            if err:
+                logger.warning(f"Error refreshing {name} state: {err}")
+            refreshed_results[name] = result
+
+        return refreshed_results
+
+    def _ensure_worktree_runner(self) -> WorktreeTaskRunner:
+        if self.worktree_runner is None:
+            self.worktree_runner = WorktreeTaskRunner(
+                main_git=self.main_git,
+                merge_lock=self.merge_lock,
+            )
+        return self.worktree_runner
+
+    def _run_task_in_worktree(
+        self,
+        proc_id: str,
+        task_fn,
+        conflict_resolution_fn=None,
+        post_rebase_check_fn=None,
+    ) -> TaskOutcome:
+        return self._ensure_worktree_runner().run_task(
+            proc_id=proc_id,
+            task_fn=task_fn,
+            worktree_scope_factory=self._worktree_scope,
+            conflict_resolution_fn=conflict_resolution_fn,
+            post_rebase_check_fn=post_rebase_check_fn,
+        )
+
+    def _missing_required_sources(self) -> list[str]:
+        with self._results_read_lock():
+            return [
+                name
+                for name, p in self.stage_participants.items()
+                if p.schedulable and name not in self.tracker.current_results
+            ]
+
+    def _enqueue_generation_tasks(self):
+        missing_sources = self._missing_required_sources()
+        if missing_sources:
+            logger.warning(
+                "Cannot enqueue generation tasks without required sources: "
+                f"{missing_sources}"
+            )
+            return
+
+        generation = self.tracker.get_generation()
+        current_results = self.tracker.get_current_results_snapshot()
+
+        all_lints = set()
+        for result in current_results.values():
+            if isinstance(result, CargoResult):
+                all_lints.update(result.res_data_lint)
+        self.tracker.register_items(all_lints)
+
+        tasks = build_generation_tasks(
+            stage_participants=self.stage_participants,
+            current_results=current_results,
+            generation=generation,
+            filter_key_opts=self.filter_key_opts,
+        )
+
+        for task in tasks:
+            self.queue_manager.put(task)
+
+    def _log_worker_metrics(self):
+        metrics_dct = self.tracker.get_metrics_dict()
+        lint_metrics_dct = self.tracker.get_lint_metrics_dict()
+        logger.info(f"TaskMetrics:\n{json.dumps(metrics_dct, indent=2)}")
+        logger.info(f"LintMetrics:\n{json.dumps(lint_metrics_dct, indent=2)}")
+
+    def _log_processed_items(self):
+        solved = []
+        unsolved = []
+
+        with self.tracker.processed_lock:
+            for item, info_dct in self.tracker.processed_items.items():
+                if info_dct.get("solved", False):
+                    solved.append(item)
+                else:
+                    unsolved.append(item)
+
+        solved_str = CargoResult.from_merged(solved).format_readable("count")
+        unsolved_str = CargoResult.from_merged(unsolved).format_readable("count")
+
+        logger.info(f"Solved items ({len(solved)}):\n{solved_str}")
+        logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
 
     def _build_mcp_config(self) -> dict:
         servers: dict = {}
@@ -149,32 +277,23 @@ class Translate:
 
     def _get_prompt_and_tools_specs(
         self,
-        filename: str,
-        filter_keys: list[str],
+        filter_keys: list[str] | None = None,
+        is_conflict_resolution: bool = False,
     ) -> tuple[str, list[tuple[str, dict]]]:
 
-        available_tool_specs: dict[str, dict] = {
-            COMPILE_TOOLS: {
-                "release": self.release,
-                "timeout": self.tool_timeout,
-                "filter_keys": filter_keys,
-            },
-            CLIPPY_TOOLS: {
-                "lint_to_group_dct": self.lint_to_group_dct,
-                "timeout": self.tool_timeout,
-                "filter_keys": filter_keys,
-            },
-            TESTS_TOOLS: {
-                "timeout": self.tool_timeout,
-                "disable": self.disable_tests,
-            },
-            GIT_TOOLS: {
-                "project_dir": self.project_dir,
-            },
-            EDITOR_TOOLS: {},
-            GlobTool.name: {},
-            GrepTool.name: {},
-        }
+        available_tool_specs: dict[str, dict] = {}
+        filter_keys = filter_keys or []
+
+        for participant in self.stage_participants.values():
+            spec = participant.get_tool_spec(filter_keys)
+            if spec:
+                available_tool_specs[participant.tool_name] = spec
+
+        available_tool_specs[GIT_TOOLS] = {"project_dir": self.project_dir}
+        available_tool_specs[EDITOR_TOOLS] = {}
+        available_tool_specs[GlobTool.name] = {}
+        available_tool_specs[GrepTool.name] = {}
+
         for name in available_tool_specs:
             assert name in BaseAgent.available_tool_names
 
@@ -187,185 +306,134 @@ class Translate:
             custom_tool_names.append(name)
             tool_specs.append((name, available_tool_specs[name]))
 
-        prompt = create_instructions_prompt(custom_tool_names)
+        if is_conflict_resolution:
+            prompt = create_conflict_resolution_prompt()
+        else:
+            prompt = create_instructions_prompt(custom_tool_names)
 
         return prompt, tool_specs
 
-    def _commit_changes(self, target: str):
-        msg = self.git.git_status()
-        if msg != "":
-            logger.info("Committing changes...")
-            logger.info(f"Status:\n{msg}")
-            self.git.git_add(["."])
-            files = ", ".join(
-                [fstr.strip().split(" ")[-1] for fstr in msg.splitlines()]
-            )
-            commit_msg = f"orch: add changes for {target}\nfiles modified: {files}"
-            msg = self.git.git_commit(commit_msg)
-            logger.info(f"{commit_msg}\n{msg}")
-
-    def _revert_changes(self):
-        logger.warning("Reverting changes...")
-        msg = self.git.git_status()
-        logger.info(f"Status before:\n{msg}")
-
-        msg = self.git.git_restore_staged(["."])
-        logger.info(f"Restoring staged changes:\n{msg}")
-
-        msg = self.git.git_restore_unstaged(["."])
-        logger.info(f"Restoring unstaged changes:\n{msg}")
-
-        msg = self.git.git_status()
-        logger.info(f"Status after:\n{msg}")
-
-    def _status_check(
+    def _post_check(
         self,
         status_json: Path,
         filter_keys: list[str],
         use_fix: bool,
-    ) -> tuple[dict, CargoResult, CargoResult, TestsResult]:
-        def check(
-            kind: str,
-            filter_keys: list[str],
-            initial_result: ToolResult | None,
-            res_common: ToolResult,
-            err: str,
-        ) -> bool:
-            if err:
-                logger.critical(f"Error during final {kind}: {err}")
-                return False
-
-            res_common = res_common.filter(filter_keys)
-            logger.info(f"{kind}:\n{res_common.format_readable('file_count')}")
-
-            if initial_result:
-                initial_result = initial_result.filter(filter_keys)
-
-            is_success = res_common.is_successful(initial_result)
-            status_str = "Successful" if is_success else "Unsuccessful"
-
-            logger.info(f"{status_str} final {kind}")
-            return is_success
-
-        success_statuses = [
-            "compile_lints_success",
-            "clippy_lints_success",
-            "tests_success",
-        ]
-
-        status_dct = {
-            "model_id": self.agent.model_id,
-            "success": False,
-        }
-
-        res_compile, err = self.compile.run_compile(fix=use_fix)
-        status_dct["compile_lints_success"] = check(
-            kind="compile",
-            filter_keys=filter_keys,
-            initial_result=self.current_compile_result,
-            res_common=res_compile,
-            err=err,
-        )
-
-        res_clippy, err = self.clippy.run_clippy(fix=use_fix)
-        status_dct["clippy_lints_success"] = check(
-            kind="clippy",
-            filter_keys=filter_keys,
-            initial_result=self.current_clippy_result,
-            res_common=res_clippy,
-            err=err,
-        )
-
-        res_tests, err = self.tests.run_tests()
-        status_dct["tests_success"] = check(
-            kind="tests",
-            filter_keys=[],
-            initial_result=self.current_tests_result,
-            res_common=res_tests,
-            err=err,
-        )
-
-        success = all(status_dct[val] for val in success_statuses)
-        status_dct["success"] = success
-
-        if not success:
-            self._revert_changes()
-        else:
-            self._commit_changes("::".join(filter_keys))
-
-        with status_json.open("wt") as fp:
-            fp.write(json.dumps(status_dct) + "\n")
-            logger.info(f"Status stored in {status_json}")
-
-        logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
-        return status_dct, res_compile, res_clippy, res_tests
-
-    def _post_check_and_update(
-        self,
-        target_items: set[CargoResultItemLint],
-        status_json: Path,
-        filter_keys: list[str],
-        use_fix: bool,
-    ):
-        status_dct, res_compile, res_clippy, res_tests = self._status_check(
+        baseline_results: dict[str, ToolResult],
+    ) -> bool:
+        return post_check_and_update(
+            git=self.git,
+            stage_participants=self.stage_participants,
+            model_id=self.agent.model_id,
+            tracker=self.tracker,
             status_json=status_json,
             filter_keys=filter_keys,
             use_fix=use_fix,
+            baseline_results=baseline_results,
         )
 
-        success = status_dct["success"]
-        new_result_data = set(res_compile.res_data_lint).union(res_clippy.res_data_lint)
+    def _resolve_conflict(
+        self,
+        worktree_path: Path,
+        proc_id: str,
+        filter_keys: list[str] | None = None,
+    ) -> bool:
+        logger.info(f"Resolving rebase conflict in {worktree_path}")
 
-        solved = set()
-        unsolved = target_items
-        if success:
-            solved = target_items - new_result_data
-            unsolved = target_items.intersection(new_result_data)
+        unmerged_files = self.git.git_get_unmerged_files()
+        if not unmerged_files:
+            logger.info("No unmerged files found, assuming conflict already resolved.")
+            return True
 
-        for item in solved:
-            self.processed_items.setdefault(item, {"attempts": 0, "solved": False})
-            self.processed_items[item]["attempts"] += 1
-            self.processed_items[item]["solved"] = True
+        logger.info(f"Unmerged files to resolve: {unmerged_files}")
 
-        for item in unsolved:
-            self.processed_items.setdefault(item, {"attempts": 0, "solved": False})
-            self.processed_items[item]["attempts"] += 1
+        prompt, tool_specs = self._get_prompt_and_tools_specs(
+            filter_keys=filter_keys,
+            is_conflict_resolution=True,
+        )
 
-        if status_dct["success"]:
-            self.current_compile_result = res_compile
-            self.compile_queue = res_compile.to_queue()
+        mcp_config = self._build_mcp_config()
 
-            self.current_clippy_result = res_clippy
-            self.clippy_queue = res_clippy.to_queue()
+        st = time()
+        response_str = "No response"
+        try:
+            response_str = self.agent.query(
+                prompt=prompt,
+                tool_specs=tool_specs,
+                mcp_config=mcp_config,
+                workspace=worktree_path,
+                timeout_sec=self.llm_timeout,
+                temperature=0,
+            ).to_string()
 
-            self.current_tests_result = res_tests
+        except RuntimeError as e:
+            # do not log the traceback for the runtime error
+            logger.error(
+                f"RuntimeError during conflict resolution for {self.project_id}: {e}"
+            )
 
-        logger.info(f"Ending processing using filter keys: {filter_keys}\n")
-        return success
+        except Exception as e:
+            logger.error(
+                f"Exception found during conflict resolution for {self.project_id}",
+                exc_info=e,
+            )
+
+        finally:
+            took_time = time() - st
+            logger.info(f"Conflict resolution took time: {took_time:.2f}s")
+
+            llm_out = self.llm_file_log_dir / f"rebase-{proc_id}.txt"
+            with llm_out.open("wt") as fp:
+                fp.write(f"{response_str}\n\n")
+                fp.write(f"Took time: {took_time:.2f}s\n")
+                logger.info(f"LLM response stored in {llm_out}")
+
+        # Verify conflict markers are gone
+        conflict_markers = ["<" * 7, "=" * 7, ">" * 7]
+        still_conflicted = []
+        for file_path_str in unmerged_files:
+            file_path = worktree_path / file_path_str
+            if not file_path.exists():
+                continue
+            content = file_path.read_text(encoding="utf-8")
+            if any(marker in content for marker in conflict_markers):
+                still_conflicted.append(file_path_str)
+
+        if still_conflicted:
+            logger.error(f"Conflict markers still present in: {still_conflicted}")
+            self.tracker.increment_metric("conflict_failed")
+            return False
+
+        try:
+            self.git.git_add(unmerged_files)
+            self.git.git_rebase_continue(worktree_path)
+            logger.info("Conflict resolved and rebase continued successfully.")
+            self.tracker.increment_metric("conflict_resolved")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to stage or continue rebase in {worktree_path}: {e}")
+            self.tracker.increment_metric("conflict_failed")
+            return False
 
     def _process_item(
         self,
-        item: CargoResultItemLint,
-        source_result: CargoResult,
+        task: Task,
+        baseline_results: dict[str, ToolResult],
     ) -> bool:
-        # the item is treated as a sample for its filter_keys
-        filter_keys = CargoResult.filter_keys_from_opts(item, self.filter_key_opts)
-        proc_id = "-".join(filter_keys).replace("/", ".")
+        filter_keys = task.filter_keys
+        proc_id = build_proc_id(filter_keys, task.generation)
 
-        filtered_source_result = source_result.filter(filter_keys)
-        target_items = set(filtered_source_result.res_data_lint)
+        target_items = set(task.items)
 
         prompt, tool_specs = self._get_prompt_and_tools_specs(
-            item.filename,
-            filter_keys,
+            filter_keys=filter_keys,
         )
 
         mcp_config = self._build_mcp_config()
 
         logger.info(
             f"Starting processing using filter keys: {filter_keys}\n"
-            f"Lints to process ({len(filtered_source_result.res_data_lint)}):\n"
-            f"{filtered_source_result.format_readable('file_count')}\n"
+            f"Lints to process ({len(target_items)}):\n"
+            f"{CargoResult.from_merged(list(target_items)).format_readable('file_count')}\n"
         )
 
         st = time()
@@ -389,100 +457,283 @@ class Translate:
 
         finally:
             took_time = time() - st
-            logger.info(f"Took time: {took_time:.2f}s")
+            logger.info(f"Processing took time: {took_time:.2f}s")
 
-            llm_out = self.llm_file_log_dir / f"llm_response-{proc_id}.txt"
+            llm_out = self.llm_file_log_dir / f"process-{proc_id}.txt"
             with llm_out.open("wt") as fp:
                 fp.write(f"{response_str}\n\n")
                 fp.write(f"Took time: {took_time:.2f}s\n")
                 logger.info(f"LLM response stored in {llm_out}")
 
             status_json = self.status_logs_dir / f"status-{proc_id}.json"
-            success = self._post_check_and_update(
-                target_items=target_items,
+            success = self._post_check(
                 status_json=status_json,
                 filter_keys=filter_keys,
                 use_fix=False,
+                baseline_results=baseline_results,
             )
 
         return success
 
-    def _process_machine_applicable_items(self, source_result: CargoResult) -> bool:
-        self.mappl_clippy_calls += 1
-        logger.info(f"#{self.mappl_clippy_calls} Processing machine_applicable items")
+    def _process_item_in_worktree(
+        self,
+        task: Task,
+        baseline_results: dict[str, ToolResult],
+    ) -> TaskOutcome:
+        proc_id = build_proc_id(task.filter_keys, task.generation)
+        filter_keys = task.filter_keys
+        status_json = self.status_logs_dir / f"status-rebase-{proc_id}.json"
 
-        filter_keys = ["machine_applicable"]
-        filtered_source_result = source_result.filter(filter_keys)
-        target_items = set(filtered_source_result.res_data_lint)
+        def post_rebase_check():
+            return self._post_check(
+                status_json=status_json,
+                filter_keys=filter_keys,
+                use_fix=False,
+                baseline_results=baseline_results,
+            )
 
-        status_json = (
-            self.status_logs_dir / f"status-mappl-{self.mappl_clippy_calls}.json"
+        def resolve_conflict(worktree_path: Path) -> bool:
+            return self._resolve_conflict(worktree_path, proc_id, filter_keys)
+
+        return self._run_task_in_worktree(
+            proc_id,
+            lambda: self._process_item(task, baseline_results),
+            conflict_resolution_fn=resolve_conflict,
+            post_rebase_check_fn=post_rebase_check,
         )
-        return self._post_check_and_update(
-            target_items=target_items,
+
+    def _process_machine_applicable_items(
+        self,
+        task: Task,
+        baseline_results: dict[str, ToolResult],
+    ) -> bool:
+        mappl_calls = int(self.tracker.get_metrics_dict().get("mappl_attempts", 1))
+        logger.info(f"Processing machine_applicable items: attempt #{mappl_calls} ")
+
+        filter_keys = task.filter_keys
+
+        status_json = self.status_logs_dir / f"status-mappl-{mappl_calls}.json"
+        return self._post_check(
             status_json=status_json,
             filter_keys=filter_keys,
             use_fix=True,
+            baseline_results=baseline_results,
         )
 
-    def _log_processed_items(self):
-        solved = []
-        unsolved = []
+    def _process_machine_applicable_items_in_worktree(
+        self,
+        task: Task,
+        baseline_results: dict[str, ToolResult],
+    ) -> TaskOutcome:
+        proc_id = build_proc_id(task.filter_keys, task.generation)
+        filter_keys = task.filter_keys
 
-        for item, info_dct in self.processed_items.items():
-            if info_dct.get("solved", False):
-                solved.append(item)
-            else:
-                unsolved.append(item)
+        def post_rebase_check():
+            # For machine applicable items, we use a unique name for the
+            # rebase status log. We don't have easy access to mappl_calls
+            # here, so we use proc_id.
+            status_json = self.status_logs_dir / f"status-rebase-mappl-{proc_id}.json"
+            return self._post_check(
+                status_json=status_json,
+                filter_keys=filter_keys,
+                use_fix=True,
+                baseline_results=baseline_results,
+            )
 
-        solved_str = CargoResult.from_merged(solved).format_readable("count")
-        unsolved_str = CargoResult.from_merged(unsolved).format_readable("count")
+        def resolve_conflict(worktree_path: Path) -> bool:
+            return self._resolve_conflict(worktree_path, proc_id, filter_keys)
 
-        logger.info(f"Solved items ({len(solved)}):\n{solved_str}")
-        logger.info(f"Unsolved items ({len(unsolved)}):\n{unsolved_str}")
+        return self._run_task_in_worktree(
+            proc_id,
+            lambda: self._process_machine_applicable_items(task, baseline_results),
+            conflict_resolution_fn=resolve_conflict,
+            post_rebase_check_fn=post_rebase_check,
+        )
 
-    def run(self):
-        proceed = self._setup()
-        if not proceed:
+    def _dispatch_task(
+        self,
+        task: Task,
+        baseline_results: dict[str, ToolResult],
+    ) -> TaskOutcome:
+        if task.mode == "mappl":
+            return self._process_machine_applicable_items_in_worktree(
+                task,
+                baseline_results,
+            )
+        return self._process_item_in_worktree(task, baseline_results)
+
+    def _mark_solved_from_results(
+        self,
+        task: Task,
+        refreshed_results: dict[str, ToolResult],
+    ):
+        new_result_data: set[CargoResultItemLint] = set()
+        for p in self.stage_participants.values():
+            if p.result_type == "cargo":
+                result = refreshed_results.get(p.name)
+                if isinstance(result, CargoResult):
+                    new_result_data.update(result.res_data_lint)
+
+        self.tracker.mark_solved(new_result_data, solve_mode=task.mode)
+
+    def _process_single_task(self, worker_id: int, task: Task):
+        current_gen = self.tracker.get_generation()
+        if task.generation < current_gen:
+            self.tracker.increment_metric("stale_dropped")
+            logger.info(f"Skipping stale task: {task!r}")
             return
 
-        logger.info(f"Starting {self.project_id}")
-
-        while not self.compile_queue.empty() or not self.clippy_queue.empty():
-            if not self.compile_queue.empty():
-                item = self.compile_queue.get()
-                source_queue = self.compile_queue
-                source_result = self.current_compile_result
+        collision_status = self.tracker.try_acquire_in_flight(
+            task.group_signature,
+            task.generation,
+        )
+        if collision_status != "acquired":
+            self.tracker.increment_metric("inflight_collision")
+            if collision_status == "collision_new_gen":
+                logger.info(f"Deferring items for inflight_collision task: {task!r}")
+                self.tracker.buffer_deferred_items(task.group_signature, task.items)
             else:
-                item = self.clippy_queue.get()
-                source_queue = self.clippy_queue
-                source_result = self.current_clippy_result
+                logger.info(f"Skipping redundant inflight_collision task: {task!r}")
 
-            if not isinstance(item, CargoResultItemLint):
-                logger.warning(f"Provided non CargoResultItemLint item: {item}")
-                continue
+            return
 
-            if not source_result or not source_result.res_data_lint:
-                logger.info("Empty source result or items")
-                continue
+        try:
+            # Initial filter to avoid starting work on already solved/exhausted lints
+            eligible_items = self.tracker.filter_eligible_items(task.items)
+            if not eligible_items:
+                return
 
-            if item in self.processed_items:
-                info_dct = self.processed_items[item]
-                if info_dct.get("attempts", inf) > self.max_attempts:
-                    logger.warning(
-                        f"Item exceeded {self.max_attempts} max_attempts: {item}"
+            task = task.model_copy(update={"items": eligible_items})
+            baseline = self.tracker.get_current_results_snapshot()
+
+            start_task = monotonic()
+            outcome = self._dispatch_task(task, baseline)
+            duration_task = monotonic() - start_task
+
+            self.tracker.add_metric_value("total_task_duration_sec", duration_task)
+            self.tracker.increment_metric("dispatched")
+            if task.mode == "mappl":
+                self.tracker.increment_metric("mappl_attempts")
+            elif task.mode == "agent":
+                self.tracker.increment_attempts(task)
+
+            if outcome.success:
+                # Refresh the global state from the main branch
+                refresh_success = False
+                refreshed_results: dict[str, ToolResult] | None = None
+                start_merge = monotonic()
+                with self.merge_lock:
+                    duration_merge_wait = monotonic() - start_merge
+                    self.tracker.add_metric_value(
+                        "total_merge_wait_sec", duration_merge_wait
                     )
-                    continue
+                    try:
+                        refreshed_results = self._refresh_main_state()
+                        refresh_success = True
+                    except Exception as e:
+                        logger.error(
+                            f"Refresh main state failed in worker {worker_id}",
+                            exc_info=e,
+                        )
 
-            if item.machine_applicable and item not in self.processed_items:
-                success = self._process_machine_applicable_items(source_result)
+                    if refresh_success and refreshed_results is not None:
+                        self.tracker.set_current_results(refreshed_results)
+                        previous_generation = self.tracker.get_generation()
+                        new_generation = self.tracker.increment_generation()
+                        logger.info(
+                            f"Generation advanced after successful integration: "
+                            f"{previous_generation} -> {new_generation}"
+                        )
+
+                        self._enqueue_generation_tasks()
+                        self._mark_solved_from_results(task, refreshed_results)
+                        self.tracker.increment_metric("success")
+                        return
+
+            # Failure Path
+            if outcome.reason in ("task_failed", "task_exception"):
+                if task.mode == "mappl":
+                    # Instant fallback: transform failing mappl task into agent tasks
+                    logger.warning(
+                        f"Mappl task failed, transforming into agent tasks: {task!r}"
+                    )
+                    self.tracker.increment_metric("mappl_transformations")
+                    agent_tasks = transform_mappl_to_agent_tasks(
+                        task, self.filter_key_opts
+                    )
+                    for agent_task in agent_tasks:
+                        self.queue_manager.put(agent_task)
+                    return
+
+                self.tracker.increment_metric("semantic_failure")
             else:
-                success = self._process_item(item, source_result)
+                self.tracker.increment_metric("integration_failure")
 
-            if not success:
-                source_queue.put(item)
+            # Only requeue if the generation hasn't changed.
+            current_gen_after = self.tracker.get_generation()
+            if task.generation == current_gen_after:
+                self.queue_manager.put(task)
+            else:
+                logger.info(
+                    f"Not re-queuing failed task {task!r}: "
+                    "generation advanced during processing "
+                    f"({task.generation} -> {current_gen_after})"
+                )
+
+        finally:
+            deferred_items = self.tracker.release_in_flight(task.group_signature)
+            if deferred_items:
+                # Re-enqueue any items that collided while we were working.
+                # Use the current global generation.
+                current_gen = self.tracker.get_generation()
+                eligible = self.tracker.filter_eligible_items(deferred_items)
+                if eligible:
+                    new_task = Task(
+                        mode=task.mode,
+                        items=eligible,
+                        filter_keys=task.filter_keys,
+                        group_signature=task.group_signature,
+                        generation=current_gen,
+                    )
+                    logger.info(f"Re-queuing deferred items: {new_task!r}")
+                    self.queue_manager.put(new_task)
+
+    def _worker_loop(self, worker_id: int):
+        while True:
+            try:
+                task = self.queue_manager.get()
+                if task is None:
+                    break
+
+                self._process_single_task(worker_id, task)
+
+            except Exception as e:
+                logger.error("Exception found during processing", exc_info=e)
+
+    def run(self):
+        try:
+            proceed = self._setup()
+            if not proceed:
+                self._log_worker_metrics()
+                return
+
+            logger.info(f"Starting {self.project_id}")
+
+            workers = [
+                multiprocessing.Process(target=self._worker_loop, args=(i,))
+                for i in range(self.workers)
+            ]
+            for worker in workers:
+                worker.start()
+
+            for worker in workers:
+                worker.join()
 
             self._log_processed_items()
+            self._log_worker_metrics()
+
+        finally:
+            self.manager.shutdown()
 
 
 def get_parser() -> ArgumentParser:
@@ -520,6 +771,13 @@ def get_parser() -> ArgumentParser:
     )
 
     parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="number of worker threads to use",
+    )
+
+    parser.add_argument(
         "--base_url",
         type=str,
         default=None,
@@ -554,7 +812,7 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--tool_timeout",
         type=float,
-        default=100.0,
+        default=300.0,
         help="specify the timeout (sec) of compile, clippy, tests tools",
     )
 
@@ -588,9 +846,11 @@ def get_parser() -> ArgumentParser:
     )
 
     parser.add_argument(
-        "--disable_tests",
-        action="store_true",
-        help="disable tests if they are unavailable",
+        "--disable_participants",
+        nargs="*",
+        default=["tests"],
+        choices=["compile", "clippy", "tests", "cando_tests"],
+        help="participants to disable",
     )
 
     parser.add_argument(
@@ -634,6 +894,7 @@ def main(args: Namespace | None = None):
         parser = get_parser()
         args = parser.parse_args()
 
+    setLevelOH("WARNING")
     agent = get_agent_from_args(args)
 
     project_dir = args.project_dir
@@ -652,6 +913,8 @@ def main(args: Namespace | None = None):
 
     st = time()
 
+    workers = args.workers or cpu_count() or 1
+
     Translate(
         project_dir=project_dir,
         res_dir=res_dir,
@@ -663,8 +926,9 @@ def main(args: Namespace | None = None):
         filter_key_opts=args.filter_key_opts,
         lint_to_group_dct=lint_to_group_dct,
         release=release,
-        disable_tests=args.disable_tests,
+        disable_participants=args.disable_participants,
         max_attempts=args.max_attempts,
+        workers=workers,
     ).run()
 
     logger.info(f"Total time: {time() - st:.2f}s")

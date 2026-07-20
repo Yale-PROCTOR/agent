@@ -4,7 +4,6 @@ set -e
 
 SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
 TEST_CORPUS_LINK="${SCRIPT_DIR}/Test-Corpus"
-TEST_CORPUS_CUSTOM_LINK="${SCRIPT_DIR}/Test-Corpus-Custom"
 APPTAINER_SIF_LINK="${SCRIPT_DIR}/apptainer.sif"
 APPTAINER_OVERLAY_LINK="${SCRIPT_DIR}/apptainer_ext3.img"
 RUN_APPTAINER_SH_LINK="${SCRIPT_DIR}/run_apptainer.sh"
@@ -13,7 +12,6 @@ CONTAINER_REPO="git@github.com:Yale-PROCTOR/proctor.git"
 CONTAINER_REPO_DIR="$(pwd -P)/proctor"
 
 TEST_CORPUS="${CONTAINER_REPO_DIR}/Test-Corpus"
-TEST_CORPUS_CUSTOM="${CONTAINER_REPO_DIR}/Test-Corpus-Custom"
 
 APPTAINER_DIR="${CONTAINER_REPO_DIR}/automation/apptainer"
 APPTAINER_DEF="${APPTAINER_DIR}/apptainer.def"
@@ -24,12 +22,17 @@ RUN_APPTAINER_SH="${APPTAINER_DIR}/run_apptainer.sh"
 if [[ ! -d "${CONTAINER_REPO_DIR}" ]]; then
     git clone "${CONTAINER_REPO}"
     cd "${CONTAINER_REPO_DIR}"
-    git checkout automation
-    cd automation
+    git checkout automation-new
+    git submodule init
+    git submodule update
     ./download.sh
 
+    python3 aws-translate/scripts/package/package.py \
+        --root "${TEST_CORPUS}" \
+        -o "${TEST_CORPUS}/bundles" \
+        -s "Public-Tests"
+
     ln -sf "${TEST_CORPUS}" "${TEST_CORPUS_LINK}"
-    ln -sf "${TEST_CORPUS_CUSTOM}" "${TEST_CORPUS_CUSTOM_LINK}"
     ln -sf "${RUN_APPTAINER_SH}" "${RUN_APPTAINER_SH_LINK}"
 else
     echo "Found ${CONTAINER_REPO_DIR}"

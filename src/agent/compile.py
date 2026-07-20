@@ -106,9 +106,10 @@ class Compile:
         timeout: float | None = None,
         fix: bool = False,
         dump_cargo_logs: Path | None = None,
+        cwd: Path | None = None,
     ) -> tuple[CargoResult, str]:
         """
-        Runs cargo build in the current directory, which needs to be a Rust project.
+        Runs cargo build in the given directory, which needs to be a Rust project.
 
         Note that enabling `fix` results in
           first running `cargo fix` and then `cargo build`.
@@ -119,6 +120,8 @@ class Compile:
         timeout = timeout or self.timeout
 
         params_commmon = [
+            "--manifest-path",
+            "Cargo.toml",
             "--workspace",
             "--all-targets",
             "--message-format",
@@ -151,6 +154,7 @@ class Compile:
                     check=True,
                     capture_output=True,
                     text=True,
+                    cwd=cwd,
                 )
                 if dump_cargo_logs:
                     logger.info(f"Dumping cargo fix logs to {dump_cargo_logs}")
@@ -163,6 +167,7 @@ class Compile:
                 check=True,
                 capture_output=True,
                 text=True,
+                cwd=cwd,
             )
             if dump_cargo_logs:
                 logger.info(f"Dumping cargo logs to {dump_cargo_logs}")
@@ -464,8 +469,6 @@ def get_parser():
 
 
 def main():
-    from os import chdir
-
     from agent.representation import print_exit_on_error
     from agent.utils import setLevel
 
@@ -481,11 +484,10 @@ def main():
 
     compile = Compile(not args.cargo_debug, args.timeout)
 
-    chdir(args.project_dir)
-
     res_common, err = compile.run_compile(
         fix=args.fix,
         dump_cargo_logs=dump_cargo_logs,
+        cwd=args.project_dir,
     )
     print_exit_on_error(res_common, err)
 

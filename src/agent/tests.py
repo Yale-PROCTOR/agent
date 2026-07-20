@@ -19,7 +19,7 @@ from openhands.sdk import (
 from openhands.sdk.tool import ToolExecutor
 from pydantic import ConfigDict, Field
 
-from agent.representation import TestsResult, TestsResultItem
+from agent.representation import ImmutableTestsResult, TestsResultItem
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -28,13 +28,13 @@ logger = getLogger(__name__)
 class Tests:
     __test__ = False
 
-    def __init__(self, timeout: float, disable: bool = False):
+    def __init__(self, timeout: float):
         self.timeout = timeout
-        self.disable = disable
 
     def _parse_xml(self, xml_path: Path, test_vectors_path: Path) -> TestsResultItem:
         if not xml_path.exists():
-            raise FileNotFoundError(xml_path)
+            logger.warning(f"File not found: {xml_path}")
+            return TestsResultItem()
 
         with xml_path.open("rt") as fp:
             xmlsoup = BeautifulSoup(fp, "xml")
@@ -85,11 +85,11 @@ class Tests:
 
         return TestsResultItem(**ret_dct)
 
-    def run_tests(self, timeout: float | None = None) -> tuple[TestsResult, str]:
-        if self.disable:
-            logger.info("Tests are disabled")
-            return TestsResult(res_data=TestsResultItem()), ""
-
+    def run_tests(
+        self,
+        timeout: float | None = None,
+        cwd: Path | None = None,
+    ) -> tuple[ImmutableTestsResult, str]:
         timeout = timeout or self.timeout
 
         script = "run_tests"
@@ -98,10 +98,18 @@ class Tests:
         if script_path is None:
             msg = f"Internal error: Script not found in PATH: {script}"
             logger.error(msg)
-            return TestsResult(res_data=TestsResultItem()), msg
+            return ImmutableTestsResult(res_data=TestsResultItem()), msg
 
-        test_vectors_path = "../test_vectors"
+        cwd_path = cwd if cwd else Path.cwd()
+
+        if not (cwd_path / "Cargo.toml").exists():
+            msg = f"Cargo.toml not found in {cwd_path}"
+            logger.error(msg)
+            return ImmutableTestsResult(res_data=TestsResultItem()), msg
+
+        test_vectors_path = cwd_path / "../test_vectors"
         res_xml = ".tests.xml"
+        res_xml_path = cwd_path / res_xml
         args = [script_path, ".", res_xml, "--verbose"]
 
         try:
@@ -111,8 +119,9 @@ class Tests:
                 check=True,
                 capture_output=True,
                 text=True,
+                cwd=cwd,
             )
-            res_item = self._parse_xml(Path(res_xml), Path(test_vectors_path))
+            res_item = self._parse_xml(res_xml_path, test_vectors_path)
             error = ""
 
         except subprocess.CalledProcessError as e:
@@ -126,9 +135,9 @@ class Tests:
             error = str(e)
 
         finally:
-            Path(res_xml).unlink(missing_ok=True)
+            res_xml_path.unlink(missing_ok=True)
 
-        return TestsResult(res_data=res_item), error
+        return ImmutableTestsResult(res_data=res_item), error
 
 
 _RUN_TESTS_DESCRIPTION = """\
@@ -163,9 +172,9 @@ class RunTestsObservation(Observation):
         extra="forbid", frozen=True, arbitrary_types_allowed=True
     )
 
-    result: TestsResult = Field(
+    result: ImmutableTestsResult = Field(
         description="class containing the tests statistics",
-        default_factory=lambda: TestsResult(res_data=TestsResultItem()),
+        default_factory=lambda: ImmutableTestsResult(res_data=TestsResultItem()),
     )
     error: str = Field(
         description="optional error messages during test execution",
@@ -181,8 +190,8 @@ class RunTestsObservation(Observation):
 
 
 class RunTestsExecutor(ToolExecutor):
-    def __init__(self, timeout: float, disable: bool = False):
-        self.tests = Tests(timeout, disable)
+    def __init__(self, timeout: float):
+        self.tests = Tests(timeout)
 
     def __call__(self, action: RunTestsAction, conversation: object = None):
         result, error = self.tests.run_tests()
@@ -208,9 +217,8 @@ class RunTestsTool(ToolDefinition[RunTestsAction, RunTestsObservation]):
 def _make_tests_tools(
     conv_state,
     timeout: float,
-    disable: bool = False,
 ) -> Sequence[ToolDefinition]:
-    executor = RunTestsExecutor(timeout, disable)
+    executor = RunTestsExecutor(timeout)
     return [
         *RunTestsTool.create(executor),
     ]
@@ -248,7 +256,6 @@ def get_parser():
 
 
 def main():
-    from os import chdir
 
     from agent.representation import print_exit_on_error
     from agent.utils import setLevel
@@ -260,9 +267,8 @@ def main():
         setLevel(logger, "DEBUG")
 
     tests = Tests(args.timeout)
-    chdir(args.project_dir)
 
-    res_tests, err = tests.run_tests()
+    res_tests, err = tests.run_tests(cwd=args.project_dir)
     print_exit_on_error(res_tests, err)
 
     print(res_tests.format_readable())

@@ -35,7 +35,7 @@ class Clippy:
         self.lint_to_group_dct = lint_to_group_dct
         self.timeout = timeout
 
-    def rustup_add_clippy(self, timeout: float | None = None):
+    def rustup_add_clippy(self, timeout: float | None = None, cwd: Path | None = None):
         """
         Runs the command to add clippy according to the current project if necessary.
         """
@@ -48,6 +48,7 @@ class Clippy:
                 check=True,
                 capture_output=True,
                 text=True,
+                cwd=cwd,
             )
 
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
@@ -166,9 +167,10 @@ class Clippy:
         fix: bool = False,
         ccc_counts: bool = False,
         dump_cargo_logs: Path | None = None,
+        cwd: Path | None = None,
     ) -> tuple[CargoResult, str]:
         """
-        Runs clippy in the current directory, which needs to be a Rust project.
+        Runs clippy in the given directory, which needs to be a Rust project.
         Note that due to certain limitations, enabling `fix` results in
           first running `cargo clippy --fix` and then `cargo clippy`.
 
@@ -181,6 +183,8 @@ class Clippy:
         args_common = [
             "cargo",
             "clippy",
+            "--manifest-path",
+            "Cargo.toml",
             "--message-format",
             "json",
             "--workspace",
@@ -189,12 +193,8 @@ class Clippy:
 
         # fmt: off
         lint_args = [
-            "-A", "clippy::all",
+            "-W", "clippy::all",
             "-D", "clippy::correctness",
-            "-W", "clippy::suspicious",
-            "-W", "clippy::complexity",
-            "-W", "clippy::perf",
-            "-W", "clippy::style",
         ]
         # fmt: on
 
@@ -228,6 +228,7 @@ class Clippy:
                     check=True,
                     capture_output=True,
                     text=True,
+                    cwd=cwd,
                 )
                 if dump_cargo_logs:
                     logger.info(f"Dumping clippy fix logs to {dump_cargo_logs}")
@@ -240,6 +241,7 @@ class Clippy:
                 check=True,
                 capture_output=True,
                 text=True,
+                cwd=cwd,
             )
             if dump_cargo_logs:
                 logger.info(f"Dumping clippy logs to {dump_cargo_logs}")
@@ -547,7 +549,6 @@ def get_parser():
 
 
 def main():
-    from os import chdir
 
     from agent.representation import print_exit_on_error
     from agent.utils import setLevel
@@ -567,13 +568,13 @@ def main():
 
     clippy = Clippy(lint_to_group_dct, args.timeout)
 
-    chdir(args.project_dir)
-    clippy.rustup_add_clippy()
+    clippy.rustup_add_clippy(cwd=args.project_dir)
 
     res_common, err = clippy.run_clippy(
         fix=args.fix,
         ccc_counts=args.include_ccc,
         dump_cargo_logs=dump_cargo_logs,
+        cwd=args.project_dir,
     )
     print_exit_on_error(res_common, err)
 
