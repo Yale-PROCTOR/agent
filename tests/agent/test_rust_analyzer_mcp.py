@@ -1,5 +1,5 @@
 """
-The related rust project lives at tests/rust_fixture/:
+The related rust project lives at tests/agent/rust_fixture/:
   src/shapes.rs  - defines Rectangle, area, perimeter
   src/lib.rs     - has a broken import (use shapes::perimeterr;)
                    that triggers E0432 because of the typo.

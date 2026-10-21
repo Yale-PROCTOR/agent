@@ -16,7 +16,7 @@ from agent.clippy import (
     _make_clippy_tools,
 )
 from agent.representation import CargoResult, CargoResultItemLint
-from tests.conftest import (
+from tests.agent.conftest import (
     get_compiler_log,
     make_clippy_lint,
     make_content,

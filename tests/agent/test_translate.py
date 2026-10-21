@@ -9,7 +9,7 @@ from agent.representation import CargoResult, CargoResultItemLint
 from agent.task import TASK_MODE, Task, TaskTracker, build_proc_id
 from agent.translate import Translate
 from agent.worktree import TaskOutcome
-from tests.conftest import DummyAgent
+from tests.agent.conftest import DummyAgent
 
 
 def make_translate(tmp_path: Path, manager: Any | None = None) -> Translate:
@@ -220,7 +220,7 @@ def test_Translate_enqueue_generation_allows_compile_mappl_only(tmp_path: Path):
 
 
 def test_Translate_refresh_main_state_uses_source_descriptors(tmp_path: Path):
-    from tests.conftest import make_participant_pair
+    from tests.agent.conftest import make_participant_pair
 
     translate = make_translate(tmp_path)
     try:

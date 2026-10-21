@@ -9,7 +9,7 @@ from agent.representation import (
     MutableTestsResult,
     TestsResultItem,
 )
-from tests.conftest import make_clippy_lint, make_rustc_error, make_rustc_warning
+from tests.agent.conftest import make_clippy_lint, make_rustc_error, make_rustc_warning
 
 
 @pytest.fixture

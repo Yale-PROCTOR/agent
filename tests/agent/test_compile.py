@@ -16,7 +16,7 @@ from agent.compile import (
     _make_compile_tools,
 )
 from agent.representation import CargoResult, CargoResultItemLint
-from tests.conftest import (
+from tests.agent.conftest import (
     get_compiler_log,
     make_content,
     make_rustc_error,
