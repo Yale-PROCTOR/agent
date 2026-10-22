@@ -193,6 +193,8 @@ def test_run_builds_translate_from_config(
         workers=2,
         cargo_debug=True,
         max_attempts=7,
+        test_package="/pkg",
+        testinfra_root="/ti",
     )
 
     translate.run(config)
@@ -205,4 +207,6 @@ def test_run_builds_translate_from_config(
     assert captured["workers"] == 2
     assert captured["release"] is False
     assert captured["max_attempts"] == 7
+    assert captured["test_package"] == Path("/pkg")
+    assert captured["testinfra_root"] == Path("/ti")
     assert isinstance(captured["lint_to_group_dct"], dict)

@@ -12,7 +12,7 @@ from agent.base_agent import BaseAgent
 from agent.clippy_lint_map import ClippyLintMap
 from agent.representation import FILTER_KEY_OPT
 
-PARTICIPANTS = ("compile", "clippy", "tests", "cando_tests")
+PARTICIPANTS = ("compile", "clippy", "testinfra")
 
 TOOL_CALL_PARSER_FLAG = "--tool-call-parser"
 
@@ -91,7 +91,7 @@ class RunConfig(EngineConfig):
     )
     clippy_lint_to_group_json: Path = ClippyLintMap.LINT_TO_GROUP_FILE
     cargo_debug: bool = False
-    disable_participants: list[str] = Field(default_factory=lambda: ["tests"])
+    disable_participants: list[str] = Field(default_factory=list)
     max_attempts: int = 5
 
     # the test oracle

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from agent.participants import (
+    create_cando_tests_participant,
     create_clippy_participant,
     create_compile_participant,
+    create_testinfra_participant,
     create_tests_participant,
     init_stage_participants,
 )
@@ -39,6 +41,16 @@ def test_create_tests_participant():
     assert participant.result_key == "tests_success"
 
 
+def test_create_cando_tests_participant():
+    participant = create_cando_tests_participant(timeout=30.0)
+
+    assert participant.name == "cando_tests"
+    assert participant.schedulable is False
+    assert participant.enqueue_modes == ()
+    assert participant.result_type == "tests"
+    assert participant.result_key == "tests_success"
+
+
 def test_init_stage_participants_all_enabled():
     participants = init_stage_participants(
         release=False,
@@ -49,20 +61,19 @@ def test_init_stage_participants_all_enabled():
 
     assert "compile" in participants
     assert "clippy" in participants
-    assert "tests" in participants
+    assert "testinfra" not in participants
 
 
-def test_init_stage_participants_disables_tests():
+def test_init_stage_participants_disables_clippy():
     participants = init_stage_participants(
         release=False,
         lint_to_group_dct={},
         tool_timeout=60.0,
-        disable_participants=["tests"],
+        disable_participants=["clippy"],
     )
 
     assert "compile" in participants
-    assert "clippy" in participants
-    assert "tests" not in participants
+    assert "clippy" not in participants
 
 
 def test_init_stage_participants_disables_multiple():
@@ -70,12 +81,11 @@ def test_init_stage_participants_disables_multiple():
         release=False,
         lint_to_group_dct={},
         tool_timeout=60.0,
-        disable_participants=["tests", "clippy"],
+        disable_participants=["compile", "clippy"],
     )
 
-    assert "compile" in participants
+    assert "compile" not in participants
     assert "clippy" not in participants
-    assert "tests" not in participants
 
 
 def test_tool_spec_fn_compile():
@@ -112,6 +122,17 @@ def test_tool_spec_fn_tests():
     assert participant.tool_spec_fn(["ignored"]) == {"timeout": 60.0}
 
 
+def test_tool_spec_fn_testinfra():
+    participant = create_testinfra_participant(timeout=60.0)
+
+    assert participant.tool_spec_fn is not None
+    assert participant.tool_spec_fn(["ignored"]) == {
+        "timeout": 60.0,
+        "test_package": None,
+        "root": None,
+    }
+
+
 def test_stage_participant_post_process_compile():
     participant = create_compile_participant(release=True, timeout=30.0)
 
@@ -132,6 +153,13 @@ def test_stage_participant_post_process_clippy():
 
 def test_stage_participant_post_process_tests():
     participant = create_tests_participant(timeout=30.0)
+
+    result = CargoResult(res_data_lint=[])
+    participant.post_process(result)
+
+
+def test_stage_participant_post_process_testinfra():
+    participant = create_testinfra_participant(timeout=30.0)
 
     result = CargoResult(res_data_lint=[])
     participant.post_process(result)

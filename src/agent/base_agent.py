@@ -11,14 +11,13 @@ from openhands.sdk import (
 )
 from openhands.sdk.event import Event
 
-from agent.cando_tests import CANDO_TESTS_TOOLS
 from agent.clippy import CLIPPY_TOOLS
 from agent.compile import COMPILE_TOOLS
 from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS
 from agent.glob import GlobTool
 from agent.grep import GrepTool
-from agent.tests import TESTS_TOOLS
+from agent.testinfra import TESTINFRA_TOOLS
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -87,8 +86,7 @@ class BaseAgent:
     available_tool_names: list[str] = [
         COMPILE_TOOLS,
         CLIPPY_TOOLS,
-        CANDO_TESTS_TOOLS,
-        TESTS_TOOLS,
+        TESTINFRA_TOOLS,
         GIT_TOOLS,
         EDITOR_TOOLS,
         GlobTool.name,

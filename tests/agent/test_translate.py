@@ -24,7 +24,7 @@ def make_translate(tmp_path: Path, manager: Any | None = None) -> Translate:
         filter_key_opts=["tool", "group", "lint", "filename"],
         lint_to_group_dct={},
         release=True,
-        disable_participants=["tests"],
+        disable_participants=[],
         max_attempts=3,
         workers=1,
     )

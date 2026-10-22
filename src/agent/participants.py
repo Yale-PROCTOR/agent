@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import ClassVar, Literal, cast
 
 from pydantic import BaseModel as PydanticBaseModel
@@ -11,6 +12,7 @@ from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.compile import COMPILE_TOOLS, Compile
 from agent.representation import CargoResult, ToolResult
 from agent.task import TASK_MODE
+from agent.testinfra import TESTINFRA_TOOLS, Testinfra
 from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
 
@@ -175,11 +177,38 @@ def create_cando_tests_participant(
     )
 
 
+def create_testinfra_participant(
+    timeout: float,
+    test_package: Path | None = None,
+    root: Path | None = None,
+) -> StageParticipant:
+    def tool_spec_fn(_filter_keys: list[str]) -> dict:
+        return {"timeout": timeout, "test_package": test_package, "root": root}
+
+    tests = Testinfra(timeout, test_package, root)
+    return StageParticipant(
+        name="testinfra",
+        schedulable=False,
+        enqueue_modes=(),
+        result_key="tests_success",
+        result_type="tests",
+        tool_name=TESTINFRA_TOOLS,
+        tool_spec_fn=tool_spec_fn,
+        setup_fn=lambda: tests.run_tests(),
+        refresh_fn=lambda _: tests.run_tests(),
+        check_fn=lambda _: tests.run_tests(),
+        post_process_fn=None,
+        exit_early_fn=None,
+    )
+
+
 def init_stage_participants(
     release: bool,
     lint_to_group_dct: dict,
     tool_timeout: float,
     disable_participants: list[str],
+    test_package: Path | None = None,
+    testinfra_root: Path | None = None,
 ) -> dict[str, StageParticipant]:
     disabled_set = set(disable_participants)
 
@@ -192,13 +221,14 @@ def init_stage_participants(
             lint_to_group_dct=lint_to_group_dct,
             timeout=tool_timeout,
         ),
-        "tests": create_tests_participant(
-            timeout=tool_timeout,
-        ),
-        "cando_tests": create_cando_tests_participant(
-            timeout=tool_timeout,
-        ),
     }
+
+    if test_package is not None:
+        participants["testinfra"] = create_testinfra_participant(
+            timeout=tool_timeout,
+            test_package=test_package,
+            root=testinfra_root,
+        )
 
     for name in disabled_set:
         participants.pop(name, None)

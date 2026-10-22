@@ -57,6 +57,8 @@ class Translate:
         disable_participants: list[str],
         max_attempts: int,
         workers: int,
+        test_package: Path | None = None,
+        testinfra_root: Path | None = None,
     ):
         self.project_id = project_dir.as_posix()
         self.project_dir = project_dir.resolve()
@@ -85,6 +87,8 @@ class Translate:
             lint_to_group_dct=lint_to_group_dct,
             tool_timeout=tool_timeout,
             disable_participants=disable_participants,
+            test_package=test_package,
+            testinfra_root=testinfra_root,
         )
 
         self.tracker = TaskTracker(max_attempts=max_attempts, manager=self.manager)
@@ -863,6 +867,20 @@ def get_parser() -> ArgumentParser:
         help="maximum times to attempt a failed item",
     )
 
+    parser.add_argument(
+        "--test_package",
+        type=Path,
+        default=default("test_package"),
+        help="the proctor test package; enables the testinfra tests participant",
+    )
+
+    parser.add_argument(
+        "--testinfra_root",
+        type=Path,
+        default=default("testinfra_root"),
+        help="the test_infrastructure checkout; $PROCTOR_TESTINFRA_ROOT by default",
+    )
+
     return parser
 
 
@@ -912,6 +930,8 @@ def run(config: RunConfig) -> None:
         disable_participants=config.disable_participants,
         max_attempts=config.max_attempts,
         workers=config.workers or cpu_count() or 1,
+        test_package=config.test_package,
+        testinfra_root=config.testinfra_root,
     ).run()
 
     logger.info(f"Total time: {time() - st:.2f}s")
