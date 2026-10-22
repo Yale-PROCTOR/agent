@@ -17,19 +17,12 @@ PARTICIPANTS = ("compile", "clippy", "tests", "cando_tests")
 TOOL_CALL_PARSER_FLAG = "--tool-call-parser"
 
 
-class RunConfig(BaseModel):
+class EngineConfig(BaseModel):
+    """What `agent.main` needs to run a local inference engine."""
+
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="forbid")
 
-    # where the run happens
-    project_dir: Path
-    res_dir: Path
-
-    # the model and its endpoint
-    agent_type: Literal["openai"] = "openai"
     model_id: str
-    base_url: str | None = None
-    api_key: str | None = None
-    api_key_env: str = "OPENAI_API_KEY"
 
     # the local inference engine, started when `agent_host` is `local_openai`
     agent_host: Literal["local_openai", "remote_openai"] | None = None
@@ -50,6 +43,40 @@ class RunConfig(BaseModel):
         ]
     )
     engine_args: list[str] = Field(default_factory=list)
+    engine_startup_timeout_s: float | None = 1800.0
+
+    @classmethod
+    def default(cls, name: str) -> Any:
+        """The default of field `name`, for the command line parsers."""
+        return cls.model_fields[name].get_default(call_default_factory=True)
+
+    @classmethod
+    def from_namespace(cls, args: Namespace, **overrides: Any) -> Self:
+        """Build from parsed arguments, ignoring options that are not ours."""
+        values = {k: v for k, v in vars(args).items() if k in cls.model_fields}
+        return cls.model_validate({**values, **overrides})
+
+    @model_validator(mode="after")
+    def _local_engine_has_tool_call_parser(self) -> Self:
+        if self.agent_host == "local_openai" and (
+            TOOL_CALL_PARSER_FLAG not in self.engine_args
+        ):
+            raise ValueError(
+                f"required for local_openai: engine_args {TOOL_CALL_PARSER_FLAG} <name>"
+            )
+        return self
+
+
+class RunConfig(EngineConfig):
+    # where the run happens
+    project_dir: Path
+    res_dir: Path
+
+    # the model and its endpoint
+    agent_type: Literal["openai"] = "openai"
+    base_url: str | None = None
+    api_key: str | None = None
+    api_key_env: str = "OPENAI_API_KEY"
 
     # how the work is done
     workers: int | None = None
@@ -70,17 +97,6 @@ class RunConfig(BaseModel):
     # the test oracle
     test_package: Path | None = None
     testinfra_root: Path | None = None
-
-    @classmethod
-    def default(cls, name: str) -> Any:
-        """The default of field `name`, for the command line parsers."""
-        return cls.model_fields[name].get_default(call_default_factory=True)
-
-    @classmethod
-    def from_namespace(cls, args: Namespace, **overrides: Any) -> Self:
-        """Build from parsed arguments, ignoring options that are not ours."""
-        values = {k: v for k, v in vars(args).items() if k in cls.model_fields}
-        return cls.model_validate({**values, **overrides})
 
     @field_validator("custom_tools")
     @classmethod
@@ -105,13 +121,3 @@ class RunConfig(BaseModel):
         if unknown:
             raise ValueError(f"unknown participants: {unknown}")
         return names
-
-    @model_validator(mode="after")
-    def _local_engine_has_tool_call_parser(self) -> Self:
-        if self.agent_host == "local_openai" and (
-            TOOL_CALL_PARSER_FLAG not in self.engine_args
-        ):
-            raise ValueError(
-                f"required for local_openai: engine_args {TOOL_CALL_PARSER_FLAG} <name>"
-            )
-        return self

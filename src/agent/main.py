@@ -1,9 +1,7 @@
 import os
 import shutil
-import socket
 import subprocess
 import time
-from abc import abstractmethod
 from argparse import (
     REMAINDER,
     ArgumentDefaultsHelpFormatter,
@@ -11,12 +9,13 @@ from argparse import (
     Namespace,
     RawDescriptionHelpFormatter,
 )
-from io import TextIOWrapper
 from pathlib import Path
-from subprocess import Popen
 from sys import stderr
 
-from agent.config import RunConfig
+from pydantic import ValidationError
+
+from agent.config import EngineConfig
+from agent.engine import get_local_engine
 from agent.translate import get_parser as translate_get_parser
 from agent.utils import getLogger
 
@@ -103,187 +102,6 @@ class Apptainer:
         ]
 
 
-class InferenceEngine:
-    def __init__(
-        self,
-        name: str,
-        first_port: int,
-        last_port: int,
-    ):
-        self.name = name
-        self.first_port = first_port
-        self.last_port = last_port
-        self.base_url: str | None = None
-        self.process: Popen[bytes] | None = None
-        self.log_fp: TextIOWrapper | None = None
-
-    def is_available_port(self, port: int) -> bool:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            return s.connect_ex(("localhost", port)) != 0
-
-    def get_available_port(self, first_port: int, last_port: int) -> int | None:
-        for port in range(first_port, last_port + 1):
-            if self.is_available_port(port):
-                return port
-
-        return None
-
-    @abstractmethod
-    def _create_cmd_info(
-        self,
-        model_id: str,
-        host: str,
-        port: int,
-        args: list[str],
-    ) -> tuple[str, list[str]]:
-        raise NotImplementedError()
-
-    def start(
-        self,
-        model_id: str,
-        args: list[str],
-        port: int | None = None,
-    ) -> bool:
-        host = "localhost"
-        name = self.name
-
-        log_dir = Path(f"{name}_logs")
-        log_dir.mkdir(exist_ok=True)
-        log_path = log_dir / f"{name}_{time.time_ns()}.log"
-        log_fp = log_path.open("w")
-
-        if port is None:
-            port = self.get_available_port(self.first_port, self.last_port)
-            if port is None:
-                range = f"[{self.first_port}, {self.last_port}]"
-                logger.critical(f"No available port found in {range}")
-                return False
-
-        base_url, cmd = self._create_cmd_info(model_id, host, port, args)
-
-        logger.info(
-            f"starting local inference engine\n"
-            f"name: {name}\n"
-            f"port: {port}\n"
-            f"logs: {log_path}\n"
-            f"cmd: {' '.join(cmd)}\n"
-        )
-
-        process = subprocess.Popen(
-            cmd,
-            stdout=log_fp,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-
-        # wait for the executable to connect
-        while True:
-            if process.poll() is not None:
-                logger.critical(f"{name} terminated abruptly")
-                log_fp.close()
-                return False
-
-            try:
-                with socket.create_connection((host, port), timeout=1):
-                    break
-
-            except (TimeoutError, ConnectionRefusedError, OSError):
-                logger.info(f"waiting for {name} to connect to {host}:{port}")
-                time.sleep(10)
-
-        logger.info(f"{name} is connected")
-
-        self.process = process
-        self.log_fp = log_fp
-        self.base_url = base_url
-        return True
-
-    def stop(self):
-        logger.info(f"shutting down {self.name}")
-
-        if self.process:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-
-        if self.log_fp:
-            self.log_fp.close()
-
-        logger.info(f"{self.name} has shut down")
-
-
-class VLLM(InferenceEngine):
-    def __init__(
-        self,
-        first_port: int = 8000,
-        last_port: int = 8100,
-    ):
-        super().__init__(
-            name="vllm",
-            first_port=first_port,
-            last_port=last_port,
-        )
-
-    def _create_cmd_info(
-        self,
-        model_id: str,
-        host: str,
-        port: int,
-        args: list[str],
-    ) -> tuple[str, list[str]]:
-        base_url = f"http://localhost:{port}/v1"
-
-        cmd = [
-            "vllm",
-            "serve",
-            "--host",
-            host,
-            "--port",
-            f"{port}",
-            *args,
-            model_id,
-        ]
-
-        return base_url, cmd
-
-
-class SGLang(InferenceEngine):
-    def __init__(
-        self,
-        first_port: int = 8000,
-        last_port: int = 8100,
-    ):
-        super().__init__(
-            name="sglang",
-            first_port=first_port,
-            last_port=last_port,
-        )
-
-    def _create_cmd_info(
-        self,
-        model_id: str,
-        host: str,
-        port: int,
-        args: list[str],
-    ) -> tuple[str, list[str]]:
-        base_url = f"http://localhost:{port}/v1"
-
-        cmd = [
-            "sglang",
-            "--host",
-            host,
-            "--port",
-            f"{port}",
-            "--model-path",
-            model_id,
-            *args,
-        ]
-
-        return base_url, cmd
-
-
 def copy_rust_project(source_dir, dest_dir):
     source_path = Path(source_dir)
     dest_path = Path(dest_dir)
@@ -331,31 +149,6 @@ class Translation:
         translate_parser = translate_get_parser()
         return translate_parser.parse_args(new_args)
 
-    def get_local_engine(model_id: str, args: Namespace) -> InferenceEngine | None:
-        if "--tool-call-parser" not in args.engine_args:
-            logger.critical(
-                "required for local_openai: --engine_args --tool-call-parser <name>"
-            )
-            return None
-
-        engine_info = {
-            "vllm": (VLLM, args.default_vllm_args),
-            "sglang": (SGLang, args.default_sglang_args),
-        }
-
-        engine_cls, default_engine_args = engine_info.get(args.engine, (None, None))
-        if engine_cls is None:
-            logger.info(f"Not supported engine: {args.engine}")
-            return None
-
-        engine: InferenceEngine = engine_cls()
-        all_engine_args = default_engine_args + args.engine_args
-        ok = engine.start(model_id, all_engine_args)
-        if not ok:
-            return None
-
-        return engine
-
     def run_single(
         project_dir: Path,
         translate_args: list[str],
@@ -400,7 +193,13 @@ class Translation:
         engine = None
 
         if args.agent_host == "local_openai":
-            engine = Translation.get_local_engine(args.model_id, args)
+            try:
+                engine_config = EngineConfig.from_namespace(args)
+            except ValidationError as e:
+                logger.critical(f"Invalid engine configuration: {e}")
+                return
+
+            engine = get_local_engine(engine_config)
             if not engine:
                 logger.critical("Failed to initialize engine")
                 return
@@ -665,26 +464,26 @@ def get_parser() -> ArgumentParser:
     parser_trans.add_argument(
         "--engine",
         choices=["vllm", "sglang"],
-        default=RunConfig.default("engine"),
+        default=EngineConfig.default("engine"),
         help="select the local inference engine",
     )
     parser_trans.add_argument(
         "--default_vllm_args",
         nargs="*",
-        default=RunConfig.default("default_vllm_args"),
+        default=EngineConfig.default("default_vllm_args"),
         help="default arguments passed to vLLM in addition to --engine_args",
     )
     parser_trans.add_argument(
         "--default_sglang_args",
         nargs="*",
-        default=RunConfig.default("default_sglang_args"),
+        default=EngineConfig.default("default_sglang_args"),
         help="default arguments passed to SGLang in addition to --engine_args",
     )
     parser_trans.add_argument(
         "--engine_args",
         dest="engine_args",
         nargs=REMAINDER,
-        default=RunConfig.default("engine_args"),
+        default=EngineConfig.default("engine_args"),
         help="all arguments after --engine_args are passed to the "
         "local inference engine specified in --engine",
     )
