@@ -403,19 +403,23 @@ def test_participant_can_be_disabled(tmp_path: Path) -> None:
     assert set(participants) == {"compile", "clippy"}
 
 
-def test_deprecated_participants_are_never_created(tmp_path: Path) -> None:
-    assert "tests" not in init(test_package=tmp_path)
-    assert "cando_tests" not in init(test_package=tmp_path)
+def test_legacy_participants_are_never_created(tmp_path: Path) -> None:
+    participants = init(test_package=tmp_path)
+
+    assert "run_tests_script" not in participants
+    assert "cando2_local" not in participants
 
 
 def test_available_tools() -> None:
     names = BaseAgent.available_tool_names
 
     assert TESTINFRA_TOOLS in names
-    assert "tests_tools" not in names
-    assert "cando_tests_tools" not in names
+    assert "run_tests_script_tools" not in names
+    assert "cando2_local_tools" not in names
 
 
-def test_deprecated_participants_are_not_configurable() -> None:
+def test_legacy_participants_are_not_configurable() -> None:
     assert PARTICIPANTS == ("compile", "clippy", "testinfra")
+    assert "run_tests_script" not in PARTICIPANTS
+    assert "cando2_local" not in PARTICIPANTS
     assert RunConfig.default("disable_participants") == []

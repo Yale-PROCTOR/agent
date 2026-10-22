@@ -21,7 +21,7 @@ main = "agent.main:main"
 translate = "agent.translate:main"
 clippy = "agent.clippy:main"
 compile = "agent.compile:main"
-cando_tests = "agent.cando_tests:main"
+cando2_local = "agent.cando2_local:main"
 rust_analyzer_mcp = "agent.rust_analyzer_mcp:main"
 
 

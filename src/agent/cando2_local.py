@@ -1,3 +1,11 @@
+# DEPRECATED: superseded by `agent.testinfra`, which runs the project's tests through
+# test_infrastructure. Kept for reference and manual use only: it is not wired into
+# `init_stage_participants`, `BaseAgent.available_tool_names` or the CLI choices.
+#
+# It is a local re-implementation of the cando2 runner built on the vendored
+# `src/resources/cando2`, which is an older cando2 than the one shipped with
+# test_infrastructure.
+
 from __future__ import annotations
 
 import argparse
@@ -36,7 +44,7 @@ class VectorExecutionResult:
     error: str | None
 
 
-class CandoTests:
+class Cando2Local:
     def __init__(self, timeout: float, global_toolchain: str | None = None):
         self.timeout = timeout
         self.global_toolchain = global_toolchain
@@ -475,8 +483,8 @@ class CandoTests:
                 return VectorExecutionResult(None, None, str(e))
 
 
-_RUN_CANDO_TESTS_DESCRIPTION = """\
-Run end-to-end tests using the cando_tests infrastructure on the current Rust project.
+_RUN_CANDO2_LOCAL_DESCRIPTION = """\
+Run end-to-end tests using the local cando2 infrastructure on the current Rust project.
 
 Use this tool at the start to detect any pre-existing failures - if failures are
 present before any changes, they are inherent to the project and do not need to
@@ -496,12 +504,12 @@ Returns a tuple (results_summary, error_message) where:
 """
 
 
-class RunCandoTestsAction(Action):
-    """Input schema for the cando_tests tool. No parameters needed."""
+class RunCando2LocalAction(Action):
+    """Input schema for the cando2_local tool. No parameters needed."""
 
 
-class RunCandoTestsObservation(Observation):
-    """Output schema for the cando_tests tool."""
+class RunCando2LocalObservation(Observation):
+    """Output schema for the cando2_local tool."""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(
         extra="forbid", frozen=True, arbitrary_types_allowed=True
@@ -524,45 +532,47 @@ class RunCandoTestsObservation(Observation):
         ]
 
 
-class RunCandoTestsExecutor(ToolExecutor):
+class RunCando2LocalExecutor(ToolExecutor):
     def __init__(self, timeout: float, runner_toolchain: str = "nightly-2025-06-23"):
-        self.tests = CandoTests(timeout, global_toolchain=runner_toolchain)
+        self.tests = Cando2Local(timeout, global_toolchain=runner_toolchain)
 
-    def __call__(self, action: RunCandoTestsAction, conversation: object = None):
+    def __call__(self, action: RunCando2LocalAction, conversation: object = None):
         result, error = self.tests.run_tests()
-        return RunCandoTestsObservation(
+        return RunCando2LocalObservation(
             result=result, error=error, is_error=bool(error)
         )
 
 
-class RunCandoTestsTool(ToolDefinition[RunCandoTestsAction, RunCandoTestsObservation]):
+class RunCando2LocalTool(
+    ToolDefinition[RunCando2LocalAction, RunCando2LocalObservation]
+):
     @classmethod
     def create(
         cls,
-        executor: RunCandoTestsExecutor,
-    ) -> Sequence[RunCandoTestsTool]:
+        executor: RunCando2LocalExecutor,
+    ) -> Sequence[RunCando2LocalTool]:
         return [
             cls(
-                description=_RUN_CANDO_TESTS_DESCRIPTION,
-                action_type=RunCandoTestsAction,
-                observation_type=RunCandoTestsObservation,
+                description=_RUN_CANDO2_LOCAL_DESCRIPTION,
+                action_type=RunCando2LocalAction,
+                observation_type=RunCando2LocalObservation,
                 executor=executor,
             )
         ]
 
 
-def _make_cando_tests_tools(
+def _make_cando2_local_tools(
     conv_state,
     timeout: float,
 ) -> Sequence[ToolDefinition]:
-    executor = RunCandoTestsExecutor(timeout)
+    executor = RunCando2LocalExecutor(timeout)
     return [
-        *RunCandoTestsTool.create(executor),
+        *RunCando2LocalTool.create(executor),
     ]
 
 
-CANDO_TESTS_TOOLS = "cando_tests_tools"
-register_tool(CANDO_TESTS_TOOLS, _make_cando_tests_tools)
+CANDO2_LOCAL_TOOLS = "cando2_local_tools"
+register_tool(CANDO2_LOCAL_TOOLS, _make_cando2_local_tools)
 
 
 def get_parser() -> argparse.ArgumentParser:
@@ -600,7 +610,7 @@ def main():
     global_toolchain = args.runner_toolchain
     logger.info(f"Using fixed infrastructure toolchain: {global_toolchain}")
 
-    tester = CandoTests(args.timeout, global_toolchain=global_toolchain)
+    tester = Cando2Local(args.timeout, global_toolchain=global_toolchain)
     result, error = tester.run_tests()
 
     if error:

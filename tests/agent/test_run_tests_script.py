@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from agent.tests import (
-    RunTestsAction,
-    RunTestsExecutor,
-    RunTestsObservation,
-    RunTestsTool,
-    Tests,
-    _make_tests_tools,
+from agent.run_tests_script import (
+    RunTestsScript,
+    RunTestsScriptAction,
+    RunTestsScriptExecutor,
+    RunTestsScriptObservation,
+    RunTestsScriptTool,
+    _make_run_tests_script_tools,
 )
 
 
@@ -110,7 +110,7 @@ def make_test_xml():
 
 def test_Tests_init():
     timeout = 300
-    tests = Tests(timeout)
+    tests = RunTestsScript(timeout)
     assert tests.timeout == timeout
 
 
@@ -146,7 +146,7 @@ def test_Tests__parse_xml(tests, failures, errors, skipped, make_test_xml, monke
     monkeypatch.setattr(Path, "open", mock_open)
     monkeypatch.setattr(Path, "exists", lambda _: True)
 
-    _tests = Tests(300)
+    _tests = RunTestsScript(300)
     item = _tests._parse_xml(dummy_xml_path, dummy_test_vectors_path)
 
     assert item.tests == tests
@@ -170,24 +170,24 @@ def test_Tests__parse_xml(tests, failures, errors, skipped, make_test_xml, monke
 
 
 def test_TestsToolSet_create_tools():
-    tools = _make_tests_tools(None, timeout=300)
+    tools = _make_run_tests_script_tools(None, timeout=300)
     assert len(tools) == 1
-    assert isinstance(tools[0], RunTestsTool)
+    assert isinstance(tools[0], RunTestsScriptTool)
 
 
 def test_TestsToolSet_create_executor():
-    tools = _make_tests_tools(None, timeout=300)
-    assert isinstance(tools[0].executor, RunTestsExecutor)
+    tools = _make_run_tests_script_tools(None, timeout=300)
+    assert isinstance(tools[0].executor, RunTestsScriptExecutor)
 
 
 def test_TestsToolSet_create_action_observation_types():
-    tools = _make_tests_tools(None, timeout=300)
-    assert tools[0].action_type is RunTestsAction
+    tools = _make_run_tests_script_tools(None, timeout=300)
+    assert tools[0].action_type is RunTestsScriptAction
 
 
-def test_RunTestsExecutor_init():
-    executor = RunTestsExecutor(timeout=300)
-    assert isinstance(executor.tests, Tests)
+def test_RunTestsScriptExecutor_init():
+    executor = RunTestsScriptExecutor(timeout=300)
+    assert isinstance(executor.tests, RunTestsScript)
     assert executor.tests.timeout == 300
 
 
@@ -205,16 +205,16 @@ def test_RunTestsExecutor_init():
         (10, 0, 0, 10),
     ],
 )
-def test_RunTestsTool_call(
+def test_RunTestsScriptTool_call(
     tests, failures, errors, skipped, make_test_xml, monkeypatch
 ):
     xml_str = make_test_xml(tests, failures, errors, skipped)
     dummy_xml_path = Path("xml_path")
     dummy_test_vectors_path = Path("test_vectors_path")
 
-    tool_list = _make_tests_tools(None, timeout=300)
+    tool_list = _make_run_tests_script_tools(None, timeout=300)
     run_tests_tool = tool_list[0]
-    executor: RunTestsExecutor = run_tests_tool.executor  # type: ignore[assignment]
+    executor: RunTestsScriptExecutor = run_tests_tool.executor  # type: ignore[assignment]
 
     original_parse_xml = executor.tests._parse_xml
 
@@ -231,11 +231,11 @@ def test_RunTestsTool_call(
 
     monkeypatch.setattr(shutil, "which", lambda _: "script_path")
     monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(Tests, "_parse_xml", wrap_parse_xml)
+    monkeypatch.setattr(RunTestsScript, "_parse_xml", wrap_parse_xml)
     monkeypatch.setattr(Path, "open", mock_open)
     monkeypatch.setattr(Path, "exists", lambda _: True)
 
-    observation: RunTestsObservation = run_tests_tool(RunTestsAction())  # type: ignore[assignment]
+    observation: RunTestsScriptObservation = run_tests_tool(RunTestsScriptAction())  # type: ignore[assignment]
 
     assert not observation.is_error
     assert observation.error == ""

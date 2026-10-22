@@ -7,13 +7,13 @@ from typing import ClassVar, Literal, cast
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict
 
-from agent.cando_tests import CANDO_TESTS_TOOLS, CandoTests
+from agent.cando2_local import CANDO2_LOCAL_TOOLS, Cando2Local
 from agent.clippy import CLIPPY_TOOLS, Clippy
 from agent.compile import COMPILE_TOOLS, Compile
 from agent.representation import CargoResult, ToolResult
+from agent.run_tests_script import RUN_TESTS_SCRIPT_TOOLS, RunTestsScript
 from agent.task import TASK_MODE
 from agent.testinfra import TESTINFRA_TOOLS, Testinfra
-from agent.tests import TESTS_TOOLS, Tests
 from agent.utils import getLogger
 
 logger = getLogger(__name__)
@@ -131,20 +131,20 @@ def create_clippy_participant(
     )
 
 
-def create_tests_participant(
+def create_run_tests_script_participant(
     timeout: float,
 ) -> StageParticipant:
     def tool_spec_fn(_filter_keys: list[str]) -> dict:
         return {"timeout": timeout}
 
-    tests = Tests(timeout)
+    tests = RunTestsScript(timeout)
     return StageParticipant(
-        name="tests",
+        name="run_tests_script",
         schedulable=False,
         enqueue_modes=(),
         result_key="tests_success",
         result_type="tests",
-        tool_name=TESTS_TOOLS,
+        tool_name=RUN_TESTS_SCRIPT_TOOLS,
         tool_spec_fn=tool_spec_fn,
         setup_fn=lambda: tests.run_tests(),
         refresh_fn=lambda _: tests.run_tests(),
@@ -154,20 +154,20 @@ def create_tests_participant(
     )
 
 
-def create_cando_tests_participant(
+def create_cando2_local_participant(
     timeout: float,
 ) -> StageParticipant:
     def tool_spec_fn(_filter_keys: list[str]) -> dict:
         return {"timeout": timeout}
 
-    tests = CandoTests(timeout)
+    tests = Cando2Local(timeout)
     return StageParticipant(
-        name="cando_tests",
+        name="cando2_local",
         schedulable=False,
         enqueue_modes=(),
         result_key="tests_success",
         result_type="tests",
-        tool_name=CANDO_TESTS_TOOLS,
+        tool_name=CANDO2_LOCAL_TOOLS,
         tool_spec_fn=tool_spec_fn,
         setup_fn=lambda: tests.run_tests(),
         refresh_fn=lambda _: tests.run_tests(),

@@ -1,3 +1,9 @@
+# DEPRECATED: superseded by `agent.testinfra`, which runs the project's tests through
+# test_infrastructure. Kept for reference and manual use only: it is not wired into
+# `init_stage_participants`, `BaseAgent.available_tool_names` or the CLI choices.
+#
+# It wraps the external Test-Corpus `run_tests` script and parses its JUnit XML report.
+
 from __future__ import annotations
 
 import argparse
@@ -25,7 +31,7 @@ from agent.utils import getLogger
 logger = getLogger(__name__)
 
 
-class Tests:
+class RunTestsScript:
     __test__ = False
 
     def __init__(self, timeout: float):
@@ -161,11 +167,11 @@ Returns a tuple (results_summary, error_message) where:
 """
 
 
-class RunTestsAction(Action):
+class RunTestsScriptAction(Action):
     """Input schema for the run_tests tool. No parameters needed."""
 
 
-class RunTestsObservation(Observation):
+class RunTestsScriptObservation(Observation):
     """Output schema for the run_tests tool."""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(
@@ -189,43 +195,47 @@ class RunTestsObservation(Observation):
         ]
 
 
-class RunTestsExecutor(ToolExecutor):
+class RunTestsScriptExecutor(ToolExecutor):
     def __init__(self, timeout: float):
-        self.tests = Tests(timeout)
+        self.tests = RunTestsScript(timeout)
 
-    def __call__(self, action: RunTestsAction, conversation: object = None):
+    def __call__(self, action: RunTestsScriptAction, conversation: object = None):
         result, error = self.tests.run_tests()
-        return RunTestsObservation(result=result, error=error, is_error=bool(error))
+        return RunTestsScriptObservation(
+            result=result, error=error, is_error=bool(error)
+        )
 
 
-class RunTestsTool(ToolDefinition[RunTestsAction, RunTestsObservation]):
+class RunTestsScriptTool(
+    ToolDefinition[RunTestsScriptAction, RunTestsScriptObservation]
+):
     @classmethod
     def create(
         cls,
-        executor: RunTestsExecutor,
-    ) -> Sequence[RunTestsTool]:
+        executor: RunTestsScriptExecutor,
+    ) -> Sequence[RunTestsScriptTool]:
         return [
             cls(
                 description=_RUN_TESTS_DESCRIPTION,
-                action_type=RunTestsAction,
-                observation_type=RunTestsObservation,
+                action_type=RunTestsScriptAction,
+                observation_type=RunTestsScriptObservation,
                 executor=executor,
             )
         ]
 
 
-def _make_tests_tools(
+def _make_run_tests_script_tools(
     conv_state,
     timeout: float,
 ) -> Sequence[ToolDefinition]:
-    executor = RunTestsExecutor(timeout)
+    executor = RunTestsScriptExecutor(timeout)
     return [
-        *RunTestsTool.create(executor),
+        *RunTestsScriptTool.create(executor),
     ]
 
 
-TESTS_TOOLS = "tests_tools"
-register_tool(TESTS_TOOLS, _make_tests_tools)
+RUN_TESTS_SCRIPT_TOOLS = "run_tests_script_tools"
+register_tool(RUN_TESTS_SCRIPT_TOOLS, _make_run_tests_script_tools)
 
 
 def get_parser():
@@ -266,7 +276,7 @@ def main():
     if args.debug:
         setLevel(logger, "DEBUG")
 
-    tests = Tests(args.timeout)
+    tests = RunTestsScript(args.timeout)
 
     res_tests, err = tests.run_tests(cwd=args.project_dir)
     print_exit_on_error(res_tests, err)

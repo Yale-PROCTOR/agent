@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from agent.participants import (
-    create_cando_tests_participant,
+    create_cando2_local_participant,
     create_clippy_participant,
     create_compile_participant,
+    create_run_tests_script_participant,
     create_testinfra_participant,
-    create_tests_participant,
     init_stage_participants,
 )
 from agent.representation import CargoResult
@@ -31,20 +31,20 @@ def test_create_clippy_participant():
     assert participant.result_key == "clippy_lints_success"
 
 
-def test_create_tests_participant():
-    participant = create_tests_participant(timeout=30.0)
+def test_create_run_tests_script_participant():
+    participant = create_run_tests_script_participant(timeout=30.0)
 
-    assert participant.name == "tests"
+    assert participant.name == "run_tests_script"
     assert participant.schedulable is False
     assert participant.enqueue_modes == ()
     assert participant.result_type == "tests"
     assert participant.result_key == "tests_success"
 
 
-def test_create_cando_tests_participant():
-    participant = create_cando_tests_participant(timeout=30.0)
+def test_create_cando2_local_participant():
+    participant = create_cando2_local_participant(timeout=30.0)
 
-    assert participant.name == "cando_tests"
+    assert participant.name == "cando2_local"
     assert participant.schedulable is False
     assert participant.enqueue_modes == ()
     assert participant.result_type == "tests"
@@ -115,8 +115,8 @@ def test_tool_spec_fn_clippy():
     }
 
 
-def test_tool_spec_fn_tests():
-    participant = create_tests_participant(timeout=60.0)
+def test_tool_spec_fn_run_tests_script():
+    participant = create_run_tests_script_participant(timeout=60.0)
 
     assert participant.tool_spec_fn is not None
     assert participant.tool_spec_fn(["ignored"]) == {"timeout": 60.0}
@@ -151,8 +151,8 @@ def test_stage_participant_post_process_clippy():
     assert isinstance(result, CargoResult)
 
 
-def test_stage_participant_post_process_tests():
-    participant = create_tests_participant(timeout=30.0)
+def test_stage_participant_post_process_run_tests_script():
+    participant = create_run_tests_script_participant(timeout=30.0)
 
     result = CargoResult(res_data_lint=[])
     participant.post_process(result)
