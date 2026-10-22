@@ -9,6 +9,7 @@ from typing import get_args
 
 from agent.base_agent import BaseAgent
 from agent.clippy_lint_map import ClippyLintMap
+from agent.config import PARTICIPANTS, RunConfig
 from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS, Git
 from agent.glob import GlobTool
@@ -737,6 +738,8 @@ class Translate:
 
 
 def get_parser() -> ArgumentParser:
+    default = RunConfig.default
+
     parser = ArgumentParser(
         usage="%(prog)s [options]",
         formatter_class=ArgumentDefaultsHelpFormatter,
@@ -773,21 +776,21 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--workers",
         type=int,
-        default=None,
+        default=default("workers"),
         help="number of worker threads to use",
     )
 
     parser.add_argument(
         "--base_url",
         type=str,
-        default=None,
+        default=default("base_url"),
         help="[openai|required] the base url of the OpenAI endpoint",
     )
 
     parser.add_argument(
         "--api_key",
         type=str,
-        default=None,
+        default=default("api_key"),
         help="[openai] the api key of the OpenAI endpoint "
         "obtained from the environment by default",
     )
@@ -796,7 +799,7 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--custom_tools",
         nargs="*",
-        default=available_tool_names,
+        default=default("custom_tools"),
         choices=available_tool_names,
         help="specify which custom tools to use",
     )
@@ -804,7 +807,7 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--mcp_tools",
         nargs="*",
-        default=[],
+        default=default("mcp_tools"),
         choices=list(BaseAgent.mcp_server_configs.keys()),
         help="specify which mcp tools to use, ",
     )
@@ -812,14 +815,14 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--tool_timeout",
         type=float,
-        default=300.0,
+        default=default("tool_timeout"),
         help="specify the timeout (sec) of compile, clippy, tests tools",
     )
 
     parser.add_argument(
         "--llm_timeout",
         type=float,
-        default=300.0,
+        default=default("llm_timeout"),
         help="specify the timeout (sec) of an agent query",
     )
 
@@ -828,14 +831,14 @@ def get_parser() -> ArgumentParser:
         type=str,
         nargs="*",
         choices=get_args(FILTER_KEY_OPT),
-        default=["tool", "group", "lint", "filename"],
+        default=default("filter_key_opts"),
         help="select and combine filter key options",
     )
 
     parser.add_argument(
         "--clippy_lint_to_group_json",
         type=Path,
-        default=ClippyLintMap.LINT_TO_GROUP_FILE,
+        default=default("clippy_lint_to_group_json"),
         help="the json file with lint to group mappings",
     )
 
@@ -848,90 +851,83 @@ def get_parser() -> ArgumentParser:
     parser.add_argument(
         "--disable_participants",
         nargs="*",
-        default=["tests"],
-        choices=["compile", "clippy", "tests", "cando_tests"],
+        default=default("disable_participants"),
+        choices=PARTICIPANTS,
         help="participants to disable",
     )
 
     parser.add_argument(
         "--max_attempts",
         type=int,
-        default=5,
+        default=default("max_attempts"),
         help="maximum times to attempt a failed item",
     )
 
     return parser
 
 
-def get_agent_from_args(args):
-    agent_type = args.agent_type
+def get_agent(config: RunConfig) -> BaseAgent:
+    if config.agent_type == "openai":
+        api_key = config.api_key or environ.get(config.api_key_env)
+        if not api_key:
+            raise ValueError(
+                f"an api key is required for the openai type: "
+                f"set api_key or ${config.api_key_env}"
+            )
 
-    if agent_type == "openai":
-        if not args.api_key:
-            args.api_key = environ.get("OPENAI_API_KEY", None)
-            if not args.api_key:
-                logger.critical("--api_key is required for the openai type")
-                exit(1)
+        if not config.base_url:
+            raise ValueError("base_url is required for the openai type")
 
-        if not args.base_url:
-            logger.critical("--base_url is required for the openai type")
-            exit(1)
-
-        agent = OpenAIAgent(
-            model_id=args.model_id,
-            base_url=args.base_url,
-            api_key=args.api_key,
+        return OpenAIAgent(
+            model_id=config.model_id,
+            base_url=config.base_url,
+            api_key=api_key,
         )
 
-    else:
-        raise ValueError(f"Invalid agent type: {agent_type}")
+    raise ValueError(f"Invalid agent type: {config.agent_type}")
 
-    return agent
+
+def run(config: RunConfig) -> None:
+    setLevelOH("WARNING")
+    agent = get_agent(config)
+
+    res_dir = Path(config.res_dir).absolute()
+    res_dir.mkdir(parents=True, exist_ok=True)
+
+    clippy_lint_map = ClippyLintMap(lint_to_group_file=config.clippy_lint_to_group_json)
+
+    st = time()
+
+    Translate(
+        project_dir=config.project_dir,
+        res_dir=res_dir,
+        agent=agent,
+        custom_tools=config.custom_tools,
+        mcp_tools=config.mcp_tools,
+        tool_timeout=config.tool_timeout,
+        llm_timeout=config.llm_timeout,
+        filter_key_opts=config.filter_key_opts,
+        lint_to_group_dct=clippy_lint_map.load_lint_to_group(),
+        release=not config.cargo_debug,
+        disable_participants=config.disable_participants,
+        max_attempts=config.max_attempts,
+        workers=config.workers or cpu_count() or 1,
+    ).run()
+
+    logger.info(f"Total time: {time() - st:.2f}s")
 
 
 def main(args: Namespace | None = None):
     if not args:
-        parser = get_parser()
-        args = parser.parse_args()
+        args = get_parser().parse_args()
 
-    setLevelOH("WARNING")
-    agent = get_agent_from_args(args)
+    try:
+        config = RunConfig.from_namespace(args)
+        run(config)
 
-    project_dir = args.project_dir
-
-    res_dir = Path(args.res_dir).absolute()
-    res_dir.mkdir(parents=True, exist_ok=True)
-
-    custom_tools = args.custom_tools
-    mcp_tools = args.mcp_tools
-    tool_timeout = args.tool_timeout
-    llm_timeout = args.llm_timeout
-
-    clippy_lint_map = ClippyLintMap(lint_to_group_file=args.clippy_lint_to_group_json)
-    lint_to_group_dct = clippy_lint_map.load_lint_to_group()
-    release = not args.cargo_debug
-
-    st = time()
-
-    workers = args.workers or cpu_count() or 1
-
-    Translate(
-        project_dir=project_dir,
-        res_dir=res_dir,
-        agent=agent,
-        custom_tools=custom_tools,
-        mcp_tools=mcp_tools,
-        tool_timeout=tool_timeout,
-        llm_timeout=llm_timeout,
-        filter_key_opts=args.filter_key_opts,
-        lint_to_group_dct=lint_to_group_dct,
-        release=release,
-        disable_participants=args.disable_participants,
-        max_attempts=args.max_attempts,
-        workers=workers,
-    ).run()
-
-    logger.info(f"Total time: {time() - st:.2f}s")
+    except ValueError as e:
+        logger.critical(str(e))
+        exit(1)
 
 
 if __name__ == "__main__":

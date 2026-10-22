@@ -16,6 +16,7 @@ from pathlib import Path
 from subprocess import Popen
 from sys import stderr
 
+from agent.config import RunConfig
 from agent.translate import get_parser as translate_get_parser
 from agent.utils import getLogger
 
@@ -664,35 +665,26 @@ def get_parser() -> ArgumentParser:
     parser_trans.add_argument(
         "--engine",
         choices=["vllm", "sglang"],
-        default="vllm",
+        default=RunConfig.default("engine"),
         help="select the local inference engine",
     )
     parser_trans.add_argument(
         "--default_vllm_args",
         nargs="*",
-        default=[
-            "--enable-auto-tool-choice",
-            "--enable-chunked-prefill",
-            "--enable-prefix-caching",
-            "--async-scheduling",
-        ],
+        default=RunConfig.default("default_vllm_args"),
         help="default arguments passed to vLLM in addition to --engine_args",
     )
     parser_trans.add_argument(
         "--default_sglang_args",
         nargs="*",
-        default=[
-            "--chunked-prefill-size",
-            "1024",
-            "--enable-p2p-check",
-        ],
+        default=RunConfig.default("default_sglang_args"),
         help="default arguments passed to SGLang in addition to --engine_args",
     )
     parser_trans.add_argument(
         "--engine_args",
         dest="engine_args",
         nargs=REMAINDER,
-        default=[],
+        default=RunConfig.default("engine_args"),
         help="all arguments after --engine_args are passed to the "
         "local inference engine specified in --engine",
     )
