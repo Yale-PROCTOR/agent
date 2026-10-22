@@ -5,9 +5,9 @@ from contextlib import contextmanager
 from os import chdir, cpu_count, environ
 from pathlib import Path
 from time import monotonic, time
-from typing import get_args
+from typing import Any, get_args
 
-from agent.base_agent import BaseAgent
+from agent.base_agent import AgentResponse, BaseAgent
 from agent.clippy_lint_map import ClippyLintMap
 from agent.config import PARTICIPANTS, RunConfig
 from agent.editor import EDITOR_TOOLS
@@ -28,6 +28,7 @@ from agent.representation import (
     CargoResultItemLint,
     ToolResult,
 )
+from agent.result import RunResult, Usage
 from agent.task import (
     Task,
     TaskTracker,
@@ -99,6 +100,8 @@ class Translate:
         )
         self.workers = workers
         self.worktree_runner: WorktreeTaskRunner | None = None
+        self.initial_lints = 0
+        self.setup_error: str | None = None
 
     @contextmanager
     def _worktree_scope(self, worktree_path: Path):
@@ -128,7 +131,8 @@ class Translate:
     def _setup(self) -> bool:
         cargo_toml = self.project_dir / "Cargo.toml"
         if not cargo_toml.exists():
-            logger.critical(f"{cargo_toml} does not exist")
+            self.setup_error = f"{cargo_toml} does not exist"
+            logger.critical(self.setup_error)
             return False
 
         self.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
@@ -155,6 +159,8 @@ class Translate:
                 f"{result.format_readable('file_count')}"
             )
             participant.post_process(result)
+
+        self.initial_lints = self._count_lints()
 
         for p in self.stage_participants.values():
             if p.schedulable:
@@ -240,6 +246,39 @@ class Translate:
 
         for task in tasks:
             self.queue_manager.put(task)
+
+    def _query_agent(self, **kwargs: Any) -> AgentResponse:
+        """Query the agent and account for the LLM usage of the conversation."""
+        response = self.agent.query(**kwargs)
+
+        try:
+            self.tracker.add_usage(response.usage())
+        except Exception as e:
+            # accounting must never fail a translation
+            logger.warning(f"Could not record the LLM usage: {e}")
+
+        return response
+
+    def usage_summary(self) -> Usage:
+        return self.tracker.get_usage()
+
+    def _count_lints(self) -> int:
+        count = 0
+        for result in self.tracker.get_current_results_snapshot().values():
+            if isinstance(result, CargoResult):
+                count += len(result.res_data_lint)
+        return count
+
+    def _build_result(self, early_exit: bool = False) -> RunResult:
+        return RunResult(
+            early_exit=early_exit,
+            error=self.setup_error,
+            initial_lints=self.initial_lints,
+            final_lints=self._count_lints(),
+            lints=self.tracker.get_lint_metrics_dict(),
+            tasks=self.tracker.get_metrics_dict(),
+            usage=self.usage_summary(),
+        )
 
     def _log_worker_metrics(self):
         metrics_dct = self.tracker.get_metrics_dict()
@@ -361,7 +400,7 @@ class Translate:
         st = time()
         response_str = "No response"
         try:
-            response_str = self.agent.query(
+            response_str = self._query_agent(
                 prompt=prompt,
                 tool_specs=tool_specs,
                 mcp_config=mcp_config,
@@ -445,7 +484,7 @@ class Translate:
         response_str = "No response"
         success = False
         try:
-            response_str = self.agent.query(
+            response_str = self._query_agent(
                 prompt=prompt,
                 tool_specs=tool_specs,
                 mcp_config=mcp_config,
@@ -715,12 +754,12 @@ class Translate:
             except Exception as e:
                 logger.error("Exception found during processing", exc_info=e)
 
-    def run(self):
+    def run(self) -> RunResult:
         try:
             proceed = self._setup()
             if not proceed:
                 self._log_worker_metrics()
-                return
+                return self._build_result(early_exit=self.setup_error is None)
 
             logger.info(f"Starting {self.project_id}")
 
@@ -736,6 +775,7 @@ class Translate:
 
             self._log_processed_items()
             self._log_worker_metrics()
+            return self._build_result()
 
         finally:
             self.manager.shutdown()
@@ -905,7 +945,7 @@ def get_agent(config: RunConfig) -> BaseAgent:
     raise ValueError(f"Invalid agent type: {config.agent_type}")
 
 
-def run(config: RunConfig) -> None:
+def run(config: RunConfig) -> RunResult:
     setLevelOH("WARNING")
     agent = get_agent(config)
 
@@ -916,7 +956,7 @@ def run(config: RunConfig) -> None:
 
     st = time()
 
-    Translate(
+    result = Translate(
         project_dir=config.project_dir,
         res_dir=res_dir,
         agent=agent,
@@ -935,6 +975,7 @@ def run(config: RunConfig) -> None:
     ).run()
 
     logger.info(f"Total time: {time() - st:.2f}s")
+    return result
 
 
 def main(args: Namespace | None = None):

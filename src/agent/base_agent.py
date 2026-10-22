@@ -17,6 +17,7 @@ from agent.editor import EDITOR_TOOLS
 from agent.git_ops import GIT_TOOLS
 from agent.glob import GlobTool
 from agent.grep import GrepTool
+from agent.result import Usage
 from agent.testinfra import TESTINFRA_TOOLS
 from agent.utils import getLogger
 
@@ -69,6 +70,9 @@ class AgentResponse:
         end_sep = end_pre + end_post
 
         return start_sep, end_sep
+
+    def usage(self) -> Usage:
+        return Usage.from_metrics(self.stats.get_combined_metrics().get())
 
     def to_string(self, with_trace: bool = True) -> str:
         metrics_str = json.dumps(self.stats.get_combined_metrics().get(), indent=2)

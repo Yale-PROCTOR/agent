@@ -12,6 +12,7 @@ from agent.representation import (
     CargoResultItemLint,
     ToolResult,
 )
+from agent.result import Usage
 
 if TYPE_CHECKING:
     from agent.participants import StageParticipant
@@ -118,6 +119,8 @@ class TaskTracker:
         self.generation_lock = manager.Lock()
         self.metrics_dict = manager.dict(asdict(TaskMetrics()))
         self.metrics_lock = manager.Lock()
+        self.usage_dict = manager.dict(Usage().model_dump())
+        self.usage_lock = manager.Lock()
         self.current_results = manager.dict()
         self.current_results_lock = manager.Lock()
         self.deferred_items = manager.dict()
@@ -224,6 +227,18 @@ class TaskTracker:
     def add_metric_value(self, metric_name: str, value: float | int):
         with self.metrics_lock:
             self.metrics_dict[metric_name] += value
+
+    def add_usage(self, usage: Usage):
+        if not isinstance(usage, Usage):
+            raise TypeError(f"expected Usage, got {type(usage).__name__}")
+
+        with self.usage_lock:
+            for name, value in usage.model_dump().items():
+                self.usage_dict[name] += value
+
+    def get_usage(self) -> Usage:
+        with self.usage_lock:
+            return Usage(**dict(self.usage_dict))
 
     def get_metrics_dict(self) -> dict[str, int | float]:
         with self.metrics_lock:
