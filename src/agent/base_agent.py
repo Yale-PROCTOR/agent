@@ -42,20 +42,6 @@ class AgentResponse:
             self.trace += f"\n{start_sep}\n\n{event.visualize}\n\n{end_sep}\n"
 
     @staticmethod
-    def create_partial_response(
-        content: str = "-",
-        agent_name: str = "Agent",
-    ) -> AgentResponse:
-        placeholder_event = Event()
-        stats = ConversationStats()
-        return AgentResponse(
-            events=[placeholder_event],
-            stats=stats,
-            stop_reason=f"partial: {content}",
-            agent_name=agent_name,
-        )
-
-    @staticmethod
     def _get_separators(
         title: str,
         sep: str = "=",

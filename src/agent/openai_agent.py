@@ -82,8 +82,6 @@ class OpenAIAgent(BaseAgent):
         conv.set_confirmation_policy(NeverConfirm())
         conv.send_message(prompt)
 
-        exception: Exception | None = None
-
         try:
             if timeout_sec is None:
                 logger.info("Starting conversation without timeout")
@@ -99,12 +97,6 @@ class OpenAIAgent(BaseAgent):
         except Exception as e:
             logger.error(f"Exception during {self.name} query", exc_info=e)
             stop_reason = f"error: {e}"
-
-        if exception is not None:
-            return AgentResponse.create_partial_response(
-                content=str(exception),
-                agent_name=self.name,
-            )
 
         return AgentResponse(
             events=list(conv.state.events),

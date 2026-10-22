@@ -117,6 +117,17 @@ def test_response_without_llm_calls_has_zero_usage() -> None:
     assert AgentResponse(events=[], stats=ConversationStats()).usage() == Usage()
 
 
+def test_dummy_agent_answers_with_an_empty_response() -> None:
+    response = DummyAgent().query("p")
+
+    assert response.usage() == Usage()
+    assert response.stop_reason == "finished"
+
+
+def test_there_is_no_partial_response_placeholder() -> None:
+    assert not hasattr(AgentResponse, "create_partial_response")
+
+
 def _add_usage(tracker: TaskTracker, times: int) -> None:
     for _ in range(times):
         tracker.add_usage(EXPECTED)

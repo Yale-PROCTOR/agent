@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from openhands.sdk import ConversationStats
 
 from agent.base_agent import AgentResponse, BaseAgent
 from agent.participants import StageParticipant
@@ -127,7 +128,7 @@ class DummyAgent(BaseAgent):
         workspace: str | Path | None = None,
         **kwargs,
     ) -> AgentResponse:
-        return AgentResponse.create_partial_response(content="dummy")
+        return AgentResponse(events=[], stats=ConversationStats(), agent_name=self.name)
 
 
 def make_dummy_main_git(
