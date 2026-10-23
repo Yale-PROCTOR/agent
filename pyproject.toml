@@ -1,5 +1,5 @@
 [project]
-name = "agent"
+name = "idm_agent"
 version = "0.1.0"
 description = "Rust Idiomaticity Agent"
 readme = "README.md"
@@ -17,13 +17,13 @@ dependencies = [
 ]
 
 [project.scripts]
-idm-main = "agent.main:main"
-idm-translate = "agent.translate:main"
-idm-stage = "agent.stage:main"
-clippy = "agent.clippy:main"
-compile = "agent.compile:main"
-cando2_local = "agent.cando2_local:main"
-rust_analyzer_mcp = "agent.rust_analyzer_mcp:main"
+idm-main = "idm_agent.main:main"
+idm-translate = "idm_agent.translate:main"
+idm-stage = "idm_agent.stage:main"
+clippy = "idm_agent.clippy:main"
+compile = "idm_agent.compile:main"
+cando2_local = "idm_agent.cando2_local:main"
+rust_analyzer_mcp = "idm_agent.rust_analyzer_mcp:main"
 
 
 [build-system]

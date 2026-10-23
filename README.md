@@ -88,7 +88,7 @@ cd evaluation
 sbatch evaluation.slurm
 ```
 
-The `evaluation.slurm` configures and invokes the `src/agent/main.py` using the `translation` command. For the usage information, use:
+The `evaluation.slurm` configures and invokes the `src/idm_agent/main.py` using the `translation` command. For the usage information, use:
 ```
 # translation specific usage
 uv run idm-main translation --help

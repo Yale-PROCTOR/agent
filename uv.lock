@@ -3,55 +3,6 @@ revision = 3
 requires-python = ">=3.13"
 
 [[package]]
-name = "agent"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "beautifulsoup4" },
-    { name = "func-timeout" },
-    { name = "gitpython" },
-    { name = "lxml" },
-    { name = "mcp" },
-    { name = "openhands-sdk" },
-    { name = "openhands-tools" },
-    { name = "tabulate" },
-    { name = "tomlkit" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pre-commit" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-    { name = "ty" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "beautifulsoup4", specifier = ">=4.14.3" },
-    { name = "func-timeout", specifier = ">=4.3.5" },
-    { name = "gitpython", specifier = ">=3.1.46" },
-    { name = "lxml", specifier = ">=6.0.2" },
-    { name = "mcp", specifier = ">=1.0.0" },
-    { name = "openhands-sdk", specifier = ">=1.11.5" },
-    { name = "openhands-tools", specifier = ">=1.11.5" },
-    { name = "tabulate", specifier = ">=0.9.0" },
-    { name = "tomlkit", specifier = ">=0.15.0" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pre-commit", specifier = ">=4.5.1" },
-    { name = "pytest", specifier = ">=9.0.2" },
-    { name = "pytest-asyncio", specifier = ">=0.25.0" },
-    { name = "pytest-cov", specifier = ">=7.0.0" },
-    { name = "ruff", specifier = ">=0.15.0" },
-    { name = "ty", specifier = ">=0.0.17" },
-]
-
-[[package]]
 name = "aiofile"
 version = "3.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1229,6 +1180,55 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/5b/8d/e8b97e6bd3fb6fb271346f7981362f1e04d6a7463abd0de79e1fda17c067/identify-2.6.16.tar.gz", hash = "sha256:846857203b5511bbe94d5a352a48ef2359532bc8f6727b5544077a0dcfb24980", size = 99360, upload-time = "2026-01-12T18:58:58.201Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b8/58/40fbbcefeda82364720eba5cf2270f98496bdfa19ea75b4cccae79c698e6/identify-2.6.16-py2.py3-none-any.whl", hash = "sha256:391ee4d77741d994189522896270b787aed8670389bfd60f326d677d64a6dfb0", size = 99202, upload-time = "2026-01-12T18:58:56.627Z" },
+]
+
+[[package]]
+name = "idm-agent"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "beautifulsoup4" },
+    { name = "func-timeout" },
+    { name = "gitpython" },
+    { name = "lxml" },
+    { name = "mcp" },
+    { name = "openhands-sdk" },
+    { name = "openhands-tools" },
+    { name = "tabulate" },
+    { name = "tomlkit" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pre-commit" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "ruff" },
+    { name = "ty" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "beautifulsoup4", specifier = ">=4.14.3" },
+    { name = "func-timeout", specifier = ">=4.3.5" },
+    { name = "gitpython", specifier = ">=3.1.46" },
+    { name = "lxml", specifier = ">=6.0.2" },
+    { name = "mcp", specifier = ">=1.0.0" },
+    { name = "openhands-sdk", specifier = ">=1.11.5" },
+    { name = "openhands-tools", specifier = ">=1.11.5" },
+    { name = "tabulate", specifier = ">=0.9.0" },
+    { name = "tomlkit", specifier = ">=0.15.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pre-commit", specifier = ">=4.5.1" },
+    { name = "pytest", specifier = ">=9.0.2" },
+    { name = "pytest-asyncio", specifier = ">=0.25.0" },
+    { name = "pytest-cov", specifier = ">=7.0.0" },
+    { name = "ruff", specifier = ">=0.15.0" },
+    { name = "ty", specifier = ">=0.0.17" },
 ]
 
 [[package]]
