@@ -173,6 +173,41 @@ def test_run_tests_builds_the_command(
     ]
 
 
+def test_evaluate_returns_the_raw_evaluation(
+    monkeypatch: pytest.MonkeyPatch, root: Path, project: Path
+) -> None:
+    payload = evaluation(failing_testcases=[{"name": "1", "message": "m"}])
+    install_runner(monkeypatch, json.dumps(payload))
+
+    result, error = Testinfra(timeout=1, root=root).evaluate(cwd=project)
+
+    assert error == ""
+    assert result == payload
+
+
+def test_evaluate_reports_why_there_is_no_evaluation(
+    monkeypatch: pytest.MonkeyPatch, root: Path, project: Path
+) -> None:
+    install_runner(monkeypatch, "not json")
+
+    result, error = Testinfra(timeout=1, root=root).evaluate(cwd=project)
+
+    assert result is None
+    assert "no JSON" in error
+
+
+def test_the_command_can_be_prefixed(
+    monkeypatch: pytest.MonkeyPatch, root: Path, project: Path
+) -> None:
+    runner = install_runner(monkeypatch, json.dumps(evaluation()))
+
+    Testinfra(timeout=1, root=root, command_prefix=["apptainer", "exec"]).run_tests(
+        cwd=project
+    )
+
+    assert runner.calls[0][0][:4] == ["apptainer", "exec", "uv", "run"]
+
+
 def test_run_tests_without_a_test_package_omits_vectors(
     monkeypatch: pytest.MonkeyPatch, root: Path, project: Path
 ) -> None:

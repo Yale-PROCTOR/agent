@@ -32,7 +32,7 @@ tool_call_parser="qwen3_coder"
 max_model_len="262144"
 gpu_mem_util="0.9"
 
-uv run main translation \
+uv run idm-main translation \
     "${project_dirs[@]}" \
     --postfix "${postfix}" \
     --in_apptainer \

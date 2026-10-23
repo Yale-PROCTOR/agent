@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -16,10 +17,13 @@ from pydantic import ValidationError
 
 from agent.config import EngineConfig
 from agent.engine import get_local_engine
+from agent.testinfra import Testinfra
 from agent.translate import get_parser as translate_get_parser
 from agent.utils import getLogger
 
 logger = getLogger(__name__, is_main=True)
+
+TESTS_TIMEOUT_SEC = 3600.0
 
 
 class Apptainer:
@@ -166,7 +170,7 @@ class Translation:
         cmd = apptainer_cmd + [
             "uv",
             "run",
-            "translate",
+            "idm-translate",
             *translate_args,
         ]
 
@@ -217,6 +221,8 @@ class Translation:
             logger.critical(f"Unknown agent_host: {args.agent_host}")
             return
 
+        translate_args.extend(oracle_args(args))
+
         try:
             for source_project_dir in args.source_project_dirs:
                 source_project_dir = Path(source_project_dir).resolve()
@@ -238,7 +244,12 @@ class Translation:
 
                     Unsafety.run_single(project_dir, apptainer_cmd)
                     Idiomaticity.run_single(project_dir, apptainer_cmd)
-                    Tests.run_single(project_dir, apptainer_cmd)
+                    Tests.run_single(
+                        project_dir,
+                        apptainer_cmd,
+                        args.test_package,
+                        args.testinfra_root,
+                    )
 
                 except Exception as e:
                     logger.error(f"Exception processing {project_dir}", exc_info=e)
@@ -302,27 +313,66 @@ class Idiomaticity:
 
 
 class Tests:
-    def run_single(project_dir: Path, apptainer_cmd: list[str] | None = None):
-        apptainer_cmd = apptainer_cmd or []
-        tests_xml = project_dir / "results/tests.xml"
-        tests_xml.parent.mkdir(parents=True, exist_ok=True)
+    def run_single(
+        project_dir: Path,
+        apptainer_cmd: list[str] | None = None,
+        test_package: Path | None = None,
+        testinfra_root: Path | None = None,
+    ):
+        tests_json = project_dir / "results/tests.json"
+        tests_json.parent.mkdir(parents=True, exist_ok=True)
 
-        cmd = apptainer_cmd + [
-            "run_tests",
-            str(project_dir),
-            str(tests_xml),
-            "--verbose",
-        ]
+        oracle = Testinfra(
+            TESTS_TIMEOUT_SEC,
+            test_package=test_package,
+            root=testinfra_root,
+            command_prefix=apptainer_cmd or [],
+        )
 
         try:
-            subprocess.run(cmd, check=True)
+            evaluation, error = oracle.evaluate(cwd=project_dir)
+            if evaluation is None:
+                logger.error(f"Tests of {project_dir} did not run: {error}")
+                return
+
+            tests_json.write_text(json.dumps(evaluation, indent=2), encoding="utf-8")
 
         except Exception as e:
             logger.error(f"Exception processing {project_dir}", exc_info=e)
 
-    def run(project_dirs: list[Path], apptainer_cmd: list[str] | None = None):
+    def run(
+        project_dirs: list[Path],
+        apptainer_cmd: list[str] | None = None,
+        test_package: Path | None = None,
+        testinfra_root: Path | None = None,
+    ):
         for project_dir in project_dirs:
-            Tests.run_single(project_dir, apptainer_cmd)
+            Tests.run_single(project_dir, apptainer_cmd, test_package, testinfra_root)
+
+
+def oracle_args(args: Namespace) -> list[str]:
+    """The oracle options of `args` as options of `idm-translate`."""
+    forwarded: list[str] = []
+    if args.test_package is not None:
+        forwarded.extend(("--test_package", str(args.test_package)))
+    if args.testinfra_root is not None:
+        forwarded.extend(("--testinfra_root", str(args.testinfra_root)))
+    return forwarded
+
+
+def add_oracle_arguments(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        "--test_package",
+        type=Path,
+        default=None,
+        help="the proctor test package for the testinfra tests",
+    )
+    parser.add_argument(
+        "--testinfra_root",
+        type=Path,
+        default=None,
+        help="the test_infrastructure checkout; $PROCTOR_TESTINFRA_ROOT by default",
+    )
 
 
 class ClippyFix:
@@ -404,6 +454,16 @@ def get_parser() -> ArgumentParser:
         nargs="+",
         help="space-separated paths to source project directories",
     )
+    base_parser.add_argument(
+        "--in_apptainer",
+        action="store_true",
+        help="run in apptainer",
+    )
+    base_parser.add_argument(
+        "--apptainer_common_dir",
+        type=Path,
+        help="[apptainer|required] common bechmark directory to bind in apptainer",
+    )
 
     # main parser
     parser = ArgumentParser()
@@ -452,16 +512,6 @@ def get_parser() -> ArgumentParser:
         help="agent host type",
     )
     parser_trans.add_argument(
-        "--in_apptainer",
-        action="store_true",
-        help="run translation in apptainer",
-    )
-    parser_trans.add_argument(
-        "--apptainer_common_dir",
-        type=Path,
-        help="[apptainer|required] common bechmark directory to bind in apptainer",
-    )
-    parser_trans.add_argument(
         "--engine",
         choices=["vllm", "sglang"],
         default=EngineConfig.default("engine"),
@@ -488,6 +538,8 @@ def get_parser() -> ArgumentParser:
         "local inference engine specified in --engine",
     )
 
+    add_oracle_arguments(parser_trans)
+
     # unsafety
     subparsers.add_parser(
         "unsafety",
@@ -503,11 +555,12 @@ def get_parser() -> ArgumentParser:
     )
 
     # tests
-    subparsers.add_parser(
+    parser_tests = subparsers.add_parser(
         "tests",
         parents=[base_parser],
-        help="run tests",
+        help="run tests with testinfra",
     )
+    add_oracle_arguments(parser_tests)
 
     # clippy
     parser_clippy = subparsers.add_parser(
@@ -558,7 +611,12 @@ def main():
             Idiomaticity.run(args.source_project_dirs, apptainer_cmd)
 
         elif args.mode == "tests":
-            Tests.run(args.source_project_dirs, apptainer_cmd)
+            Tests.run(
+                args.source_project_dirs,
+                apptainer_cmd,
+                args.test_package,
+                args.testinfra_root,
+            )
 
         elif args.mode == "clippy_fix":
             ClippyFix.run(args.source_project_dirs, args.postfix, apptainer_cmd)

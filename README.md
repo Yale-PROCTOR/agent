@@ -40,15 +40,16 @@ sbatch evaluation.slurm
 The `evaluation.slurm` configures and invokes the `src/agent/main.py` using the `translation` command. For the usage information, use:
 ```
 # translation specific usage
-uv run main translation --help
+uv run idm-main translation --help
 ```
 
 ## Project scripts
 
 Some useful scripts that the `pyproject.toml` exposes in order to run as main files are:
 
-- main
-- translate
+- idm-main
+- idm-translate
+- idm-stage (the proctor pipeline stage)
 - clippy
 - compile
 

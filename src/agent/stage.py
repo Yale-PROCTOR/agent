@@ -24,7 +24,7 @@ OUTPUT_COPY_NAME = "stage_output.json"
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="agent-stage",
+        prog="idm-stage",
         description="Run the idiomaticity agent as a proctor pipeline stage.",
     )
     parser.add_argument("--input", required=True, type=Path, help="stage_input.json")

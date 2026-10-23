@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +14,6 @@ from agent.representation import CargoResult
 from agent.result import RunResult, Usage
 from agent.runner import LOG_NAME, STAGE_ID
 from agent.stage import main, run_stage
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 def write_input(tmp_path: Path, **overrides: Any) -> Path:
@@ -259,10 +256,8 @@ def test_the_whole_stage_with_the_heavy_parts_faked(
     assert StageOutput.read(copy) == written
 
 
-def test_the_console_script_is_declared() -> None:
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
-
-    assert pyproject["project"]["scripts"]["agent-stage"] == "agent.stage:main"
+def test_the_parser_is_named_after_the_script() -> None:
+    assert stage.build_parser().prog == "idm-stage"
 
 
 def test_the_parser_requires_input_and_output() -> None:

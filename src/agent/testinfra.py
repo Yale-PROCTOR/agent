@@ -145,32 +145,50 @@ class Testinfra:
         timeout: float,
         test_package: Path | None = None,
         root: Path | None = None,
+        command_prefix: Sequence[str] = (),
     ):
         self.timeout = timeout
         self.test_package = test_package
         self.root = root or default_testinfra_root()
+        # e.g. the apptainer command to run the evaluation in a container
+        self.command_prefix = list(command_prefix)
 
     def run_tests(
         self,
         timeout: float | None = None,
         cwd: Path | None = None,
     ) -> tuple[ImmutableTestsResult, str]:
+        payload, error = self.evaluate(timeout=timeout, cwd=cwd)
+        if payload is None:
+            return ImmutableTestsResult(res_data=TestsResultItem()), error
+
+        return ImmutableTestsResult(res_data=parse_evaluation(payload)), ""
+
+    def evaluate(
+        self,
+        timeout: float | None = None,
+        cwd: Path | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """The `EvaluationResult` of the project as testinfra printed it.
+
+        None, together with the reason, when there is no evaluation.
+        """
         timeout = timeout or self.timeout
-        empty = ImmutableTestsResult(res_data=TestsResultItem())
 
         root = self.root.resolve()
         if not root.exists():
             msg = f"test_infrastructure root not found at {root}"
             logger.error(msg)
-            return empty, msg
+            return None, msg
 
         project_dir = (cwd if cwd else Path.cwd()).resolve()
         if not project_dir.is_dir():
             msg = f"project directory not found: {project_dir}"
             logger.error(msg)
-            return empty, msg
+            return None, msg
 
         cmd = [
+            *self.command_prefix,
             "uv",
             "run",
             "--directory",
@@ -188,12 +206,12 @@ class Testinfra:
             out = run_process(cmd, timeout)
         except Exception as e:
             logger.error("Exception occurred during testinfra run", exc_info=e)
-            return empty, str(e)
+            return None, str(e)
 
         if out.timed_out:
             msg = f"testinfra timed out after {timeout}s"
             logger.warning(msg)
-            return empty, msg
+            return None, msg
 
         payload = _find_json(out.stdout)
         if payload is None:
@@ -203,9 +221,9 @@ class Testinfra:
                 f"{out.stderr[-OUTPUT_TAIL_CHARS:].strip()}"
             )
             logger.warning(msg)
-            return empty, msg
+            return None, msg
 
-        return ImmutableTestsResult(res_data=parse_evaluation(payload)), ""
+        return payload, ""
 
 
 _TESTINFRA_DESCRIPTION = """\
