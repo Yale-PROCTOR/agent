@@ -19,6 +19,7 @@ dependencies = [
 [project.scripts]
 main = "agent.main:main"
 translate = "agent.translate:main"
+agent-stage = "agent.stage:main"
 clippy = "agent.clippy:main"
 compile = "agent.compile:main"
 cando2_local = "agent.cando2_local:main"

@@ -77,6 +77,15 @@ def failure(stage_id: str, error: str) -> StageOutput:
     )
 
 
+def artifacts_dir_for(stage_input: StageInput) -> Path | None:
+    """Where the run writes what explains it, never inside the delivered project."""
+    if stage_input.outputs.artifacts_dir is not None:
+        return stage_input.outputs.artifacts_dir
+
+    destination = stage_input.outputs.rust_project
+    return None if destination is None else destination.parent / "artifacts"
+
+
 def build_stage_config(stage_input: StageInput) -> RunConfig:
     """Describe the run the envelope is asking for.
 
@@ -94,9 +103,7 @@ def build_stage_config(stage_input: StageInput) -> RunConfig:
         raw["model_id"] = raw.pop("model")
 
     raw["project_dir"] = destination
-    raw["res_dir"] = (
-        stage_input.outputs.artifacts_dir or destination.parent / "artifacts"
-    )
+    raw["res_dir"] = artifacts_dir_for(stage_input)
     if stage_input.inputs.test_package is not None and "test_package" not in raw:
         raw["test_package"] = stage_input.inputs.test_package
     if stage_input.framework.workdir is not None and "workdir" not in raw:
