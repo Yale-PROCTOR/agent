@@ -1,0 +1,44 @@
+id = "idiomaticity"
+version = "0.1.0"
+description = "Resolve the rustc and clippy lints of a translated Rust project with an LLM agent."
+
+exec = ["idm-stage"]
+warmup = ["bash", "setup.sh"]
+
+[requires]
+rust_project = "required"
+c_project    = "unused"
+# Optional: without a test package the project's tests are not run.
+test_package = "optional"
+rule_set     = "unused"
+
+[produces]
+rust_project = true
+rule_set     = false
+
+# Documentation only; the stage validates its own config and rejects keys it does not know.
+# The model is not taken from the pipeline's `framework.llm`: it names an endpoint the
+# stage can talk to, which only the stage config knows. Prefer `api_key_env` to a key.
+[config]
+model = { type = "string", required = true, doc = "model identifier of the OpenAI compatible endpoint (alias: model_id)" }
+base_url = { type = "string", doc = "base URL of the OpenAI compatible endpoint; required unless agent_host is local_openai" }
+api_key_env = { type = "string", default = "OPENAI_API_KEY", doc = "environment variable holding the API key of the endpoint" }
+agent_host = { type = "string", doc = "remote_openai uses base_url as it is; local_openai starts the inference engine below and uses it" }
+engine = { type = "string", default = "vllm", doc = "local inference engine: vllm or sglang" }
+default_vllm_args = { type = "array", default = ["--enable-auto-tool-choice", "--enable-chunked-prefill", "--enable-prefix-caching", "--async-scheduling"], doc = "arguments passed to vLLM before engine_args" }
+default_sglang_args = { type = "array", default = ["--chunked-prefill-size", "1024", "--enable-p2p-check"], doc = "arguments passed to SGLang before engine_args" }
+engine_args = { type = "array", default = [], doc = "extra arguments for the local engine; local_openai needs --tool-call-parser <name>" }
+engine_startup_timeout_s = { type = "number", default = 1800.0, doc = "how long to wait for the local engine to accept connections" }
+workers = { type = "integer", doc = "number of parallel workers; the CPU count when unset" }
+custom_tools = { type = "array", doc = "tools offered to the agent; all of them when unset" }
+mcp_tools = { type = "array", default = [], doc = "MCP servers offered to the agent: sequential_thinking, rust_analyzer_mcp" }
+tool_timeout = { type = "number", default = 300.0, doc = "timeout in seconds of the compile, clippy and test tools" }
+llm_timeout = { type = "number", default = 300.0, doc = "timeout in seconds of one agent query" }
+filter_key_opts = { type = "array", default = ["tool", "group", "lint", "filename"], doc = "how the lints are grouped into tasks" }
+clippy_lint_to_group_json = { type = "string", doc = "JSON file with the lint to group mapping; the bundled one when unset" }
+cargo_debug = { type = "boolean", default = false, doc = "build with the debug profile instead of release" }
+disable_participants = { type = "array", default = [], doc = "checks to switch off: compile, clippy, testinfra" }
+max_attempts = { type = "integer", default = 5, doc = "failed attempts tolerated on one lint before it is given up" }
+test_package = { type = "string", doc = "test package for the testinfra check; the envelope's inputs.test_package when unset" }
+testinfra_root = { type = "string", doc = "test_infrastructure checkout; $PROCTOR_TESTINFRA_ROOT, then src/resources/test_infrastructure when unset" }
+workdir = { type = "string", doc = "scratch space for the git worktrees; the envelope's framework.workdir when unset" }
