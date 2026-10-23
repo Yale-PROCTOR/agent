@@ -73,6 +73,20 @@ class Git:
         self.repo.git.restore(files)
         return f"Unstaged files restored: {self._comma_join(files)}"
 
+    def commit_all(self, message: str) -> bool:
+        """Commit everything that is not ignored; False if there was nothing to do.
+
+        Worktrees start from HEAD, so state that only lives in the working tree
+        would be missing from them.
+        """
+        self.repo.git.add("-A")
+        if not self.repo.index.diff("HEAD"):
+            return False
+
+        self.repo.git.commit(["--no-verify", "-m", message])
+        logger.info(f"Committed the working tree: {message}")
+        return True
+
     def git_commit(self, message: str) -> str:
         staged_changes = self.repo.index.diff("HEAD")
 

@@ -589,3 +589,63 @@ def test_Git_merge_branch_to_main_ff_detached(tmpdir):
     # Calling git_merge_branch_to_main_ff should not raise TypeError
     with pytest.raises((GitCommandError, ValueError)):
         git_detached.git_merge_branch_to_main_ff(branch)
+
+
+@pytest.fixture
+def git_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "tester")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "tester@example.com")
+
+
+def test_Git_commit_all_commits_a_dirty_tree(tmp_path: Path, git_identity: None):
+    git = Git(tmp_path)
+    (tmp_path / "tracked.rs").write_text("fn main() {}")
+    git.git_add(["tracked.rs"])
+    git.git_commit("add tracked")
+
+    (tmp_path / "tracked.rs").write_text("fn main() { 1; }")
+    (tmp_path / "new.rs").write_text("pub fn f() {}")
+
+    assert git.commit_all("baseline") is True
+
+    assert git.git_status() == ""
+    assert not git.repo.untracked_files
+    assert git.repo.head.commit.message.strip() == "baseline"
+
+
+def test_Git_commit_all_is_a_noop_on_a_clean_tree(tmp_path: Path, git_identity: None):
+    git = Git(tmp_path)
+    head = git.repo.head.commit.hexsha
+
+    assert git.commit_all("baseline") is False
+
+    assert git.repo.head.commit.hexsha == head
+
+
+def test_Git_commit_all_respects_gitignore(tmp_path: Path, git_identity: None):
+    git = Git(tmp_path)
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "artifact").write_text("x")
+    (tmp_path / "keep.rs").write_text("pub fn f() {}")
+
+    assert git.commit_all("baseline") is True
+
+    tracked = git.repo.git.ls_files().splitlines()
+    assert "keep.rs" in tracked
+    assert not any(name.startswith("target/") for name in tracked)
+
+
+def test_Git_commit_all_on_an_existing_repo_with_history(
+    tmp_path: Path, git_identity: None
+):
+    first = Git(tmp_path)
+    (tmp_path / "a.rs").write_text("1")
+    first.git_add(["a.rs"])
+    first.git_commit("add a")
+    (tmp_path / "a.rs").write_text("2")
+
+    reopened = Git(tmp_path)
+
+    assert reopened.commit_all("baseline") is True
+    assert reopened.repo.head.commit.parents[0].message.strip() == "add a"

@@ -60,6 +60,7 @@ class Translate:
         workers: int,
         test_package: Path | None = None,
         testinfra_root: Path | None = None,
+        worktree_dir: Path | None = None,
     ):
         self.project_id = project_dir.as_posix()
         self.project_dir = project_dir.resolve()
@@ -100,6 +101,7 @@ class Translate:
         )
         self.workers = workers
         self.worktree_runner: WorktreeTaskRunner | None = None
+        self.worktree_dir = worktree_dir
         self.initial_lints = 0
         self.setup_error: str | None = None
 
@@ -174,6 +176,7 @@ class Translate:
 
         self.git = Git(self.project_dir)
         self.main_git = self.git
+        self.git.commit_all("Baseline before the idiomaticity run")
         self._ensure_worktree_runner()
 
         return True
@@ -193,6 +196,7 @@ class Translate:
             self.worktree_runner = WorktreeTaskRunner(
                 main_git=self.main_git,
                 merge_lock=self.merge_lock,
+                worktree_parent=self.worktree_dir,
             )
         return self.worktree_runner
 
@@ -921,6 +925,13 @@ def get_parser() -> ArgumentParser:
         help="the test_infrastructure checkout; $PROCTOR_TESTINFRA_ROOT by default",
     )
 
+    parser.add_argument(
+        "--workdir",
+        type=Path,
+        default=default("workdir"),
+        help="scratch space for the git worktrees; next to the project by default",
+    )
+
     return parser
 
 
@@ -972,6 +983,7 @@ def run(config: RunConfig) -> RunResult:
         workers=config.workers or cpu_count() or 1,
         test_package=config.test_package,
         testinfra_root=config.testinfra_root,
+        worktree_dir=config.workdir,
     ).run()
 
     logger.info(f"Total time: {time() - st:.2f}s")

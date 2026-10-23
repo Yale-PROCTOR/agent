@@ -94,6 +94,9 @@ class RunConfig(EngineConfig):
     disable_participants: list[str] = Field(default_factory=list)
     max_attempts: int = 5
 
+    # scratch space; the worktrees live next to the project when unset
+    workdir: Path | None = None
+
     # the test oracle
     test_package: Path | None = None
     testinfra_root: Path | None = None

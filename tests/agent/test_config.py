@@ -145,6 +145,16 @@ def test_remote_openai_needs_no_engine_args() -> None:
     assert make_config(agent_host="remote_openai").engine_args == []
 
 
+def test_workdir_defaults_to_none() -> None:
+    assert make_config().workdir is None
+    assert make_config(workdir="/w").workdir == Path("/w")
+
+
+def test_translate_parser_has_workdir() -> None:
+    assert parse_translate().workdir is None
+    assert parse_translate("--workdir", "/w").workdir == Path("/w")
+
+
 def test_test_package_defaults_to_none() -> None:
     assert make_config().test_package is None
     assert make_config(test_package="/t").test_package == Path("/t")
@@ -195,6 +205,7 @@ def test_run_builds_translate_from_config(
         max_attempts=7,
         test_package="/pkg",
         testinfra_root="/ti",
+        workdir="/wd",
     )
 
     translate.run(config)
@@ -209,4 +220,5 @@ def test_run_builds_translate_from_config(
     assert captured["max_attempts"] == 7
     assert captured["test_package"] == Path("/pkg")
     assert captured["testinfra_root"] == Path("/ti")
+    assert captured["worktree_dir"] == Path("/wd")
     assert isinstance(captured["lint_to_group_dct"], dict)

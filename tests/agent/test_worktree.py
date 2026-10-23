@@ -427,6 +427,26 @@ class TestGitOpsIntegration:
         assert path.parent == project_dir.parent
         assert path.name.startswith(".wt-my-proc-id-")
 
+    def test_worktree_is_created_in_the_given_parent(self, tmp_path: Path):
+        received: dict[str, Any] = {}
+        main_git = _make_main_git(
+            project_dir=Path("/tmp/my-project"),
+            git_worktree_add_fn=lambda b, p: (
+                received.__setitem__("path", p),
+                p.mkdir(parents=True, exist_ok=True),
+                "ok",
+            ),
+        )
+        runner = WorktreeTaskRunner(
+            main_git=main_git,
+            merge_lock=Lock(),
+            worktree_parent=tmp_path / "work",
+        )
+
+        runner.run_task("proc-w", lambda: True, lambda path: _null_scope())
+
+        assert received["path"].parent == tmp_path / "work"
+
     def test_integration_rebase_receives_worktree_path_and_branch(self):
         received: dict[str, Any] = {}
         project_dir = Path("/tmp/my-project")

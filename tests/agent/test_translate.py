@@ -731,3 +731,28 @@ def test_process_single_task_drops_redundant_fail_requeue(tmp_path: Path):
 
         # 2. Verify task was NOT re-queued (because it's now stale)
         assert t.queue_manager.agent_queue.empty()
+
+
+def test_worktree_runner_uses_the_worktree_dir(tmp_path: Path):
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        t.worktree_dir = tmp_path / "work"
+        t.main_git = MagicMock()
+
+        runner = t._ensure_worktree_runner()
+
+        assert runner.worktree_parent == tmp_path / "work"
+
+
+def test_setup_commits_the_dirty_baseline(tmp_path: Path):
+    (tmp_path / "Cargo.toml").write_text("[package]\nname = 'p'\n")
+
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        t.stage_participants = {}
+
+        with patch("agent.translate.Git") as git_cls:
+            assert t._setup() is True
+
+        git_cls.return_value.commit_all.assert_called_once()
+        assert t.main_git is git_cls.return_value

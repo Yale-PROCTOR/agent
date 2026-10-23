@@ -60,9 +60,11 @@ class WorktreeTaskRunner:
         self,
         main_git: Git,
         merge_lock: Any,
+        worktree_parent: Path | None = None,
     ):
         self.main_git: Git = main_git
         self.merge_lock: Any = merge_lock
+        self.worktree_parent: Path | None = worktree_parent
 
     def integrate_branch(
         self,
@@ -125,7 +127,7 @@ class WorktreeTaskRunner:
         branch = build_branch_name(proc_id)
         worktree_path = build_worktree_path(
             proc_id,
-            parent=self.main_git.project_dir.parent,
+            parent=self.worktree_parent or self.main_git.project_dir.parent,
             hidden=True,
         )
         created = False
