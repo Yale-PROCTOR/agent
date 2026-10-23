@@ -179,13 +179,13 @@ def create_cando2_local_participant(
 
 def create_testinfra_participant(
     timeout: float,
-    test_package: Path | None = None,
+    test_vectors: Path | None = None,
     root: Path | None = None,
 ) -> StageParticipant:
     def tool_spec_fn(_filter_keys: list[str]) -> dict:
-        return {"timeout": timeout, "test_package": test_package, "root": root}
+        return {"timeout": timeout, "test_vectors": test_vectors, "root": root}
 
-    tests = Testinfra(timeout, test_package, root)
+    tests = Testinfra(timeout, test_vectors, root)
     return StageParticipant(
         name="testinfra",
         schedulable=False,
@@ -207,7 +207,7 @@ def init_stage_participants(
     lint_to_group_dct: dict,
     tool_timeout: float,
     disable_participants: list[str],
-    test_package: Path | None = None,
+    test_vectors: Path | None = None,
     testinfra_root: Path | None = None,
 ) -> dict[str, StageParticipant]:
     disabled_set = set(disable_participants)
@@ -223,12 +223,11 @@ def init_stage_participants(
         ),
     }
 
-    if test_package is not None:
-        participants["testinfra"] = create_testinfra_participant(
-            timeout=tool_timeout,
-            test_package=test_package,
-            root=testinfra_root,
-        )
+    participants["testinfra"] = create_testinfra_participant(
+        timeout=tool_timeout,
+        test_vectors=test_vectors,
+        root=testinfra_root,
+    )
 
     for name in disabled_set:
         participants.pop(name, None)

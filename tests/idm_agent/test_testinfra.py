@@ -145,7 +145,7 @@ def test_run_tests_builds_the_command(
     runner = install_runner(monkeypatch, json.dumps(evaluation()))
     package = tmp_path / "tests_pkg"
 
-    result, error = Testinfra(timeout=42, test_package=package, root=root).run_tests(
+    result, error = Testinfra(timeout=42, test_vectors=package, root=root).run_tests(
         cwd=project
     )
 
@@ -208,7 +208,7 @@ def test_the_command_can_be_prefixed(
     assert runner.calls[0][0][:4] == ["apptainer", "exec", "uv", "run"]
 
 
-def test_run_tests_without_a_test_package_omits_vectors(
+def test_run_tests_without_no_test_vectors_omits_vectors(
     monkeypatch: pytest.MonkeyPatch, root: Path, project: Path
 ) -> None:
     runner = install_runner(monkeypatch, json.dumps(evaluation()))
@@ -362,7 +362,7 @@ def test_executor_returns_an_observation(
 ) -> None:
     result = ImmutableTestsResult(res_data=TestsResultItem(tests=3, successes=3))
     monkeypatch.setattr(Testinfra, "run_tests", lambda self, **kw: (result, ""))
-    executor = TestinfraExecutor(timeout=5, test_package=None, root=root)
+    executor = TestinfraExecutor(timeout=5, test_vectors=None, root=root)
 
     observation = executor(TestinfraAction())
 
@@ -376,7 +376,7 @@ def test_executor_flags_errors(monkeypatch: pytest.MonkeyPatch, root: Path) -> N
     empty = ImmutableTestsResult(res_data=TestsResultItem())
     monkeypatch.setattr(Testinfra, "run_tests", lambda self, **kw: (empty, "broke"))
 
-    observation = TestinfraExecutor(timeout=5, test_package=None, root=root)(
+    observation = TestinfraExecutor(timeout=5, test_vectors=None, root=root)(
         TestinfraAction()
     )
 
@@ -386,7 +386,7 @@ def test_executor_flags_errors(monkeypatch: pytest.MonkeyPatch, root: Path) -> N
 
 def test_testinfra_participant(tmp_path: Path) -> None:
     participant = create_testinfra_participant(
-        timeout=30.0, test_package=tmp_path / "pkg", root=tmp_path / "root"
+        timeout=30.0, test_vectors=tmp_path / "pkg", root=tmp_path / "root"
     )
 
     assert participant.name == "testinfra"
@@ -397,7 +397,7 @@ def test_testinfra_participant(tmp_path: Path) -> None:
     assert participant.tool_name == TESTINFRA_TOOLS
     assert participant.get_tool_spec([]) == {
         "timeout": 30.0,
-        "test_package": tmp_path / "pkg",
+        "test_vectors": tmp_path / "pkg",
         "root": tmp_path / "root",
     }
 
@@ -407,7 +407,7 @@ def test_testinfra_participant_runs_the_oracle(
 ) -> None:
     result = ImmutableTestsResult(res_data=TestsResultItem(tests=1, successes=1))
     monkeypatch.setattr(Testinfra, "run_tests", lambda self, **kw: (result, ""))
-    participant = create_testinfra_participant(timeout=1.0, test_package=tmp_path)
+    participant = create_testinfra_participant(timeout=1.0, test_vectors=tmp_path)
 
     assert participant.setup() == (result, "")
     assert participant.refresh() == (result, "")
@@ -424,22 +424,24 @@ def init(**kwargs: Any) -> dict[str, Any]:
     )
 
 
-def test_participant_is_absent_without_a_test_package() -> None:
-    assert set(init()) == {"compile", "clippy"}
+def test_participant_is_present_by_default() -> None:
+    assert set(init()) == {"compile", "clippy", "testinfra"}
 
 
-def test_participant_is_present_with_a_test_package(tmp_path: Path) -> None:
-    assert set(init(test_package=tmp_path)) == {"compile", "clippy", "testinfra"}
+def test_participant_takes_the_test_vectors_override(tmp_path: Path) -> None:
+    participants = init(test_vectors=tmp_path)
+
+    assert set(participants) == {"compile", "clippy", "testinfra"}
 
 
 def test_participant_can_be_disabled(tmp_path: Path) -> None:
-    participants = init(test_package=tmp_path, disable_participants=["testinfra"])
+    participants = init(test_vectors=tmp_path, disable_participants=["testinfra"])
 
     assert set(participants) == {"compile", "clippy"}
 
 
 def test_legacy_participants_are_never_created(tmp_path: Path) -> None:
-    participants = init(test_package=tmp_path)
+    participants = init(test_vectors=tmp_path)
 
     assert "run_tests_script" not in participants
     assert "cando2_local" not in participants

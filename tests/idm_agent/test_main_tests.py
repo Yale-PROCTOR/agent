@@ -59,13 +59,13 @@ def test_tests_forward_the_apptainer_command_and_the_oracle_options(
     Tests.run_single(
         tmp_path,
         ["apptainer", "exec"],
-        test_package=tmp_path / "pkg",
+        test_vectors=tmp_path / "pkg",
         testinfra_root=tmp_path / "root",
     )
 
     (oracle,) = FakeTestinfra.instances
     assert oracle.kwargs == {
-        "test_package": tmp_path / "pkg",
+        "test_vectors": tmp_path / "pkg",
         "root": tmp_path / "root",
         "command_prefix": ["apptainer", "exec"],
     }
@@ -100,34 +100,34 @@ def test_the_commands_take_the_oracle_options(mode: str) -> None:
             mode,
             "p",
             *(extra if mode == "translation" else []),
-            "--test_package",
+            "--test_vectors",
             "/pkg",
             "--testinfra_root",
             "/root",
         ]
     )
 
-    assert args.test_package == Path("/pkg")
+    assert args.test_vectors == Path("/pkg")
     assert args.testinfra_root == Path("/root")
 
 
 def test_the_oracle_options_default_to_none() -> None:
     args, _ = get_parser().parse_known_args(["tests", "p"])
 
-    assert args.test_package is None
+    assert args.test_vectors is None
     assert args.testinfra_root is None
 
 
 def test_oracle_args_are_forwarded_to_translate() -> None:
-    args = Namespace(test_package=Path("/pkg"), testinfra_root=Path("/root"))
+    args = Namespace(test_vectors=Path("/pkg"), testinfra_root=Path("/root"))
 
     assert oracle_args(args) == [
-        "--test_package",
+        "--test_vectors",
         "/pkg",
         "--testinfra_root",
         "/root",
     ]
-    assert oracle_args(Namespace(test_package=None, testinfra_root=None)) == []
+    assert oracle_args(Namespace(test_vectors=None, testinfra_root=None)) == []
 
 
 @pytest.mark.parametrize("mode", ["tests", "unsafety", "idiomaticity", "clippy_fix"])
@@ -154,13 +154,13 @@ def test_main_runs_the_tests_mode(
     monkeypatch.setattr(Tests, "run", lambda *args: calls.append(args))
     monkeypatch.setattr(
         "sys.argv",
-        ["idm-main", "tests", str(tmp_path), "--test_package", "/pkg"],
+        ["idm-main", "tests", str(tmp_path), "--test_vectors", "/pkg"],
     )
 
     agent_main.main()
 
-    ((project_dirs, apptainer_cmd, test_package, testinfra_root),) = calls
+    ((project_dirs, apptainer_cmd, test_vectors, testinfra_root),) = calls
     assert project_dirs == [tmp_path]
     assert apptainer_cmd == []
-    assert test_package == Path("/pkg")
+    assert test_vectors == Path("/pkg")
     assert testinfra_root is None

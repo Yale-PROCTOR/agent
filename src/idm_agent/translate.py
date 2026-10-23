@@ -61,7 +61,7 @@ class Translate:
         disable_participants: list[str],
         max_attempts: int,
         workers: int,
-        test_package: Path | None = None,
+        test_vectors: Path | None = None,
         testinfra_root: Path | None = None,
         worktree_dir: Path | None = None,
     ):
@@ -92,7 +92,7 @@ class Translate:
             lint_to_group_dct=lint_to_group_dct,
             tool_timeout=tool_timeout,
             disable_participants=disable_participants,
-            test_package=test_package,
+            test_vectors=test_vectors,
             testinfra_root=testinfra_root,
         )
 
@@ -915,10 +915,10 @@ def get_parser() -> ArgumentParser:
     )
 
     parser.add_argument(
-        "--test_package",
+        "--test_vectors",
         type=Path,
-        default=default("test_package"),
-        help="the proctor test package; enables the testinfra tests participant",
+        default=default("test_vectors"),
+        help="external test vectors for testinfra, instead of the project's own",
     )
 
     parser.add_argument(
@@ -984,7 +984,7 @@ def run(config: RunConfig) -> RunResult:
         disable_participants=config.disable_participants,
         max_attempts=config.max_attempts,
         workers=config.workers or cpu_count() or 1,
-        test_package=config.test_package,
+        test_vectors=config.test_vectors,
         testinfra_root=config.testinfra_root,
         worktree_dir=config.workdir,
     ).run()

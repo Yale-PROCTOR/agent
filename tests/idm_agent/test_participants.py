@@ -61,7 +61,7 @@ def test_init_stage_participants_all_enabled():
 
     assert "compile" in participants
     assert "clippy" in participants
-    assert "testinfra" not in participants
+    assert "testinfra" in participants
 
 
 def test_init_stage_participants_disables_clippy():
@@ -128,7 +128,7 @@ def test_tool_spec_fn_testinfra():
     assert participant.tool_spec_fn is not None
     assert participant.tool_spec_fn(["ignored"]) == {
         "timeout": 60.0,
-        "test_package": None,
+        "test_vectors": None,
         "root": None,
     }
 

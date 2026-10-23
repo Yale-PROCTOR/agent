@@ -1,7 +1,8 @@
 """The test oracle: the project's tests, run by `test_infrastructure`.
 
-`testinfra run --json` evaluates a Rust project against the test vectors of a
-proctor test package and prints an `EvaluationResult`. This is the same oracle
+`testinfra run --json` evaluates a Rust project against the test vectors it
+carries, or against external ones given with `--vectors`, and prints an
+`EvaluationResult`. This is the same oracle
 `discipline_repair` uses; the result is mapped onto `ImmutableTestsResult` so
 it plugs into the existing participant machinery.
 """
@@ -143,12 +144,12 @@ class Testinfra:
     def __init__(
         self,
         timeout: float,
-        test_package: Path | None = None,
+        test_vectors: Path | None = None,
         root: Path | None = None,
         command_prefix: Sequence[str] = (),
     ):
         self.timeout = timeout
-        self.test_package = test_package
+        self.test_vectors = test_vectors
         self.root = root or default_testinfra_root()
         # e.g. the apptainer command to run the evaluation in a container
         self.command_prefix = list(command_prefix)
@@ -199,8 +200,8 @@ class Testinfra:
             str(project_dir),
             "--json",
         ]
-        if self.test_package is not None:
-            cmd.extend(["--vectors", str(self.test_package.resolve())])
+        if self.test_vectors is not None:
+            cmd.extend(["--vectors", str(self.test_vectors.resolve())])
 
         try:
             out = run_process(cmd, timeout)
@@ -287,10 +288,10 @@ class TestinfraExecutor(ToolExecutor):
     def __init__(
         self,
         timeout: float,
-        test_package: Path | None = None,
+        test_vectors: Path | None = None,
         root: Path | None = None,
     ):
-        self.tests = Testinfra(timeout, test_package, root)
+        self.tests = Testinfra(timeout, test_vectors, root)
 
     def __call__(self, action: TestinfraAction, conversation: object = None):
         result, error = self.tests.run_tests()
@@ -318,10 +319,10 @@ class TestinfraTool(ToolDefinition[TestinfraAction, TestinfraObservation]):
 def _make_testinfra_tools(
     conv_state,
     timeout: float,
-    test_package: Path | None = None,
+    test_vectors: Path | None = None,
     root: Path | None = None,
 ) -> Sequence[ToolDefinition]:
-    executor = TestinfraExecutor(timeout, test_package, root)
+    executor = TestinfraExecutor(timeout, test_vectors, root)
     return [
         *TestinfraTool.create(executor),
     ]

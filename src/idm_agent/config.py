@@ -98,7 +98,7 @@ class RunConfig(EngineConfig):
     workdir: Path | None = None
 
     # the test oracle
-    test_package: Path | None = None
+    test_vectors: Path | None = None
     testinfra_root: Path | None = None
 
     @field_validator("custom_tools")

@@ -25,7 +25,7 @@ DOC_TYPES = ("string", "integer", "number", "boolean", "array")
 
 # set by the stage itself, or deliberately left out of the documentation
 SET_BY_THE_STAGE = {"project_dir", "res_dir", "model_id"}
-UNDOCUMENTED = {"api_key", "agent_type"}
+UNDOCUMENTED = {"api_key", "agent_type", "test_vectors"}
 
 
 @pytest.fixture(scope="module")
@@ -69,7 +69,7 @@ def test_the_executable_is_the_stage_script(
 def test_what_the_stage_consumes_and_produces(manifest: dict[str, Any]) -> None:
     assert manifest["requires"] == {
         "rust_project": "required",
-        "test_package": "optional",
+        "test_package": "unused",
         "c_project": "unused",
         "rule_set": "unused",
     }

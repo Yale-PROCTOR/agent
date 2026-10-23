@@ -8,8 +8,8 @@ warmup = ["bash", "setup.sh"]
 [requires]
 rust_project = "required"
 c_project    = "unused"
-# Optional: without a test package the project's tests are not run.
-test_package = "optional"
+# The project carries its own test vectors, so the package is not used.
+test_package = "unused"
 rule_set     = "unused"
 
 [produces]
@@ -39,6 +39,5 @@ clippy_lint_to_group_json = { type = "string", doc = "JSON file with the lint to
 cargo_debug = { type = "boolean", default = false, doc = "build with the debug profile instead of release" }
 disable_participants = { type = "array", default = [], doc = "checks to switch off: compile, clippy, testinfra" }
 max_attempts = { type = "integer", default = 5, doc = "failed attempts tolerated on one lint before it is given up" }
-test_package = { type = "string", doc = "test package for the testinfra check; the envelope's inputs.test_package when unset" }
 testinfra_root = { type = "string", doc = "test_infrastructure checkout; $PROCTOR_TESTINFRA_ROOT, then src/resources/test_infrastructure when unset" }
 workdir = { type = "string", doc = "scratch space for the git worktrees; the envelope's framework.workdir when unset" }

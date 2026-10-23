@@ -108,8 +108,8 @@ class FakeTestinfra:
     error = ""
     instances: list[FakeTestinfra] = []
 
-    def __init__(self, timeout: float, test_package: Path | None, root: Path | None):
-        self.test_package = test_package
+    def __init__(self, timeout: float, test_vectors: Path | None, root: Path | None):
+        self.test_vectors = test_vectors
         FakeTestinfra.instances.append(self)
 
     def run_tests(self, **kwargs: Any):
@@ -166,7 +166,6 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def test_build_stage_config_maps_the_envelope(tmp_path: Path) -> None:
     stage_input = make_input(
         tmp_path,
-        inputs={"test_package": str(tmp_path / "tests")},
         config={"model": "org/model", "base_url": "http://x/v1", "workers": 2},
     )
 
@@ -175,7 +174,6 @@ def test_build_stage_config_maps_the_envelope(tmp_path: Path) -> None:
     assert config.project_dir == tmp_path / "out" / "rust"
     assert config.res_dir == tmp_path / "out" / "artifacts"
     assert config.workdir == tmp_path / "work"
-    assert config.test_package == tmp_path / "tests"
     assert config.model_id == "org/model"
     assert config.base_url == "http://x/v1"
     assert config.workers == 2
@@ -403,7 +401,7 @@ def test_execute_success(tmp_path: Path, fakes: dict[str, Any]) -> None:
     assert output.config_used["model_id"] == "org/model"
     assert "api_key" not in output.config_used
     assert SECRET not in json.dumps(output.config_used)
-    assert FakeTestinfra.instances == []
+    assert len(FakeTestinfra.instances) == 1
 
 
 def test_execute_runs_translate_on_the_output(
@@ -537,12 +535,12 @@ def test_execute_reports_tests_without_gating_on_them(
     FakeTestinfra.result = ImmutableTestsResult(
         res_data=TestsResultItem(tests=4, successes=3, failures=1)
     )
-    stage_input = make_input(tmp_path, inputs={"test_package": str(tmp_path / "pkg")})
+    stage_input = make_input(tmp_path)
 
     output = execute(stage_input)
 
     assert output.status == "success"
-    assert FakeTestinfra.instances[0].test_package == tmp_path / "pkg"
+    assert FakeTestinfra.instances[0].test_vectors is None
     assert output.metrics["tests_total"] == 4
     assert output.metrics["tests_failures"] == 1
     assert output.metrics["tests_errors"] == 0
@@ -553,7 +551,7 @@ def test_execute_reports_a_testinfra_error(
     tmp_path: Path, fakes: dict[str, Any]
 ) -> None:
     FakeTestinfra.error = "testinfra timed out"
-    stage_input = make_input(tmp_path, inputs={"test_package": str(tmp_path / "pkg")})
+    stage_input = make_input(tmp_path)
 
     output = execute(stage_input)
 
@@ -654,3 +652,30 @@ def test_execute_keeps_the_history_of_a_project_with_git(
     delivered = Repo(tmp_path / "out" / "rust")
     assert delivered.head.commit.message.strip() == "from a previous stage"
     assert Repo(source).head.commit.message.strip() == "from a previous stage"
+
+
+def test_the_envelope_test_package_is_not_used_as_vectors(tmp_path: Path) -> None:
+    stage_input = make_input(tmp_path, inputs={"test_package": str(tmp_path / "tests")})
+
+    assert build_stage_config(stage_input).test_vectors is None
+
+
+def test_the_test_vectors_override_is_passed_to_testinfra(
+    tmp_path: Path, fakes: dict[str, Any]
+) -> None:
+    config = {"model": "m", "test_vectors": str(tmp_path / "upstream")}
+
+    execute(make_input(tmp_path, config=config))
+
+    assert FakeTestinfra.instances[0].test_vectors == tmp_path / "upstream"
+
+
+def test_the_tests_are_not_run_when_testinfra_is_disabled(
+    tmp_path: Path, fakes: dict[str, Any]
+) -> None:
+    config = {"model": "m", "disable_participants": ["testinfra"]}
+
+    output = execute(make_input(tmp_path, config=config))
+
+    assert FakeTestinfra.instances == []
+    assert "tests_total" not in output.metrics

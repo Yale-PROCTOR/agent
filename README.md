@@ -20,15 +20,12 @@ pipeline. `stage.toml` declares it as `idiomaticity` and proctor runs it as
 uv run --project <stage-dir> idm-stage --input stage_input.json --output stage_output.json
 ```
 
-It takes the translated Rust project, copies it to the output destination, resolves its
-rustc and clippy lints there and checks that the result builds. The input is never
-modified. It is meant to run last, after the test generation stage: with a test package
-the project's tests (run by `testinfra`) are checked after every fix and reported at the end.
+- It takes the translated Rust project, copies it to the output destination without modifying the input, and resolves its rustc and clippy lints there and checks that the result builds.
+- It is meant to run after the test generation stage, because it relies on the project's own tests generated and run by `testinfra`.
 
 | Contract | Behavior |
 | :--- | :--- |
 | `inputs.rust_project` (required) | copied to `outputs.rust_project`; `target/` is not copied |
-| `inputs.test_package` (optional) | enables the `testinfra` check, `testinfra run --vectors <test_package>` |
 | `outputs.artifacts_dir` | `idiomaticity.log`, the LLM response and status logs, the engine logs and a copy of `stage_output.json` |
 | `framework.workdir` | scratch space for the git worktrees |
 | `config` | the keys of `[config]` in `stage.toml`, unknown keys are rejected |
@@ -51,7 +48,7 @@ api_key_env = "OPENROUTER_API_KEY"
 The stage fails when the output does not build, when the input is unusable or when the
 agent cannot run; fixes that did not succeed are reported in the metrics, not as a failure.
 The metrics are flat: `changed`, `early_exit`, `build_ok`, `initial_lints`, `final_lints`,
-`lints_*` and `tasks_*` counters and, with a test package, `tests_total`, `tests_failures`,
+`lints_*` and `tasks_*` counters and the test results, `tests_total`, `tests_failures`,
 `tests_errors` and `tests_ok`. `usage` is absent when no LLM call was made, and
 `cost_usd` is null unless the endpoint reported a cost.
 

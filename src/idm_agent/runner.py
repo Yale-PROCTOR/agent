@@ -104,8 +104,6 @@ def build_stage_config(stage_input: StageInput) -> RunConfig:
 
     raw["project_dir"] = destination
     raw["res_dir"] = artifacts_dir_for(stage_input)
-    if stage_input.inputs.test_package is not None and "test_package" not in raw:
-        raw["test_package"] = stage_input.inputs.test_package
     if stage_input.framework.workdir is not None and "workdir" not in raw:
         raw["workdir"] = stage_input.framework.workdir
 
@@ -250,10 +248,10 @@ def _check_build(config: RunConfig) -> str:
 
 
 def _run_tests(config: RunConfig) -> tuple[ImmutableTestsResult | None, str]:
-    if config.test_package is None:
+    if "testinfra" in config.disable_participants:
         return None, ""
 
-    oracle = Testinfra(config.tool_timeout, config.test_package, config.testinfra_root)
+    oracle = Testinfra(config.tool_timeout, config.test_vectors, config.testinfra_root)
     return oracle.run_tests(cwd=config.project_dir)
 
 

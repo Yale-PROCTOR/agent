@@ -247,7 +247,7 @@ class Translation:
                     Tests.run_single(
                         project_dir,
                         apptainer_cmd,
-                        args.test_package,
+                        args.test_vectors,
                         args.testinfra_root,
                     )
 
@@ -316,7 +316,7 @@ class Tests:
     def run_single(
         project_dir: Path,
         apptainer_cmd: list[str] | None = None,
-        test_package: Path | None = None,
+        test_vectors: Path | None = None,
         testinfra_root: Path | None = None,
     ):
         tests_json = project_dir / "results/tests.json"
@@ -324,7 +324,7 @@ class Tests:
 
         oracle = Testinfra(
             TESTS_TIMEOUT_SEC,
-            test_package=test_package,
+            test_vectors=test_vectors,
             root=testinfra_root,
             command_prefix=apptainer_cmd or [],
         )
@@ -343,18 +343,18 @@ class Tests:
     def run(
         project_dirs: list[Path],
         apptainer_cmd: list[str] | None = None,
-        test_package: Path | None = None,
+        test_vectors: Path | None = None,
         testinfra_root: Path | None = None,
     ):
         for project_dir in project_dirs:
-            Tests.run_single(project_dir, apptainer_cmd, test_package, testinfra_root)
+            Tests.run_single(project_dir, apptainer_cmd, test_vectors, testinfra_root)
 
 
 def oracle_args(args: Namespace) -> list[str]:
     """The oracle options of `args` as options of `idm-translate`."""
     forwarded: list[str] = []
-    if args.test_package is not None:
-        forwarded.extend(("--test_package", str(args.test_package)))
+    if args.test_vectors is not None:
+        forwarded.extend(("--test_vectors", str(args.test_vectors)))
     if args.testinfra_root is not None:
         forwarded.extend(("--testinfra_root", str(args.testinfra_root)))
     return forwarded
@@ -362,10 +362,10 @@ def oracle_args(args: Namespace) -> list[str]:
 
 def add_oracle_arguments(parser: ArgumentParser) -> None:
     parser.add_argument(
-        "--test_package",
+        "--test_vectors",
         type=Path,
         default=None,
-        help="the proctor test package for the testinfra tests",
+        help="external test vectors for testinfra, instead of the project's own",
     )
     parser.add_argument(
         "--testinfra_root",
@@ -614,7 +614,7 @@ def main():
             Tests.run(
                 args.source_project_dirs,
                 apptainer_cmd,
-                args.test_package,
+                args.test_vectors,
                 args.testinfra_root,
             )
 

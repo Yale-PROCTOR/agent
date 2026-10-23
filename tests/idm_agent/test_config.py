@@ -155,9 +155,9 @@ def test_translate_parser_has_workdir() -> None:
     assert parse_translate("--workdir", "/w").workdir == Path("/w")
 
 
-def test_test_package_defaults_to_none() -> None:
-    assert make_config().test_package is None
-    assert make_config(test_package="/t").test_package == Path("/t")
+def test_test_vectors_defaults_to_none() -> None:
+    assert make_config().test_vectors is None
+    assert make_config(test_vectors="/t").test_vectors == Path("/t")
 
 
 def test_get_agent_requires_base_url() -> None:
@@ -203,7 +203,7 @@ def test_run_builds_translate_from_config(
         workers=2,
         cargo_debug=True,
         max_attempts=7,
-        test_package="/pkg",
+        test_vectors="/pkg",
         testinfra_root="/ti",
         workdir="/wd",
     )
@@ -218,7 +218,7 @@ def test_run_builds_translate_from_config(
     assert captured["workers"] == 2
     assert captured["release"] is False
     assert captured["max_attempts"] == 7
-    assert captured["test_package"] == Path("/pkg")
+    assert captured["test_vectors"] == Path("/pkg")
     assert captured["testinfra_root"] == Path("/ti")
     assert captured["worktree_dir"] == Path("/wd")
     assert isinstance(captured["lint_to_group_dct"], dict)
