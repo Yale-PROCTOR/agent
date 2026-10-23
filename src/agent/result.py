@@ -21,6 +21,8 @@ class Usage(BaseModel):
     output_tokens: int = 0
     reasoning_tokens: int = 0
     cost_usd: float = 0.0
+    # how many calls reported a cost; without any, a cost of 0 means unknown
+    cost_entries: int = 0
 
     @classmethod
     def from_metrics(cls, combined: dict[str, Any]) -> Self:
@@ -33,6 +35,7 @@ class Usage(BaseModel):
             output_tokens=tokens.get("completion_tokens") or 0,
             reasoning_tokens=tokens.get("reasoning_tokens") or 0,
             cost_usd=combined.get("accumulated_cost") or 0.0,
+            cost_entries=len(combined.get("costs") or []),
         )
 
     def __add__(self, other: Usage) -> Usage:

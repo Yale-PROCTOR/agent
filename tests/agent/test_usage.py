@@ -56,6 +56,7 @@ EXPECTED = Usage(
     output_tokens=33,
     reasoning_tokens=7,
     cost_usd=0.75,
+    cost_entries=2,
 )
 
 
@@ -89,6 +90,7 @@ def test_usage_defaults_to_zero() -> None:
         output_tokens=0,
         reasoning_tokens=0,
         cost_usd=0.0,
+        cost_entries=0,
     )
 
 
@@ -101,6 +103,7 @@ def test_usage_add() -> None:
     assert total.output_tokens == 66
     assert total.reasoning_tokens == 14
     assert total.cost_usd == pytest.approx(1.5)
+    assert total.cost_entries == 4
 
 
 def test_usage_from_metrics_maps_openhands_fields() -> None:
