@@ -547,6 +547,18 @@ def test_execute_reports_tests_without_gating_on_them(
     assert output.metrics["tests_ok"] is False
 
 
+def test_execute_reports_the_testinfra_warnings(
+    tmp_path: Path, fakes: dict[str, Any]
+) -> None:
+    FakeTestinfra.result = ImmutableTestsResult(
+        res_data=TestsResultItem(tests=4, successes=4, warnings=["weak vectors"])
+    )
+
+    output = execute(make_input(tmp_path))
+
+    assert output.metadata["tests_warnings"] == ["weak vectors"]
+
+
 def test_execute_reports_a_testinfra_error(
     tmp_path: Path, fakes: dict[str, Any]
 ) -> None:

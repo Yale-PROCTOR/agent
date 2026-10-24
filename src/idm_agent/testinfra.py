@@ -1,7 +1,7 @@
 """The test oracle: the project's tests, run by `test_infrastructure`.
 
 `testinfra run --json` evaluates a Rust project against the test vectors it
-carries, or against external ones given with `--vectors`, and prints an
+carries, or against external ones given with `--test-vectors`, and prints an
 `EvaluationResult`. This is the same oracle
 `discipline_repair` uses; the result is mapped onto `ImmutableTestsResult` so
 it plugs into the existing participant machinery.
@@ -92,31 +92,48 @@ def run_process(cmd: list[str], timeout: float) -> ProcessOutput:
 def parse_evaluation(payload: dict[str, Any]) -> TestsResultItem:
     """Map an `EvaluationResult` onto the result item the participants use.
 
-    A project that does not build or a run that crashes has no failing test
-    vectors, so those are counted as errors and reported like the `build` and
-    `execution` entries of the `run_tests` report.
+    The `status` tells what the counts mean. A project that does not build, a
+    harness that cannot run and a project without test vectors have no failing
+    test vectors, so each is one error, reported as a single entry like the
+    `build` entry of the `run_tests` report. Raises ValueError on an unknown
+    status.
     """
-    failing = list(payload.get("failing_testcases") or [])
-    compiler_errors = [str(e) for e in payload.get("compiler_errors") or []]
+    status = payload.get("status")
+    warnings = [str(w) for w in payload.get("warnings") or []]
     execution_error = str(payload.get("execution_error") or "")
+    tests = int(payload.get("tests_count") or 0)
 
-    incorrect: list[dict] = []
-    errors = int(payload.get("errors_count") or 0)
-    if compiler_errors:
-        errors += len(compiler_errors)
-        incorrect.append({"name": "build", "failure": "\n".join(compiler_errors)})
-    if execution_error:
-        errors += 1
-        incorrect.append({"name": "execution", "failure": execution_error})
-    incorrect.extend(dict(tc) for tc in failing if isinstance(tc, dict))
+    if status in ("ok", "failed"):
+        failing = list(payload.get("failing_testcases") or [])
+        return TestsResultItem(
+            tests=tests,
+            successes=int(payload.get("successes_count") or 0),
+            failures=int(payload.get("failures_count") or 0),
+            errors=int(payload.get("errors_count") or 0),
+            skipped=int(payload.get("skipped_count") or 0),
+            incorrect_testcases=[dict(tc) for tc in failing if isinstance(tc, dict)]
+            or None,
+            warnings=warnings,
+        )
+
+    if status == "build_failed":
+        compiler_errors = [str(e) for e in payload.get("compiler_errors") or []]
+        entry = {
+            "name": "build",
+            "failure": "\n".join(compiler_errors) or execution_error,
+        }
+    elif status == "harness_error":
+        entry = {"name": "harness", "failure": execution_error}
+    elif status == "no_tests":
+        entry = {
+            "name": "no_tests",
+            "failure": execution_error or "the project has no test vectors",
+        }
+    else:
+        raise ValueError(f"unknown testinfra status: {status!r}")
 
     return TestsResultItem(
-        tests=int(payload.get("tests_count") or 0),
-        successes=int(payload.get("successes_count") or 0),
-        failures=int(payload.get("failures_count") or 0),
-        errors=errors,
-        skipped=int(payload.get("skipped_count") or 0),
-        incorrect_testcases=incorrect or None,
+        tests=tests, errors=1, incorrect_testcases=[entry], warnings=warnings
     )
 
 
@@ -163,7 +180,18 @@ class Testinfra:
         if payload is None:
             return ImmutableTestsResult(res_data=TestsResultItem()), error
 
-        return ImmutableTestsResult(res_data=parse_evaluation(payload)), ""
+        if "status" not in payload:
+            msg = "testinfra result has no 'status': is test_infrastructure too old?"
+            logger.error(msg)
+            return ImmutableTestsResult(res_data=TestsResultItem()), msg
+
+        try:
+            item = parse_evaluation(payload)
+        except ValueError as e:
+            logger.error(str(e))
+            return ImmutableTestsResult(res_data=TestsResultItem()), str(e)
+
+        return ImmutableTestsResult(res_data=item), ""
 
     def evaluate(
         self,
@@ -201,7 +229,7 @@ class Testinfra:
             "--json",
         ]
         if self.test_vectors is not None:
-            cmd.extend(["--vectors", str(self.test_vectors.resolve())])
+            cmd.extend(["--test-vectors", str(self.test_vectors.resolve())])
 
         try:
             out = run_process(cmd, timeout)

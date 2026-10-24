@@ -244,6 +244,7 @@ class TestsResultItem(BaseModel):
     skipped: int = 0
     successes: int = 0
     incorrect_testcases: list[dict] | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class TestsResultBase(ToolResult):

@@ -25,7 +25,9 @@ from idm_agent.testinfra import (
 
 
 def evaluation(**overrides: Any) -> dict[str, Any]:
+    passed = overrides.get("passed", True)
     payload: dict[str, Any] = {
+        "status": "ok" if passed else "failed",
         "passed": True,
         "tests_count": 4,
         "successes_count": 4,
@@ -38,6 +40,7 @@ def evaluation(**overrides: Any) -> dict[str, Any]:
         "failing_testcases": [],
         "coverage_percent": None,
         "coverage_summary": None,
+        "warnings": [],
     }
     payload.update(overrides)
     return payload
@@ -103,22 +106,87 @@ def test_parse_evaluation_keeps_failing_testcases() -> None:
     assert item.incorrect_testcases == failing
 
 
-def test_parse_evaluation_counts_build_and_execution_errors() -> None:
+def test_a_build_failure_is_one_error_with_the_diagnostics() -> None:
     item = parse_evaluation(
         evaluation(
+            status="build_failed",
             passed=False,
             tests_count=0,
             successes_count=0,
             compiler_errors=["E0432 unresolved import", "E0425 unknown name"],
-            execution_error="runner crashed",
+            execution_error="cargo build failed",
         )
     )
 
-    assert item.errors == 3
+    assert item.errors == 1
     assert item.incorrect_testcases == [
         {"name": "build", "failure": "E0432 unresolved import\nE0425 unknown name"},
-        {"name": "execution", "failure": "runner crashed"},
     ]
+
+
+def test_a_harness_error_is_one_error_with_its_reason() -> None:
+    item = parse_evaluation(
+        evaluation(
+            status="harness_error",
+            passed=False,
+            tests_count=0,
+            successes_count=0,
+            execution_error="test_vectors/ is missing",
+        )
+    )
+
+    assert item.errors == 1
+    assert item.incorrect_testcases == [
+        {"name": "harness", "failure": "test_vectors/ is missing"}
+    ]
+
+
+def test_no_tests_is_an_error_not_a_green_run() -> None:
+    item = parse_evaluation(
+        evaluation(status="no_tests", passed=False, tests_count=0, successes_count=0)
+    )
+
+    assert item.tests == 0
+    assert item.errors == 1
+    assert item.incorrect_testcases is not None
+    assert item.incorrect_testcases[0]["name"] == "no_tests"
+    assert not ImmutableTestsResult(res_data=item).is_successful(
+        ImmutableTestsResult(res_data=TestsResultItem(tests=4, successes=4))
+    )
+
+
+def test_a_failed_run_keeps_the_counts_of_testinfra() -> None:
+    item = parse_evaluation(
+        evaluation(status="failed", passed=False, successes_count=3, failures_count=1)
+    )
+
+    assert (item.successes, item.failures, item.errors) == (3, 1, 0)
+
+
+def test_the_warnings_are_kept() -> None:
+    item = parse_evaluation(
+        evaluation(warnings=["test_vector_quality_gate: 1 vector is weak"])
+    )
+
+    assert item.warnings == ["test_vector_quality_gate: 1 vector is weak"]
+
+
+def test_an_unknown_status_is_refused() -> None:
+    with pytest.raises(ValueError, match="status"):
+        parse_evaluation(evaluation(status="exploded"))
+
+
+def test_an_evaluation_without_status_is_reported_as_an_old_testinfra(
+    monkeypatch: pytest.MonkeyPatch, root: Path, project: Path
+) -> None:
+    payload = evaluation()
+    del payload["status"]
+    install_runner(monkeypatch, json.dumps(payload))
+
+    result, error = Testinfra(timeout=1, root=root).run_tests(cwd=project)
+
+    assert "status" in error
+    assert result.res_data == TestsResultItem()
 
 
 def test_default_root_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,7 +233,7 @@ def test_run_tests_builds_the_command(
                 "--project-dir",
                 str(project.resolve()),
                 "--json",
-                "--vectors",
+                "--test-vectors",
                 str(package.resolve()),
             ],
             42,
@@ -215,7 +283,7 @@ def test_run_tests_without_no_test_vectors_omits_vectors(
 
     Testinfra(timeout=1, root=root).run_tests(cwd=project)
 
-    assert "--vectors" not in runner.calls[0][0]
+    assert "--test-vectors" not in runner.calls[0][0]
 
 
 def test_run_tests_defaults_to_the_current_directory(

@@ -292,6 +292,8 @@ def _success(
         )
         if tests_error:
             metadata["tests_error"] = tests_error
+        if data.warnings:
+            metadata["tests_warnings"] = data.warnings
 
     local = config.agent_host == "local_openai"
     log = config.res_dir / LOG_NAME
