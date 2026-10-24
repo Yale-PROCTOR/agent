@@ -14,11 +14,13 @@ from idm_agent.config import PARTICIPANTS, RunConfig
 from idm_agent.participants import create_testinfra_participant, init_stage_participants
 from idm_agent.representation import ImmutableTestsResult, TestsResultItem
 from idm_agent.testinfra import (
+    MAX_FAILING_SHOWN,
     TESTINFRA_TOOLS,
     ProcessOutput,
     Testinfra,
     TestinfraAction,
     TestinfraExecutor,
+    TestinfraObservation,
     default_testinfra_root,
     parse_evaluation,
 )
@@ -438,6 +440,37 @@ def test_executor_returns_an_observation(
     assert observation.error == ""
     assert observation.is_error is False
     assert '"tests": 3' in observation.to_llm_content[0].text
+
+
+def failing_result(count: int) -> ImmutableTestsResult:
+    failing = [{"name": f"vec_{i}", "message": "mismatch"} for i in range(count)]
+    return ImmutableTestsResult(
+        res_data=TestsResultItem(
+            tests=count, failures=count, incorrect_testcases=failing
+        )
+    )
+
+
+def test_the_agent_sees_a_bounded_number_of_failing_testcases() -> None:
+    count = MAX_FAILING_SHOWN + 5
+    observation = TestinfraObservation(result=failing_result(count))
+
+    shown = json.loads(observation.to_llm_content[0].text)
+
+    assert shown["failures"] == count
+    assert len(shown["incorrect_testcases"]) == MAX_FAILING_SHOWN + 1
+    assert shown["incorrect_testcases"][0]["name"] == "vec_0"
+    assert "5 more" in shown["incorrect_testcases"][-1]["failure"]
+    # the result itself is untouched
+    assert len(observation.result.res_data.incorrect_testcases or []) == count
+
+
+def test_few_failing_testcases_are_all_shown() -> None:
+    observation = TestinfraObservation(result=failing_result(MAX_FAILING_SHOWN))
+
+    shown = json.loads(observation.to_llm_content[0].text)
+
+    assert len(shown["incorrect_testcases"]) == MAX_FAILING_SHOWN
 
 
 def test_executor_flags_errors(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:

@@ -36,6 +36,8 @@ logger = getLogger(__name__)
 TESTINFRA_ROOT_ENV = "PROCTOR_TESTINFRA_ROOT"
 KILL_GRACE_SEC = 5
 OUTPUT_TAIL_CHARS = 2000
+# testinfra bounds each failing entry, not their number: the agent sees the first ones
+MAX_FAILING_SHOWN = 20
 
 
 def default_testinfra_root() -> Path:
@@ -302,10 +304,27 @@ class TestinfraObservation(Observation):
         default="",
     )
 
+    def _shown_result(self) -> ImmutableTestsResult:
+        """The result with at most `MAX_FAILING_SHOWN` failing test cases."""
+        data = self.result.res_data
+        failing = data.incorrect_testcases or []
+        if len(failing) <= MAX_FAILING_SHOWN:
+            return self.result
+
+        hidden = len(failing) - MAX_FAILING_SHOWN
+        note = {
+            "name": "more",
+            "failure": f"... and {hidden} more failing test cases not shown",
+        }
+        shown = data.model_copy(
+            update={"incorrect_testcases": [*failing[:MAX_FAILING_SHOWN], note]}
+        )
+        return ImmutableTestsResult(res_data=shown)
+
     @property
     def to_llm_content(self) -> Sequence[TextContent]:
         return [
-            TextContent(text=self.result.format_readable() + "\n"),
+            TextContent(text=self._shown_result().format_readable() + "\n"),
             TextContent(text=self.error + "\n"),
         ]
 
