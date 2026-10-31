@@ -81,7 +81,6 @@ class Translate:
         self.manager = multiprocessing.Manager()
 
         self.llm_file_log_dir = res_dir / "llm_response_logs"
-        self.status_logs_dir = res_dir / "status_logs"
 
         self.git: Git
         self.main_git: Git
@@ -141,7 +140,6 @@ class Translate:
             return False
 
         self.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
-        self.status_logs_dir.mkdir(parents=True, exist_ok=True)
 
         chdir(self.project_dir)
 
@@ -366,7 +364,6 @@ class Translate:
 
     def _post_check(
         self,
-        status_json: Path,
         filter_keys: list[str],
         use_fix: bool,
         baseline_results: dict[str, ToolResult],
@@ -376,7 +373,6 @@ class Translate:
             stage_participants=self.stage_participants,
             model_id=self.agent.model_id,
             tracker=self.tracker,
-            status_json=status_json,
             filter_keys=filter_keys,
             use_fix=use_fix,
             baseline_results=baseline_results,
@@ -516,9 +512,7 @@ class Translate:
                 fp.write(f"Took time: {took_time:.2f}s\n")
                 logger.info(f"LLM response stored in {llm_out}")
 
-            status_json = self.status_logs_dir / f"status-{proc_id}.json"
             success = self._post_check(
-                status_json=status_json,
                 filter_keys=filter_keys,
                 use_fix=False,
                 baseline_results=baseline_results,
@@ -533,11 +527,9 @@ class Translate:
     ) -> TaskOutcome:
         proc_id = build_proc_id(task.filter_keys, task.generation)
         filter_keys = task.filter_keys
-        status_json = self.status_logs_dir / f"status-rebase-{proc_id}.json"
 
         def post_rebase_check():
             return self._post_check(
-                status_json=status_json,
                 filter_keys=filter_keys,
                 use_fix=False,
                 baseline_results=baseline_results,
@@ -563,9 +555,7 @@ class Translate:
 
         filter_keys = task.filter_keys
 
-        status_json = self.status_logs_dir / f"status-mappl-{mappl_calls}.json"
         return self._post_check(
-            status_json=status_json,
             filter_keys=filter_keys,
             use_fix=True,
             baseline_results=baseline_results,
@@ -580,12 +570,7 @@ class Translate:
         filter_keys = task.filter_keys
 
         def post_rebase_check():
-            # For machine applicable items, we use a unique name for the
-            # rebase status log. We don't have easy access to mappl_calls
-            # here, so we use proc_id.
-            status_json = self.status_logs_dir / f"status-rebase-mappl-{proc_id}.json"
             return self._post_check(
-                status_json=status_json,
                 filter_keys=filter_keys,
                 use_fix=True,
                 baseline_results=baseline_results,

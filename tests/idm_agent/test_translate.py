@@ -560,7 +560,6 @@ def test_resolve_conflict_success_increments_metric(tmp_path: Path):
     with multiprocessing.Manager() as manager:
         t = make_translate(tmp_path, manager)
         t.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
-        t.status_logs_dir.mkdir(parents=True, exist_ok=True)
 
         # Mock git and agent behavior
         t.git = MagicMock()
@@ -584,7 +583,6 @@ def test_resolve_conflict_failure_increments_metric(tmp_path: Path):
     with multiprocessing.Manager() as manager:
         t = make_translate(tmp_path, manager)
         t.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
-        t.status_logs_dir.mkdir(parents=True, exist_ok=True)
 
         # Mock git and agent behavior
         t.git = MagicMock()
@@ -611,7 +609,6 @@ def test_resolve_conflict_exception_increments_metric(tmp_path: Path):
     with multiprocessing.Manager() as manager:
         t = make_translate(tmp_path, manager)
         t.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
-        t.status_logs_dir.mkdir(parents=True, exist_ok=True)
 
         # Mock git and agent behavior
         t.git = MagicMock()
@@ -756,3 +753,53 @@ def test_setup_commits_the_dirty_baseline(tmp_path: Path):
 
         git_cls.return_value.commit_all.assert_called_once()
         assert t.main_git is git_cls.return_value
+
+
+def test_worker_loop_does_not_create_worker_log_files(tmp_path: Path):
+    with multiprocessing.Manager() as manager:
+        t = make_translate(tmp_path, manager)
+        t.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
+
+        task = make_task(make_item())
+        t.queue_manager.put(task)
+
+        called = []
+
+        def mock_process(worker_id: int, task: Any) -> None:
+            called.append(worker_id)
+            t.queue_manager.is_shutdown = True
+            with t.queue_manager.condition:
+                t.queue_manager.condition.notify_all()
+
+        with patch.object(t, "_process_single_task", side_effect=mock_process):
+            t._worker_loop(0)
+
+        assert called == [0]
+        worker_log = t.llm_file_log_dir / "worker_0.log"
+        assert not worker_log.exists()
+
+
+def test_openai_agent_silences_visualizer():
+    from idm_agent.openai_agent import OpenAIAgent
+
+    agent = OpenAIAgent(
+        model_id="test-model",
+        base_url="https://example.com",
+        api_key="secret",
+    )
+
+    with (
+        patch("idm_agent.openai_agent.LocalConversation") as mock_conv_cls,
+        patch("idm_agent.openai_agent.LLM"),
+        patch("idm_agent.openai_agent.Agent"),
+    ):
+        mock_instance = mock_conv_cls.return_value
+        mock_instance.state.events = []
+        mock_instance.state.execution_status.value = "completed"
+        mock_instance.conversation_stats = MagicMock()
+
+        agent.query("hello world")
+
+        mock_conv_cls.assert_called_once()
+        _, kwargs = mock_conv_cls.call_args
+        assert kwargs.get("visualizer") is None

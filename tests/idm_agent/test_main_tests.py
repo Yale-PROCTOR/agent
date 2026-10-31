@@ -164,3 +164,38 @@ def test_main_runs_the_tests_mode(
     assert apptainer_cmd == []
     assert test_vectors == Path("/pkg")
     assert testinfra_root is None
+
+
+def test_translation_run_creates_work_out_artifacts_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "src_proj"
+    source.mkdir()
+    (source / "Cargo.toml").write_text("[package]\nname = 'p'\n")
+    (source / "lib.rs").write_text("pub fn f() {}\n")
+
+    monkeypatch.setattr(
+        agent_main.Translation, "run_single", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(agent_main.Unsafety, "run_single", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        agent_main.Idiomaticity, "run_single", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(agent_main.Tests, "run_single", lambda *args, **kwargs: None)
+
+    args = Namespace(
+        mode="translation",
+        source_project_dirs=[source],
+        postfix="_test",
+        model_id="org/model",
+        agent_host="remote_openai",
+        test_vectors=None,
+        testinfra_root=None,
+    )
+
+    agent_main.Translation.run(args, [], [])
+
+    dest_root = tmp_path / "src_proj_org--model_test"
+    assert (dest_root / "out" / "rust" / "lib.rs").exists()
+    assert (dest_root / "artifacts" / "idiomaticity.log").exists()
+    assert not (dest_root / "work" / "rust").exists()

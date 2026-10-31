@@ -31,7 +31,7 @@ from idm_agent.envelope import (
 from idm_agent.representation import ImmutableTestsResult
 from idm_agent.result import RunResult, Usage
 from idm_agent.testinfra import Testinfra
-from idm_agent.utils import getLogger
+from idm_agent.utils import empty_directory, getLogger
 
 logger = getLogger(__name__)
 
@@ -86,6 +86,20 @@ def artifacts_dir_for(stage_input: StageInput) -> Path | None:
     return None if destination is None else destination.parent / "artifacts"
 
 
+def work_dir_for(stage_input: StageInput) -> Path:
+    """Where temporary work, compiles, and git worktrees take place."""
+    if stage_input.framework.workdir is not None:
+        return stage_input.framework.workdir
+
+    destination = stage_input.outputs.rust_project
+    if destination is not None:
+        if destination.parent.name == "out":
+            return destination.parent.parent / "work"
+        return destination.parent / "work"
+
+    return Path("work")
+
+
 def build_stage_config(stage_input: StageInput) -> RunConfig:
     """Describe the run the envelope is asking for.
 
@@ -102,10 +116,10 @@ def build_stage_config(stage_input: StageInput) -> RunConfig:
     if "model" in raw and "model_id" not in raw:
         raw["model_id"] = raw.pop("model")
 
-    raw["project_dir"] = destination
+    work_dir = work_dir_for(stage_input)
+    raw["project_dir"] = work_dir / destination.name
     raw["res_dir"] = artifacts_dir_for(stage_input)
-    if stage_input.framework.workdir is not None and "workdir" not in raw:
-        raw["workdir"] = stage_input.framework.workdir
+    raw["workdir"] = work_dir
 
     return RunConfig.model_validate(raw)
 
@@ -178,6 +192,24 @@ def ensure_git_identity() -> None:
         os.environ.setdefault(name, value)
 
 
+def deliver_output(work_project: Path, destination: Path, prepared: Prepared) -> None:
+    """Clean the work project and copy the finalized version to destination."""
+    finalize_output(work_project, prepared)
+
+    def skip_build_output(directory: str, names: list[str]) -> list[str]:
+        if Path(directory) == work_project and "target" in names:
+            return ["target"]
+        return []
+
+    shutil.copytree(
+        work_project,
+        destination,
+        ignore=skip_build_output,
+        symlinks=True,
+        dirs_exist_ok=True,
+    )
+
+
 def execute(stage_input: StageInput) -> StageOutput:
     """Run the stage and describe what happened.
 
@@ -189,6 +221,10 @@ def execute(stage_input: StageInput) -> StageOutput:
     try:
         config = build_stage_config(stage_input)
         assert stage_input.inputs.rust_project is not None
+        assert stage_input.outputs.rust_project is not None
+        destination = stage_input.outputs.rust_project
+        if destination.exists() and any(destination.iterdir()):
+            raise ContractError(f"{destination} is not empty")
         prepared = prepare_output(stage_input.inputs.rust_project, config.project_dir)
     except Exception as error:
         return failure(stage_id, str(error))
@@ -227,7 +263,8 @@ def execute(stage_input: StageInput) -> StageOutput:
             )
 
         tests, tests_error = _run_tests(config)
-        return _success(stage_id, config, result, tests, tests_error)
+        deliver_output(config.project_dir, destination, prepared)
+        return _success(stage_id, config, result, tests, tests_error, destination)
 
     except Exception as error:
         logger.exception("the run failed")
@@ -237,7 +274,8 @@ def execute(stage_input: StageInput) -> StageOutput:
         os.chdir(original_cwd)
         if engine is not None:
             engine.stop()
-        finalize_output(config.project_dir, prepared)
+        if config.workdir is not None:
+            empty_directory(config.workdir)
 
 
 def _check_build(config: RunConfig) -> str:
@@ -261,6 +299,7 @@ def _success(
     result: RunResult,
     tests: ImmutableTestsResult | None,
     tests_error: str,
+    destination: Path | None = None,
 ) -> StageOutput:
     """A completed run, whatever it managed to fix.
 
@@ -303,7 +342,7 @@ def _success(
         stage_id=stage_id,
         stage_version=STAGE_VERSION,
         outputs=OutputDestinations(
-            rust_project=config.project_dir,
+            rust_project=destination or config.project_dir,
             artifacts_dir=config.res_dir,
         ),
         config_used=config.model_dump(

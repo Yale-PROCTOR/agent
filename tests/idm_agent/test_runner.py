@@ -171,7 +171,7 @@ def test_build_stage_config_maps_the_envelope(tmp_path: Path) -> None:
 
     config = build_stage_config(stage_input)
 
-    assert config.project_dir == tmp_path / "out" / "rust"
+    assert config.project_dir == tmp_path / "work" / "rust"
     assert config.res_dir == tmp_path / "out" / "artifacts"
     assert config.workdir == tmp_path / "work"
     assert config.model_id == "org/model"
@@ -410,10 +410,12 @@ def test_execute_runs_translate_on_the_output(
     execute(make_input(tmp_path))
 
     (config,) = fakes["configs"]
-    assert config.project_dir == tmp_path / "out" / "rust"
+    assert config.project_dir == tmp_path / "work" / "rust"
     assert config.res_dir == tmp_path / "out" / "artifacts"
     assert config.workdir == tmp_path / "work"
-    assert FakeCompile.calls[0]["cwd"] == tmp_path / "out" / "rust"
+    assert FakeCompile.calls[0]["cwd"] == tmp_path / "work" / "rust"
+    assert (tmp_path / "out" / "rust" / "src" / "lib.rs").exists()
+    assert not (tmp_path / "work" / "rust").exists()
 
 
 def test_execute_reports_no_usage_when_no_llm_was_called(

@@ -77,6 +77,7 @@ class OpenAIAgent(BaseAgent):
             agent=agent,
             workspace=str(workspace) if workspace else ".",
             persistence_dir=None,
+            visualizer=None,
         )
         conv.set_security_analyzer(None)
         conv.set_confirmation_policy(NeverConfirm())

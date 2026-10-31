@@ -1,7 +1,10 @@
 import logging
+import os
+import shutil
 import sys
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, TextIO
+from pathlib import Path
 from warnings import filterwarnings
 
 _default_logging_format = (
@@ -80,49 +83,63 @@ def removeFileHandler(logger: logging.Logger, handler: logging.Handler):
 
 
 @contextmanager
-def redirectStream(
-    new_out_stream: TextIO | Any,
-    new_err_stream: TextIO | Any,
-    is_main: bool = False,
-):
-    from rich.logging import RichHandler
+def redirect_streams(path: Path) -> Iterator[None]:
+    """Point process stdout, stderr, and logging handlers at `path` until block ends."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved_fds = os.dup(1), os.dup(2)
+    saved_streams = sys.stdout, sys.stderr
 
-    sh = _main_sh if is_main else _common_sh
-    old_sh_stream = None
-    redirect_sh_stream = isinstance(sh, logging.StreamHandler)
+    old_main_stream = _main_sh.stream
+    old_common_stream = _common_sh.stream
 
-    # openhands uses the root logger
-    root_logger = logging.root
+    orig_root_sh = None
     old_root_sh_stream = None
-    orig_root_sh: RichHandler | None = None
-    if root_logger.hasHandlers():
-        handler = logging.root.handlers[0]
-        if isinstance(handler, RichHandler):
-            orig_root_sh = handler
-
-    orig_sys_out = sys.stdout
-    orig_sys_err = sys.stderr
-
-    new_sys_out = new_out_stream or orig_sys_out
-    new_sys_err = new_err_stream or orig_sys_err
-
     try:
-        sys.stdout = new_sys_out
-        sys.stderr = new_sys_err
-        if redirect_sh_stream:
-            old_sh_stream = sh.setStream(new_sys_err)
+        from rich.logging import RichHandler
 
-            if orig_root_sh:
+        root_logger = logging.root
+        if root_logger.hasHandlers():
+            handler = root_logger.handlers[0]
+            if isinstance(handler, RichHandler):
+                orig_root_sh = handler
                 old_root_sh_stream = orig_root_sh.console.file
-                orig_root_sh.console.file = new_out_stream
-        yield
+    except ImportError:
+        pass
 
-    finally:
-        sys.stdout = orig_sys_out
-        sys.stderr = orig_sys_err
-        if redirect_sh_stream:
-            if old_sh_stream:
-                sh.setStream(old_sh_stream)
-
-            if old_root_sh_stream and orig_root_sh:
+    with path.open("a", encoding="utf-8", buffering=1) as sink:
+        try:
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
+            sys.stdout = sys.stderr = sink
+            _main_sh.setStream(sink)
+            _common_sh.setStream(sink)
+            if orig_root_sh is not None:
+                orig_root_sh.console.file = sink
+            yield
+        finally:
+            sys.stdout, sys.stderr = saved_streams
+            _main_sh.setStream(old_main_stream)
+            _common_sh.setStream(old_common_stream)
+            if orig_root_sh is not None and old_root_sh_stream is not None:
                 orig_root_sh.console.file = old_root_sh_stream
+            sink.flush()
+            os.dup2(saved_fds[0], 1)
+            os.dup2(saved_fds[1], 2)
+            os.close(saved_fds[0])
+            os.close(saved_fds[1])
+
+
+redirectStream = redirect_streams
+
+
+def empty_directory(path: Path) -> None:
+    """Empty the contents of `path` without deleting `path` itself."""
+    if not path.exists():
+        return
+    for item in path.iterdir():
+        if item.is_dir() and not item.is_symlink():
+            shutil.rmtree(item, ignore_errors=True)
+        else:
+            item.unlink(missing_ok=True)

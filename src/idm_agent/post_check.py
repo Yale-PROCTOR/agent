@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from typing import Any
 
 from idm_agent.git_ops import Git
@@ -40,7 +39,6 @@ def status_check(
     git: Git,
     stage_participants: dict,
     model_id: str,
-    status_json: Path,
     filter_keys: list[str],
     use_fix: bool,
     baseline_results: dict[str, ToolResult],
@@ -94,10 +92,6 @@ def status_check(
     else:
         commit_changes(git, "::".join(filter_keys))
 
-    with status_json.open("wt") as fp:
-        fp.write(json.dumps(status_dct) + "\n")
-        logger.info(f"Status stored in {status_json}")
-
     logger.info(f"status_dct:\n{json.dumps(status_dct, indent=2)}")
     return status_dct
 
@@ -107,7 +101,6 @@ def post_check_and_update(
     stage_participants: dict,
     model_id: str,
     tracker: Any,
-    status_json: Path,
     filter_keys: list[str],
     use_fix: bool,
     baseline_results: dict[str, ToolResult],
@@ -116,7 +109,6 @@ def post_check_and_update(
         git=git,
         stage_participants=stage_participants,
         model_id=model_id,
-        status_json=status_json,
         filter_keys=filter_keys,
         use_fix=use_fix,
         baseline_results=baseline_results,

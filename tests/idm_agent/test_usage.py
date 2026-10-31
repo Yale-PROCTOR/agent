@@ -212,7 +212,6 @@ def test_process_item_records_usage(tmp_path: Path) -> None:
     with multiprocessing.Manager() as manager:
         t = make_translate(tmp_path, manager)
         t.llm_file_log_dir.mkdir(parents=True, exist_ok=True)
-        t.status_logs_dir.mkdir(parents=True, exist_ok=True)
         t.agent = UsageAgent()
 
         with patch.object(t, "_post_check", return_value=True):

@@ -17,9 +17,10 @@ from pydantic import ValidationError
 
 from idm_agent.config import EngineConfig
 from idm_agent.engine import get_local_engine
+from idm_agent.runner import LOG_NAME
 from idm_agent.testinfra import Testinfra
 from idm_agent.translate import get_parser as translate_get_parser
-from idm_agent.utils import getLogger
+from idm_agent.utils import empty_directory, getLogger, redirect_streams
 
 logger = getLogger(__name__, is_main=True)
 
@@ -157,34 +158,31 @@ class Translation:
         project_dir: Path,
         translate_args: list[str],
         apptainer_cmd: list[str],
+        res_dir: Path | None = None,
+        workdir: Path | None = None,
     ):
-        res_dir = project_dir / "llm"
+        if res_dir is None:
+            res_dir = project_dir / "artifacts"
         res_dir.mkdir(parents=True, exist_ok=True)
 
-        out_log = res_dir / "log.out"
-        err_log = res_dir / "log.err"
-
-        translate_args.extend(("--project_dir", project_dir.as_posix()))
-        translate_args.extend(("--res_dir", res_dir.as_posix()))
+        args = list(translate_args)
+        args.extend(("--project_dir", project_dir.as_posix()))
+        args.extend(("--res_dir", res_dir.as_posix()))
+        if workdir is not None:
+            args.extend(("--workdir", workdir.as_posix()))
 
         cmd = apptainer_cmd + [
             "uv",
             "run",
             "idm-translate",
-            *translate_args,
+            *args,
         ]
 
         try:
-            with (
-                out_log.open("w") as out_fp,
-                err_log.open("w") as err_fp,
-            ):
-                subprocess.run(
-                    cmd,
-                    stdout=out_fp,
-                    stderr=err_fp,
-                    check=True,
-                )
+            subprocess.run(
+                cmd,
+                check=True,
+            )
 
         except Exception as e:
             logger.error(f"Exception during translation of {project_dir}", exc_info=e)
@@ -226,33 +224,60 @@ class Translation:
         try:
             for source_project_dir in args.source_project_dirs:
                 source_project_dir = Path(source_project_dir).resolve()
-                project_dir = get_project_dir(
+                dest_root = get_project_dir(
                     source_project_dir,
                     args.postfix,
                     args.model_id,
                 ).resolve()
 
-                try:
-                    copy_rust_project(source_project_dir, project_dir)
-                    logger.info(f"Processing {source_project_dir} -> {project_dir}")
+                work_dir = dest_root / "work"
+                work_project = work_dir / "rust"
+                out_dir = dest_root / "out"
+                out_project = out_dir / "rust"
+                artifacts_dir = dest_root / "artifacts"
+                results_dir = artifacts_dir / "results"
 
-                    Translation.run_single(
-                        project_dir,
-                        translate_args,
-                        apptainer_cmd,
-                    )
+                work_dir.mkdir(parents=True, exist_ok=True)
+                artifacts_dir.mkdir(parents=True, exist_ok=True)
+                results_dir.mkdir(parents=True, exist_ok=True)
 
-                    Unsafety.run_single(project_dir, apptainer_cmd)
-                    Idiomaticity.run_single(project_dir, apptainer_cmd)
-                    Tests.run_single(
-                        project_dir,
-                        apptainer_cmd,
-                        args.test_vectors,
-                        args.testinfra_root,
-                    )
+                with redirect_streams(artifacts_dir / LOG_NAME):
+                    try:
+                        copy_rust_project(source_project_dir, work_project)
+                        logger.info(
+                            f"Processing {source_project_dir} -> {work_project}"
+                        )
 
-                except Exception as e:
-                    logger.error(f"Exception processing {project_dir}", exc_info=e)
+                        Translation.run_single(
+                            work_project,
+                            translate_args,
+                            apptainer_cmd,
+                            res_dir=artifacts_dir,
+                            workdir=work_dir,
+                        )
+
+                        Unsafety.run_single(
+                            work_project, apptainer_cmd, results_dir=results_dir
+                        )
+                        Idiomaticity.run_single(
+                            work_project, apptainer_cmd, results_dir=results_dir
+                        )
+                        Tests.run_single(
+                            work_project,
+                            apptainer_cmd,
+                            args.test_vectors,
+                            args.testinfra_root,
+                            results_dir=results_dir,
+                        )
+
+                        copy_rust_project(work_project, out_project)
+                        shutil.rmtree(out_project / ".git", ignore_errors=True)
+
+                    except Exception as e:
+                        logger.error(f"Exception processing {dest_root}", exc_info=e)
+
+                    finally:
+                        empty_directory(work_dir)
 
         finally:
             if engine:
@@ -260,9 +285,14 @@ class Translation:
 
 
 class Unsafety:
-    def run_single(project_dir: Path, apptainer_cmd: list[str]):
-        out_file = project_dir / "results/unsafety.json"
-        out_file.parent.mkdir(parents=True, exist_ok=True)
+    def run_single(
+        project_dir: Path,
+        apptainer_cmd: list[str],
+        results_dir: Path | None = None,
+    ):
+        target_dir = results_dir or (project_dir / "results")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        out_file = target_dir / "unsafety.json"
 
         cmd = apptainer_cmd + [
             "measure_unsafety",
@@ -288,10 +318,15 @@ class Unsafety:
 
 
 class Idiomaticity:
-    def run_single(project_dir: Path, apptainer_cmd: list[str]):
+    def run_single(
+        project_dir: Path,
+        apptainer_cmd: list[str],
+        results_dir: Path | None = None,
+    ):
         apptainer_cmd = apptainer_cmd or []
-        out_file = project_dir / "results/idiomaticity.json"
-        out_file.parent.mkdir(parents=True, exist_ok=True)
+        target_dir = results_dir or (project_dir / "results")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        out_file = target_dir / "idiomaticity.json"
 
         cmd = apptainer_cmd + [
             "measure_idiomaticity",
@@ -318,9 +353,11 @@ class Tests:
         apptainer_cmd: list[str] | None = None,
         test_vectors: Path | None = None,
         testinfra_root: Path | None = None,
+        results_dir: Path | None = None,
     ):
-        tests_json = project_dir / "results/tests.json"
-        tests_json.parent.mkdir(parents=True, exist_ok=True)
+        target_dir = results_dir or (project_dir / "results")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        tests_json = target_dir / "tests.json"
 
         oracle = Testinfra(
             TESTS_TIMEOUT_SEC,
