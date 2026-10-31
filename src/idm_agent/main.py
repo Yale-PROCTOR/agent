@@ -241,6 +241,7 @@ class Translation:
                 artifacts_dir.mkdir(parents=True, exist_ok=True)
                 results_dir.mkdir(parents=True, exist_ok=True)
 
+                original_cwd = Path.cwd()
                 with redirect_streams(artifacts_dir / LOG_NAME):
                     try:
                         copy_rust_project(source_project_dir, work_project)
@@ -277,6 +278,7 @@ class Translation:
                         logger.error(f"Exception processing {dest_root}", exc_info=e)
 
                     finally:
+                        os.chdir(original_cwd)
                         empty_directory(work_dir)
 
         finally:

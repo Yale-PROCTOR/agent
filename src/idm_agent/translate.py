@@ -747,6 +747,7 @@ class Translate:
                 logger.error("Exception found during processing", exc_info=e)
 
     def run(self) -> RunResult:
+        original_cwd = Path.cwd()
         try:
             proceed = self._setup()
             if not proceed:
@@ -770,6 +771,7 @@ class Translate:
             return self._build_result()
 
         finally:
+            chdir(original_cwd)
             self.manager.shutdown()
 
 

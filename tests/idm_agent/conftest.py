@@ -131,6 +131,47 @@ class DummyAgent(BaseAgent):
         return AgentResponse(events=[], stats=ConversationStats(), agent_name=self.name)
 
 
+class FakeAgent(BaseAgent):
+    """A fake agent that can simulate edits and responses without an LLM."""
+
+    def __init__(
+        self,
+        handler: Callable[[str, Path | None], None] | None = None,
+        response_text: str = "Fake agent fix applied",
+        name: str = "FakeAgent",
+    ):
+        super().__init__(
+            model_id="fake-model",
+            base_url="http://localhost",
+            api_key="fake-key",
+            name=name,
+        )
+        self.handler = handler
+        self.response_text = response_text
+
+    def query(
+        self,
+        prompt: str,
+        tool_specs: list[tuple[str, dict]] | None = None,
+        mcp_config: dict | None = None,
+        timeout_sec: float | None = None,
+        workspace: str | Path | None = None,
+        **kwargs,
+    ) -> AgentResponse:
+        ws = Path(workspace) if workspace else None
+        if self.handler:
+            self.handler(prompt, ws)
+
+        resp = AgentResponse(
+            events=[],
+            stats=ConversationStats(),
+            stop_reason="finished",
+            agent_name=self.name,
+        )
+        resp.trace = self.response_text
+        return resp
+
+
 def make_dummy_main_git(
     calls: list[str] | None = None,
     *,
