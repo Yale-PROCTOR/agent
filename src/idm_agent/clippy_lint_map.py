@@ -1,4 +1,8 @@
+from __future__ import annotations
+
+import argparse
 import json
+import sys
 from os import getenv
 from pathlib import Path
 
@@ -29,12 +33,12 @@ class ClippyLintMap:
         self.lint_to_group_file = lint_to_group_file
 
     def load_lint_to_group(self) -> dict:
-        logger.debug(f"Loading {self.LINT_TO_GROUP_FILE}")
-        return self._load_lint_map(self.LINT_TO_GROUP_FILE)
+        logger.debug(f"Loading {self.lint_to_group_file}")
+        return self._load_lint_map(self.lint_to_group_file)
 
     def load_group_to_lint(self) -> dict:
-        logger.debug(f"Loading {self.GROUP_TO_LINT_FILE}")
-        return self._load_lint_map(self.GROUP_TO_LINT_FILE)
+        logger.debug(f"Loading {self.group_to_lint_file}")
+        return self._load_lint_map(self.group_to_lint_file)
 
     def _load_lint_map(self, file: Path) -> dict:
         if not file.exists():
@@ -51,18 +55,16 @@ class ClippyLintMap:
                 return {}
 
     def _fetch_content(self) -> BeautifulSoup | None:
-        resp = requests.get(self.url)
-        resp.raise_for_status()
-        content = resp.text
-        soup = None
-
         try:
+            resp = requests.get(self.url)
+            resp.raise_for_status()
+            content = resp.text
             soup = BeautifulSoup(content, "html.parser")
             logger.info(f"Fetched {self.url}")
+            return soup
         except Exception as e:
             logger.exception(f"During fetching of {self.url}", exc_info=e)
-
-        return soup
+            return None
 
     def create_clippy_maps(self):
         soup = self._fetch_content()
@@ -108,3 +110,65 @@ class ClippyLintMap:
                 logger.info(f"Created {file}")
 
         return True
+
+
+def get_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Fetch and cache Clippy lint-to-group mappings.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Directory to save the clippy JSON maps "
+            "(defaults to $CLIPPY_CONF_DIR or src/.cache)"
+        ),
+    )
+    parser.add_argument(
+        "--url",
+        type=str,
+        default=ClippyLintMap.DEFAULT_URL,
+        help="Clippy documentation index URL to scrape",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Force re-fetching and overwriting existing cached maps",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = get_parser()
+    args = parser.parse_args(argv)
+
+    out_dir = args.output_dir or ClippyLintMap.JSON_DIR
+    group_file = out_dir / "clippy_group_to_lint.json"
+    lint_file = out_dir / "clippy_lint_to_group.json"
+
+    if not args.force and group_file.exists() and lint_file.exists():
+        logger.info(f"Clippy maps already exist in {out_dir}; skipping fetch.")
+        return 0
+
+    logger.info(f"Fetching clippy lint map from {args.url} to {out_dir}...")
+    mapper = ClippyLintMap(
+        url=args.url,
+        group_to_lint_file=group_file,
+        lint_to_group_file=lint_file,
+    )
+    try:
+        ok = mapper.create_clippy_maps()
+        if not ok:
+            logger.critical(f"Failed to generate clippy maps in {out_dir}")
+            return 1
+    except Exception as e:
+        logger.critical(f"Failed to generate clippy maps in {out_dir}", exc_info=e)
+        return 1
+
+    logger.info(f"Clippy maps successfully generated in {out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

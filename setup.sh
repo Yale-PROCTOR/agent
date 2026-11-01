@@ -53,6 +53,9 @@ else
     echo "rustup not found, skipping the clippy component"
 fi
 
+# Fetch clippy lint maps now so runs in ephemeral containers do not need network.
+run uv run --project "$SCRIPT_DIR" python -m idm_agent.clippy_lint_map
+
 if [ "$HOOKS" -eq 1 ]; then
     if [ "$DRY_RUN" -eq 0 ] && [ ! -e "$SCRIPT_DIR/.git" ]; then
         echo "--hooks needs a git checkout, but there is no .git in $SCRIPT_DIR" >&2
