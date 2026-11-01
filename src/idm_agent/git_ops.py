@@ -33,7 +33,15 @@ class Git:
         except InvalidGitRepositoryError:
             self.repo = Repo.init(project_dir)
 
-            ignore_list = ["target", "llm", "results", "*.bak"]
+            ignore_list = [
+                "target",
+                "llm",
+                "results",
+                "*.bak",
+                "*.d",
+                "*.o",
+                "*.tmp",
+            ]
             gitignore = project_dir / ".gitignore"
             gitignore.write_text("\n".join(ignore_list), encoding="utf-8")
 

@@ -18,12 +18,14 @@ from idm_agent.runner import (
     STAGE_ID,
     Prepared,
     build_stage_config,
+    deliver_output,
     ensure_git_identity,
     execute,
     failure,
     finalize_output,
     prepare_output,
 )
+from idm_agent.utils import empty_directory
 
 SECRET = "secret-key-123"
 
@@ -693,3 +695,74 @@ def test_the_tests_are_not_run_when_testinfra_is_disabled(
 
     assert FakeTestinfra.instances == []
     assert "tests_total" not in output.metrics
+
+
+def test_build_stage_config_standardizes_project_dir_to_rust(tmp_path: Path) -> None:
+    stage_input = make_input(
+        tmp_path, outputs={"rust_project": str(tmp_path / "out" / "custom_name")}
+    )
+    config = build_stage_config(stage_input)
+    assert config.project_dir == tmp_path / "work" / "rust"
+
+
+def test_deliver_output_filters_caches_and_preserves_tooling(tmp_path: Path) -> None:
+    work = tmp_path / "work_rust"
+    work.mkdir(parents=True)
+    (work / "src").mkdir()
+    (work / "src" / "lib.rs").write_text("pub fn f() {}")
+    (work / "target").mkdir()
+    (work / "target" / "artifact").write_text("bin")
+    (work / ".venv").mkdir()
+    (work / ".venv" / "pyvenv.cfg").write_text("cfg")
+    (work / "__pycache__").mkdir()
+    (work / "__pycache__" / "mod.cpython-313.pyc").write_bytes(b"pyc")
+    (work / ".scripts").mkdir()
+    (work / ".scripts" / "gen.py").write_text("print('gen')")
+
+    dest = tmp_path / "out_rust"
+    dest.mkdir()
+
+    deliver_output(work, dest, Prepared(had_git=False, gitignore=None))
+
+    assert (dest / "src" / "lib.rs").exists()
+    assert (dest / ".scripts" / "gen.py").exists()
+    assert not (dest / "target").exists()
+    assert not (dest / ".venv").exists()
+    assert not (dest / "__pycache__").exists()
+
+
+def test_empty_directory_preserves_specified_subpaths(tmp_path: Path) -> None:
+    root = tmp_path / "work"
+    (root / "rust").mkdir(parents=True)
+    (root / "rust" / "file.rs").write_text("code")
+    (root / "artifacts").mkdir(parents=True)
+    (root / "artifacts" / "log.txt").write_text("log")
+    (root / "nested" / "out").mkdir(parents=True)
+    (root / "nested" / "out" / "file.txt").write_text("nested")
+    (root / "nested" / "junk").mkdir()
+    (root / "junk.txt").write_text("junk")
+
+    empty_directory(
+        root,
+        preserve=[root / "artifacts", root / "nested" / "out"],
+    )
+
+    assert not (root / "rust").exists()
+    assert not (root / "junk.txt").exists()
+    assert not (root / "nested" / "junk").exists()
+    assert (root / "artifacts" / "log.txt").exists()
+    assert (root / "nested" / "out" / "file.txt").exists()
+
+
+def test_execute_preserves_artifacts_inside_workdir(
+    tmp_path: Path, fakes: dict[str, Any]
+) -> None:
+    artifacts = tmp_path / "work" / "artifacts"
+    artifacts.mkdir(parents=True)
+    (artifacts / "run.log").write_text("telemetry")
+    stage_input = make_input(tmp_path, outputs={"artifacts_dir": str(artifacts)})
+
+    output = execute(stage_input)
+
+    assert output.status == "success"
+    assert (artifacts / "run.log").read_text() == "telemetry"

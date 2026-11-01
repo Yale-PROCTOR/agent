@@ -627,6 +627,9 @@ def test_Git_commit_all_respects_gitignore(tmp_path: Path, git_identity: None):
     git = Git(tmp_path)
     (tmp_path / "target").mkdir()
     (tmp_path / "target" / "artifact").write_text("x")
+    (tmp_path / "dep.d").write_text("x")
+    (tmp_path / "obj.o").write_text("x")
+    (tmp_path / "scratch.tmp").write_text("x")
     (tmp_path / "keep.rs").write_text("pub fn f() {}")
 
     assert git.commit_all("baseline") is True
@@ -634,6 +637,9 @@ def test_Git_commit_all_respects_gitignore(tmp_path: Path, git_identity: None):
     tracked = git.repo.git.ls_files().splitlines()
     assert "keep.rs" in tracked
     assert not any(name.startswith("target/") for name in tracked)
+    assert "dep.d" not in tracked
+    assert "obj.o" not in tracked
+    assert "scratch.tmp" not in tracked
 
 
 def test_Git_commit_all_on_an_existing_repo_with_history(

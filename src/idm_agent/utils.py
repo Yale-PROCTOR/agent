@@ -2,7 +2,7 @@ import logging
 import os
 import shutil
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from warnings import filterwarnings
@@ -134,12 +134,44 @@ def redirect_streams(path: Path) -> Iterator[None]:
 redirectStream = redirect_streams
 
 
-def empty_directory(path: Path) -> None:
+def empty_directory(path: Path, preserve: Iterable[Path] | None = None) -> None:
     """Empty the contents of `path` without deleting `path` itself."""
     if not path.exists():
         return
+
+    preserved_pairs = (
+        [(p.resolve(), p.absolute()) for p in preserve if p is not None]
+        if preserve
+        else []
+    )
+
+    path_resolved = path.resolve()
+    path_abs = path.absolute()
+    if any(
+        p_res == path_resolved or p_abs == path_abs for p_res, p_abs in preserved_pairs
+    ):
+        return
+
     for item in path.iterdir():
+        item_resolved = item.resolve()
+        item_abs = item.absolute()
+
+        if any(
+            p_res == item_resolved
+            or p_abs == item_abs
+            or item_resolved.is_relative_to(p_res)
+            or item_abs.is_relative_to(p_abs)
+            for p_res, p_abs in preserved_pairs
+        ):
+            continue
+
         if item.is_dir() and not item.is_symlink():
+            if any(
+                p_res.is_relative_to(item_resolved) or p_abs.is_relative_to(item_abs)
+                for p_res, p_abs in preserved_pairs
+            ):
+                empty_directory(item, preserve=preserve)
+                continue
             shutil.rmtree(item, ignore_errors=True)
         else:
             item.unlink(missing_ok=True)

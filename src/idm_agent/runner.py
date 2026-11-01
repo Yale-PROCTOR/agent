@@ -117,7 +117,7 @@ def build_stage_config(stage_input: StageInput) -> RunConfig:
         raw["model_id"] = raw.pop("model")
 
     work_dir = work_dir_for(stage_input)
-    raw["project_dir"] = work_dir / destination.name
+    raw["project_dir"] = work_dir / "rust"
     raw["res_dir"] = artifacts_dir_for(stage_input)
     raw["workdir"] = work_dir
 
@@ -197,9 +197,13 @@ def deliver_output(work_project: Path, destination: Path, prepared: Prepared) ->
     finalize_output(work_project, prepared)
 
     def skip_build_output(directory: str, names: list[str]) -> list[str]:
+        ignored = set()
         if Path(directory) == work_project and "target" in names:
-            return ["target"]
-        return []
+            ignored.add("target")
+        for cache in (".venv", "__pycache__"):
+            if cache in names:
+                ignored.add(cache)
+        return list(ignored)
 
     shutil.copytree(
         work_project,
@@ -275,7 +279,8 @@ def execute(stage_input: StageInput) -> StageOutput:
         if engine is not None:
             engine.stop()
         if config.workdir is not None:
-            empty_directory(config.workdir)
+            preserve = [p for p in (config.res_dir, destination) if p is not None]
+            empty_directory(config.workdir, preserve=preserve)
 
 
 def _check_build(config: RunConfig) -> str:
